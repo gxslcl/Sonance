@@ -68,6 +68,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -78,6 +79,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -112,6 +114,8 @@ import com.sonance.player.ui.components.ListHeader
 import com.sonance.player.ui.components.LoadingState
 import com.sonance.player.ui.components.LocalDenseLayout
 import com.sonance.player.ui.components.PillButton
+import com.sonance.player.ui.theme.LocalMotionConfig
+import com.sonance.player.ui.theme.pressSpring
 import com.sonance.player.ui.components.SongAudioSpecCard
 import com.sonance.player.ui.components.SongRow
 import com.sonance.player.ui.icon.SonanceIcons
@@ -1466,55 +1470,133 @@ fun SongCollectionScreen(
 ) {
     val skin = LocalSkin.current
     val dense = LocalDenseLayout.current
+    val motion = LocalMotionConfig.current
+    val totalSize = remember(songs) { formatSize(songs.sumOf { it.sizeBytes }) }
     Column(modifier.fillMaxSize()) {
         if (showCover) {
-            Row(
-                Modifier
+            val coverSize = if (dense) 132.dp else 168.dp
+            val coverRadius = if (dense) 16.dp else 20.dp
+            val coverShape = RoundedCornerShape(coverRadius)
+            val secondaryBg = if (skin.immersive) Color.White.copy(alpha = 0.12f) else skin.surface2
+            val secondaryBorder = if (skin.immersive) Color.White.copy(alpha = 0.18f) else skin.border
+
+            Column(
+                modifier = Modifier
                     .fillMaxWidth()
                     .padding(
-                        horizontal = 16.dp,
-                        vertical = if (dense) 6.dp else 12.dp
+                        horizontal = 24.dp,
+                        vertical = if (dense) 10.dp else 16.dp
                     ),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(16.dp)
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 CoverArt(
                     albumId = coverAlbumId,
                     seed = title,
                     modifier = Modifier
-                        .size(if (dense) 76.dp else 104.dp)
-                        .clip(RoundedCornerShape(12.dp)),
-                    cornerRadius = 12.dp,
-                    sizePx = 500,
+                        .size(coverSize)
+                        .shadow(
+                            elevation = 16.dp,
+                            shape = coverShape,
+                            ambientColor = Color.Black.copy(alpha = 0.25f),
+                            spotColor = Color.Black.copy(alpha = 0.35f)
+                        )
+                        .clip(coverShape)
+                        .border(0.6.dp, Color.White.copy(alpha = 0.14f), coverShape),
+                    cornerRadius = coverRadius,
+                    sizePx = 600,
                     sourceUri = coverUri,
                     songId = songs.firstOrNull()?.id ?: -1L,
                     coverKey = songs.firstOrNull()
                         ?.let { OnlineCover.keyOf(it.title, it.artist) }
                 )
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        text = title,
-                        style = MaterialTheme.typography.headlineSmall,
-                        color = skin.text,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Spacer(Modifier.height(3.dp))
-                    Text(
-                        text = subtitle,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = skin.textDim,
-                        maxLines = if (dense) 1 else 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Spacer(Modifier.height(if (dense) 8.dp else 12.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                        PillButton(label = "播放", onClick = { vm.playAll(songs) })
-                        PillButton(
-                            label = "随机",
-                            onClick = { vm.playAll(songs, shuffled = true) },
-                            filled = false
-                        )
+
+                Spacer(Modifier.height(if (dense) 12.dp else 16.dp))
+
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+                    color = skin.text,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+
+                Spacer(Modifier.height(4.dp))
+
+                Text(
+                    text = "$subtitle · $totalSize",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = skin.textDim,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+
+                Spacer(Modifier.height(if (dense) 14.dp else 18.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(44.dp)
+                            .pressSpring(enabled = motion.touchSpringFeedback, pressedScale = 0.96f)
+                            .clip(CircleShape)
+                            .background(skin.accent)
+                            .clickable { vm.playAll(songs) },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(7.dp)
+                        ) {
+                            Icon(
+                                imageVector = SonanceIcons.Play,
+                                contentDescription = null,
+                                tint = skin.onAccent,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "播放全部",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = skin.onAccent,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1
+                            )
+                        }
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(44.dp)
+                            .pressSpring(enabled = motion.touchSpringFeedback, pressedScale = 0.96f)
+                            .clip(CircleShape)
+                            .background(secondaryBg)
+                            .border(0.8.dp, secondaryBorder, CircleShape)
+                            .clickable { vm.playAll(songs, shuffled = true) },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(7.dp)
+                        ) {
+                            Icon(
+                                imageVector = SonanceIcons.Shuffle,
+                                contentDescription = null,
+                                tint = skin.text,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "随机播放",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = skin.text,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1
+                            )
+                        }
                     }
                 }
             }
@@ -1557,21 +1639,23 @@ fun SongCollectionScreen(
             )
         }
 
-        Row(
-            Modifier
-                .fillMaxWidth()
-                // 沉浸模式：用玻璃卡色（跟随背景明暗换深玻璃/白霜），
-                // 列表从它底下滚过时「曲目」这一行仍看得清
-                .background(if (skin.immersive) skin.surface else skin.bg)
-                .padding(horizontal = 16.dp, vertical = if (dense) 2.dp else 6.dp),
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Text("曲目", style = MaterialTheme.typography.labelMedium, color = skin.textMuted)
-            Text(
-                "${songs.size} 首 · ${formatSize(songs.sumOf { it.sizeBytes })}",
-                style = MaterialTheme.typography.labelMedium,
-                color = skin.textMuted
-            )
+        if (!showCover) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    // 沉浸模式：用玻璃卡色（跟随背景明暗换深玻璃/白霜），
+                    // 列表从它底下滚过时「曲目」这一行仍看得清
+                    .background(if (skin.immersive) skin.surface else skin.bg)
+                    .padding(horizontal = 16.dp, vertical = if (dense) 2.dp else 6.dp),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text("曲目", style = MaterialTheme.typography.labelMedium, color = skin.textMuted)
+                Text(
+                    "${songs.size} 首 · $totalSize",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = skin.textMuted
+                )
+            }
         }
 
         Box(Modifier.weight(1f).fillMaxWidth()) {

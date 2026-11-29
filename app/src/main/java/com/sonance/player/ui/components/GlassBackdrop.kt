@@ -1,6 +1,11 @@
 package com.sonance.player.ui.components
 
+import android.graphics.Bitmap
+import android.graphics.Canvas as AndroidCanvas
+import android.graphics.Paint as AndroidPaint
+import android.graphics.Rect as AndroidRect
 import android.os.Build
+import android.util.LruCache
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
@@ -16,7 +21,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
@@ -25,12 +29,17 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.dp
 import com.sonance.player.ui.theme.GlassStyle
 import com.sonance.player.ui.theme.LocalSkin
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 
 /** 封面切换的过渡形态 */
 enum class ArtTransition {
@@ -55,12 +64,9 @@ enum class ArtTransition {
  * 需要裁剪成圆角时把 `Modifier.clip(...)` 传进 [modifier] 即可 ——
  * 里面三层都用 `matchParentSize`，跟着调用方给的形状走。
  *
- * API 31+ 才有 RenderEffect 真模糊；低于 31 只能靠降不透明度 + 加厚遮罩近似。
- */
-/**
- * 部分设备（如 Android 12 API 31/32 上的小米 / MIUI 14）对硬件 `RenderEffect` 模糊层与
- * 离屏圆角裁剪组合存在合成缺陷，开启高半径高斯模糊时可能触发整屏/半屏白屏或闪烁。
- * 在此类系统上统一下落到软件模糊与暗化遮罩兜底，保持稳定渲染与视觉可读性。
+ * 性能优化：使用后台低分辨率 2-pass 预烘焙模糊纹理（`BlurBitmapCache`）+ GPU 双线性缩放，
+ * 替代全屏实时 `Modifier.blur(...)`，避免 Skia 分配 `1280×2816`（13.75 MB）级全屏离屏 FBO，
+ * 视觉毛玻璃效果完全等价且兼容所有 Android 版本。
  */
 internal fun supportsHardwareRenderBlur(): Boolean {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return false
@@ -69,6 +75,129 @@ internal fun supportsHardwareRenderBlur(): Boolean {
         if ("xiaomi" in vendor || "redmi" in vendor || "poco" in vendor) return false
     }
     return true
+}
+
+/**
+ * 预烘焙模糊纹理缓存：按原图实例标识与量化模糊档位缓存小尺寸柔和模糊图，
+ * 绘制阶段由 GPU 双线性滤波放大，零实时高斯 RenderEffect 开销。
+ */
+internal object BlurBitmapCache {
+    private data class Key(
+        val identity: Int,
+        val width: Int,
+        val height: Int,
+        val blurBucket: Int
+    )
+
+    private val cache = object : LruCache<Key, ImageBitmap>(14) {}
+
+    private fun bucketOf(blurDp: Int): Int = when {
+        blurDp <= 0 -> 0
+        blurDp < 8 -> blurDp
+        else -> ((blurDp + 2) / 4) * 4
+    }
+
+    fun peek(src: ImageBitmap?, blurDp: Int): ImageBitmap? {
+        if (src == null) return null
+        val bucket = bucketOf(blurDp)
+        if (bucket == 0) return src
+        return cache.get(Key(System.identityHashCode(src), src.width, src.height, bucket))
+    }
+
+    fun getOrBake(src: ImageBitmap, blurDp: Int): ImageBitmap {
+        val bucket = bucketOf(blurDp)
+        if (bucket == 0) return src
+        val key = Key(System.identityHashCode(src), src.width, src.height, bucket)
+        cache.get(key)?.let { return it }
+
+        val baked = runCatching { bakeBitmap(src.asAndroidBitmap(), bucket) }.getOrNull()?.asImageBitmap()
+            ?: src
+        cache.put(key, baked)
+        return baked
+    }
+
+    fun clear() {
+        cache.evictAll()
+    }
+
+    private fun bakeBitmap(raw: Bitmap, blurDp: Int): Bitmap {
+        if (raw.isRecycled || raw.width <= 0 || raw.height <= 0) return raw
+        val src = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && raw.config == Bitmap.Config.HARDWARE) {
+            raw.copy(Bitmap.Config.ARGB_8888, false) ?: return raw
+        } else {
+            raw
+        }
+        try {
+            val targetMaxEdge = when {
+                blurDp >= 32 -> 96
+                blurDp >= 18 -> 120
+                blurDp >= 8 -> 144
+                else -> 200
+            }
+            val longest = maxOf(src.width, src.height)
+            val scale = (targetMaxEdge.toFloat() / longest.toFloat()).coerceAtMost(1f)
+            val w = (src.width * scale).roundToInt().coerceAtLeast(24)
+            val h = (src.height * scale).roundToInt().coerceAtLeast(24)
+
+            val small = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val canvas = AndroidCanvas(small)
+            val paint = AndroidPaint(AndroidPaint.FILTER_BITMAP_FLAG or AndroidPaint.DITHER_FLAG)
+            canvas.drawBitmap(src, null, AndroidRect(0, 0, w, h), paint)
+
+            val radius = ((blurDp.toFloat() * targetMaxEdge) / 420f).roundToInt().coerceIn(1, 16)
+            val pix = IntArray(w * h)
+            small.getPixels(pix, 0, w, 0, 0, w, h)
+            val tmp = IntArray(w * h)
+
+            repeat(2) {
+                for (y in 0 until h) {
+                    val rowOff = y * w
+                    for (x in 0 until w) {
+                        var sumR = 0
+                        var sumG = 0
+                        var sumB = 0
+                        val x0 = (x - radius).coerceAtLeast(0)
+                        val x1 = (x + radius).coerceAtMost(w - 1)
+                        val cnt = x1 - x0 + 1
+                        for (kx in x0..x1) {
+                            val c = pix[rowOff + kx]
+                            sumR += (c ushr 16) and 0xFF
+                            sumG += (c ushr 8) and 0xFF
+                            sumB += c and 0xFF
+                        }
+                        tmp[rowOff + x] = (0xFF shl 24) or
+                            ((sumR / cnt) shl 16) or
+                            ((sumG / cnt) shl 8) or
+                            (sumB / cnt)
+                    }
+                }
+                for (x in 0 until w) {
+                    for (y in 0 until h) {
+                        var sumR = 0
+                        var sumG = 0
+                        var sumB = 0
+                        val y0 = (y - radius).coerceAtLeast(0)
+                        val y1 = (y + radius).coerceAtMost(h - 1)
+                        val cnt = y1 - y0 + 1
+                        for (ky in y0..y1) {
+                            val c = tmp[ky * w + x]
+                            sumR += (c ushr 16) and 0xFF
+                            sumG += (c ushr 8) and 0xFF
+                            sumB += c and 0xFF
+                        }
+                        pix[y * w + x] = (0xFF shl 24) or
+                            ((sumR / cnt) shl 16) or
+                            ((sumG / cnt) shl 8) or
+                            (sumB / cnt)
+                    }
+                }
+            }
+            small.setPixels(pix, 0, w, 0, 0, w, h)
+            return small
+        } finally {
+            if (src !== raw && !src.isRecycled) src.recycle()
+        }
+    }
 }
 
 @Composable
@@ -127,8 +256,7 @@ fun GlassBackdrop(
         return
     }
 
-    val canBlur = supportsHardwareRenderBlur()
-    val artAlpha = GlassStyle.artAlpha(visibility) * if (canBlur) 1f else 0.45f
+    val artAlpha = GlassStyle.artAlpha(visibility)
     val scrim = GlassStyle.scrimAlpha(visibility)
 
     var boxW by remember { mutableFloatStateOf(0f) }
@@ -136,21 +264,22 @@ fun GlassBackdrop(
 
         // —— 封面切换的过渡（滑动 / 渐变）——
         // 换歌时封面位图是「整张替换」，直接换就是一帧闪变。
-        //  ** 层序铁律 **：动画变换的 graphicsLayer 必须挂在 blur 层**外面**。
-        // RenderEffect 的离屏缓冲按图层 bounds 裁切 —— 变换若在 blur 层里面，
-        // 每一帧都在重画模糊缓冲（卡顿根源）；挂在外面，模糊纹理只算一次，
-        // 动画只是搬运缓存纹理。
-        //
-        //  ** 组化合成（钉亮的关键）**：每组「封面+遮罩」在各自的 graphicsLayer
-        //  里先合成（组内 scrim 盖住自己的封面，合成亮度钉在目标 L），整层再按
-        //  组透明度混合 —— p·L + (1-p)·L = L，过渡全程数学上精确钉亮。
-        //  之前的做法是「遮罩按进度插值盖在混合中的封面上」：两组各自单独标定
-        //  的遮罩插值后盖在 p·新 + (1-p)·旧的混合色上，中段合成亮度偏离目标
-        //  （暗→亮封面切换冲高、亮→暗切换凹谷），真机录屏实测过冲 +7~+10、
-        //  凹谷深 10~14 个灰度级 —— 观感就是「闪一下」。
-        //  位移也挂在组层上（组内图有 1.35 倍溢出 + 模糊，位移 ≤10% 宽不会露洞；
-        //  纵向渐变遮罩不受横移影响）。每帧只有组层的位移+透明度在动。
-        var currArt by remember { mutableStateOf(art) }
+        //  ** 预烘焙模糊 + 组化合成（钉亮的关键）**：
+        //  模糊位图已在后台线程（BlurBitmapCache）按量化半径预烘焙完成，
+        //  渲染时只做 GPU 双线性放大，不再挂全屏 RenderEffect 离屏 FBO。
+        //  每组「封面+遮罩」在各自的 graphicsLayer 里先合成（组内 scrim 盖住
+        //  自己的封面，合成亮度钉在目标 L），整层再按组透明度混合 ——
+        //  p·L + (1-p)·L = L，过渡全程数学上精确钉亮。
+        var lastRawArt by remember { mutableStateOf(art) }
+        var currArt by remember {
+            mutableStateOf(
+                when {
+                    art == null -> null
+                    blurDp <= 0 -> art
+                    else -> BlurBitmapCache.peek(art, blurDp) ?: BlurBitmapCache.getOrBake(art, blurDp)
+                }
+            )
+        }
         var prevArt by remember { mutableStateOf<ImageBitmap?>(null) }
         var slideFrom by remember { mutableStateOf(1) } // 本次过渡的方向快照
         val slide = remember { Animatable(1f) }
@@ -160,28 +289,45 @@ fun GlassBackdrop(
         // prevScrims，**和旧封面编进同一组**（同组内自洽钉亮）；新值进 curr 组。
         var currScrims by remember { mutableStateOf(scrimAlphas) }
         var prevScrims by remember { mutableStateOf<List<Float>?>(null) }
-        LaunchedEffect(scrimAlphas) {
-            if (scrimAlphas == currScrims) return@LaunchedEffect
-            prevScrims = currScrims
-            currScrims = scrimAlphas
-        }
-        LaunchedEffect(art) {
-            if (art == currArt) return@LaunchedEffect
-            prevArt = currArt
-            currArt = art
-            slideFrom = slideDir
-            slide.snapTo(0f)
-            slide.animateTo(
-                1f,
-                tween(
-                    durationMillis = transitionMs.coerceIn(150, 2000),
-                    // 渐变用线性（透明度混合才均匀）；滑动用标准减速曲线，
-                    // 「落定」而不是「冲到位」
-                    easing = if (transition == ArtTransition.FADE) LinearEasing
-                    else FastOutSlowInEasing
+        LaunchedEffect(art, blurDp, scrimAlphas) {
+            val nextArt = art
+            val nextScrims = scrimAlphas
+            val baked = when {
+                nextArt == null -> null
+                blurDp <= 0 -> nextArt
+                else -> BlurBitmapCache.peek(nextArt, blurDp)
+                    ?: withContext(Dispatchers.Default) { BlurBitmapCache.getOrBake(nextArt, blurDp) }
+            }
+            if (nextArt != lastRawArt) {
+                lastRawArt = nextArt
+                if (baked == currArt) {
+                    if (nextScrims != currScrims) {
+                        prevScrims = currScrims
+                        currScrims = nextScrims
+                    }
+                    return@LaunchedEffect
+                }
+                prevArt = currArt
+                currArt = baked
+                prevScrims = currScrims
+                currScrims = nextScrims
+                slideFrom = slideDir
+                slide.snapTo(0f)
+                slide.animateTo(
+                    1f,
+                    tween(
+                        durationMillis = transitionMs.coerceIn(150, 2000),
+                        // 渐变用线性（透明度混合才均匀）；滑动用标准减速曲线，
+                        // 「落定」而不是「冲到位」
+                        easing = if (transition == ArtTransition.FADE) LinearEasing
+                        else FastOutSlowInEasing
+                    )
                 )
-            )
-            prevArt = null
+                prevArt = null
+            } else {
+                if (baked != null || nextArt == null) currArt = baked
+                currScrims = nextScrims
+            }
         }
         if (currArt == null && prevArt == null) {
             // 无封面兜底：只剩遮罩（均衡值随封面一起没了，走固定三档）
@@ -199,7 +345,6 @@ fun GlassBackdrop(
                 }
             }
             val colorFilter = if (style.liquid) ColorFilter.colorMatrix(matrix) else null
-            val blurMod = if (canBlur && blurDp > 0) Modifier.blur(blurDp.dp) else Modifier
             // 滑动判定读的是状态（prevArt/currArt/boxW），放在 lambda 里：
             // 动画帧不触发重组，boxW 首次测量后也能即时生效。
             // 只有单侧有图（无封面 / 首帧）时退化为纯淡化。
@@ -228,12 +373,11 @@ fun GlassBackdrop(
                         bitmap = bmp,
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
+                        alpha = artAlpha,
                         colorFilter = colorFilter,
                         modifier = Modifier
                             .matchParentSize()
-                            .graphicsLayer { alpha = artAlpha } // API<31 无真模糊，降不透明度近似
                             .scale(ART_ZOOM)
-                            .then(blurMod)
                     )
                     ScrimLayer(
                         scrims = prevScrims,
@@ -262,16 +406,13 @@ fun GlassBackdrop(
                         bitmap = bmp,
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
+                        alpha = artAlpha,
                         colorFilter = colorFilter,
-                        // 1.35 倍放大是为了把模糊后发虚的边缘推出可视区。
-                        // 溢出部分由调用方给的 clip / clipToBounds 裁掉 —— 之前漏了这一步时，
-                        // 图会向左右各溢出 17.5% 的宽度，播放页三层横向轮播时盖到邻层上，
-                        // 表现为"一条只在中途出现的竖条"。
+                        // 1.35 倍放大是为了把边缘渐变推到可视区外。
+                        // 溢出部分由调用方给的 clip / clipToBounds 裁掉。
                         modifier = Modifier
                             .matchParentSize()
-                            .graphicsLayer { alpha = artAlpha } // API<31 无真模糊，降不透明度近似
                             .scale(ART_ZOOM)
-                            .then(blurMod)
                     )
                     ScrimLayer(
                         scrims = currScrims,

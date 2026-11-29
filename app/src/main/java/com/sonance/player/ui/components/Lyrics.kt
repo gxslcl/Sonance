@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -89,12 +90,15 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.sonance.player.data.ArtworkLoader
 import com.sonance.player.data.LyricLine
 import com.sonance.player.data.LyricAdaptMode
@@ -103,6 +107,7 @@ import com.sonance.player.data.LyricPlaybarStyle
 import com.sonance.player.data.Lyrics
 import com.sonance.player.data.LyricsRepository
 import com.sonance.player.data.LyricsResult
+import com.sonance.player.data.LyricsSource
 import com.sonance.player.data.OnlineCover
 import com.sonance.player.data.Prefs
 import com.sonance.player.data.Song
@@ -150,10 +155,10 @@ fun LyricsOverlay(
     hideStatusBar: Boolean = false,
     /** 改「隐藏状态栏」开关 */
     onHideStatusBarChange: (Boolean) -> Unit = {},
+    positionMsProvider: () -> Long = { state.positionMs },
     modifier: Modifier = Modifier
 ) {
     val skin = LocalSkin.current
-    val positionMs = state.positionMs
     val isPlaying = state.isPlaying
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -442,7 +447,9 @@ fun LyricsOverlay(
                         )
                     }
 
-                    lyrics is Lyrics.Synced -> when (style) {
+                    lyrics is Lyrics.Synced -> {
+                        val positionMs = positionMsProvider()
+                        when (style) {
                         LyricStyle.CLASSIC -> SyncedLyrics(
                             lines = lyrics.lines,
                             positionMs = positionMs - offsetMs,
@@ -465,7 +472,8 @@ fun LyricsOverlay(
                             onSeek = seekFromLyric,
                             bgProfile = bgProfile,
                             adaptMode = adaptMode,
-                            skin = skin
+                            skin = skin,
+                            hasBackdrop = glassStyle != GlassStyle.OFF
                         )
                         else -> FullscreenThemedLyrics(
                             style = style,
@@ -479,8 +487,10 @@ fun LyricsOverlay(
                             bgProfile = bgProfile,
                             adaptMode = adaptMode,
                             skin = skin,
-                            scrollHaptic = scrollHaptic
+                            scrollHaptic = scrollHaptic,
+                            hasBackdrop = glassStyle != GlassStyle.OFF
                         )
+                        }
                     }
 
                     else -> if (style == LyricStyle.VERTICAL) {
@@ -737,12 +747,38 @@ fun LyricsOverlay(
         }
     }
 
+    fun saveManualLyrics(rawText: String, successNotice: String) {
+        showSearch = false
+        searching = true
+        notice = null
+        scope.launch {
+            val imported = LyricsRepository.importManual(
+                context = context,
+                songId = song.id,
+                title = song.title,
+                artist = song.artist,
+                apiBase = apiBase,
+                rawText = rawText,
+                convertToSimplified = convertT2S
+            )
+            searching = false
+            if (imported.lyrics == null) {
+                notice = "保存失败：内容为空或无法解析歌词"
+            } else {
+                result = imported
+                notice = successNotice
+            }
+        }
+    }
+
     if (showSearch) {
         LyricsSearchDialog(
             initialTitle = song.title,
             initialArtist = song.artist,
             onlineEnabled = onlineEnabled,
             hasLyrics = lyrics != null,
+            initialLyricsRaw = lyrics?.raw,
+            lyricsSource = result?.source,
             durationMs = song.durationMs,
             onDismiss = { showSearch = false },
             onConfirm = { title, artist ->
@@ -774,29 +810,8 @@ fun LyricsOverlay(
             onImportFile = {
                 importFileLauncher.launch(arrayOf("text/*", "application/octet-stream", "*/*"))
             },
-            onImportText = { rawText ->
-                showSearch = false
-                searching = true
-                notice = null
-                scope.launch {
-                    val imported = LyricsRepository.importManual(
-                        context = context,
-                        songId = song.id,
-                        title = song.title,
-                        artist = song.artist,
-                        apiBase = apiBase,
-                        rawText = rawText,
-                        convertToSimplified = convertT2S
-                    )
-                    searching = false
-                    if (imported.lyrics == null) {
-                        notice = "导入失败：内容为空或无法解析歌词"
-                    } else {
-                        result = imported
-                        notice = "已导入歌词"
-                    }
-                }
-            },
+            onImportText = { rawText -> saveManualLyrics(rawText, "已导入歌词") },
+            onSaveEditedLyrics = { rawText -> saveManualLyrics(rawText, "已保存歌词修改") },
             onDeleteLyrics = {
                 showSearch = false
                 scope.launch {
@@ -1419,7 +1434,7 @@ internal fun KaraokeLineText(
 @Composable
 fun InlineLyrics(
     song: Song,
-    positionMs: Long,
+    positionMs: Long = 0L,
     prefs: Prefs,
     onSeek: (Long) -> Unit,
     /** 播放状态：逐字歌词据此在播放时按帧推进、暂停时立即定格 */
@@ -1432,6 +1447,7 @@ fun InlineLyrics(
     seekEnabled: Boolean = true,
     /** 是否仅根据背景明暗采用亮/暗两色，不随主题色变换 */
     binaryContrast: Boolean = false,
+    positionMsProvider: (() -> Long)? = null,
     modifier: Modifier = Modifier
 ) {
     val skin = LocalSkin.current
@@ -1493,7 +1509,12 @@ fun InlineLyrics(
     if (compact) {
         Box(modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             when (lyrics) {
-                is Lyrics.Synced -> ThreeLineLyrics(lyrics.lines, positionMs - offsetMs, fontSize, skin)
+                is Lyrics.Synced -> ThreeLineLyrics(
+                    lyrics.lines,
+                    (positionMsProvider?.invoke() ?: positionMs) - offsetMs,
+                    fontSize,
+                    skin
+                )
                 is Lyrics.Plain -> ThreeLinePlain(lyrics.lines, fontSize, skin)
                 else -> Unit
             }
@@ -1531,7 +1552,7 @@ fun InlineLyrics(
 
             lyrics is Lyrics.Synced -> SyncedLyrics(
                 lines = lyrics.lines,
-                positionMs = positionMs - offsetMs,
+                positionMs = (positionMsProvider?.invoke() ?: positionMs) - offsetMs,
                 isPlaying = isPlaying,
                 fontSizeSp = fontSize,
                 onSeek = onSeek,
@@ -2178,78 +2199,117 @@ internal fun buildAiLrcPrompt(
     appendLine("[00:39.50]But it's just like yesterday 但这一切恍如昨日")
 }.trimEnd()
 
+private enum class LyricsDialogMode { MANAGE, PASTE, EDIT }
+
 @Composable
 private fun LyricsSearchDialog(
     initialTitle: String,
     initialArtist: String,
     onlineEnabled: Boolean,
     hasLyrics: Boolean,
+    initialLyricsRaw: String? = null,
+    lyricsSource: LyricsSource? = null,
     durationMs: Long = 0L,
     onDismiss: () -> Unit,
     onConfirm: (title: String, artist: String) -> Unit,
     onImportFile: () -> Unit,
     onImportText: (rawText: String) -> Unit,
+    onSaveEditedLyrics: (rawText: String) -> Unit,
     onDeleteLyrics: () -> Unit
 ) {
     val skin = LocalSkin.current
+    val clipboard = LocalClipboardManager.current
     var title by remember { mutableStateOf(initialTitle) }
     var artist by remember { mutableStateOf(initialArtist) }
-    var pasteMode by remember { mutableStateOf(false) }
+    var mode by remember { mutableStateOf(LyricsDialogMode.MANAGE) }
     var pasteText by remember { mutableStateOf("") }
+    var editText by remember(initialLyricsRaw) { mutableStateOf(initialLyricsRaw.orEmpty()) }
     var confirmDelete by remember { mutableStateOf(false) }
+    var copiedLyrics by remember { mutableStateOf(false) }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = skin.surface2.solidSurface(),
-        titleContentColor = skin.text,
-        textContentColor = skin.textDim,
-        title = {
-            Text(
-                text = if (pasteMode) "粘贴导入歌词" else "搜索与管理歌词",
-                style = MaterialTheme.typography.titleMedium,
-                color = skin.text
-            )
+    LaunchedEffect(copiedLyrics) {
+        if (!copiedLyrics) return@LaunchedEffect
+        delay(1_200L)
+        copiedLyrics = false
+    }
+
+    val sourceLabel = when (lyricsSource) {
+        LyricsSource.EMBEDDED -> "本地内嵌 / 同目录歌词"
+        LyricsSource.ONLINE -> "已下载（在线缓存）"
+        LyricsSource.IMPORTED -> "本地导入 / 已编辑"
+        null -> "暂无歌词"
+    }
+
+    Dialog(
+        onDismissRequest = {
+            if (mode == LyricsDialogMode.MANAGE) onDismiss() else mode = LyricsDialogMode.MANAGE
         },
-        text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        BackHandler(enabled = mode != LyricsDialogMode.MANAGE) {
+            mode = LyricsDialogMode.MANAGE
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(skin.bg)
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .imePadding()
+        ) {
+            // 顶部全屏导航栏
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                if (pasteMode) {
-                    Text(
-                        "粘贴 LRC（带 [mm:ss.xx] 时间轴）或纯文本歌词，保存后立即覆盖当前显示。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = skin.textMuted
+                IconButton(
+                    onClick = {
+                        if (mode == LyricsDialogMode.MANAGE) onDismiss() else mode = LyricsDialogMode.MANAGE
+                    }
+                ) {
+                    Icon(
+                        imageVector = SonanceIcons.Close,
+                        contentDescription = if (mode == LyricsDialogMode.MANAGE) "关闭" else "返回",
+                        tint = skin.text
                     )
-                    Box(
-                        Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 120.dp, max = 210.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(skin.surface)
-                            .padding(horizontal = 12.dp, vertical = 10.dp)
-                    ) {
-                        if (pasteText.isEmpty()) {
-                            Text(
-                                "[00:12.34] 在此粘贴歌词内容…",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = skin.textDim
+                }
+                Spacer(Modifier.width(4.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = when (mode) {
+                            LyricsDialogMode.MANAGE -> "搜索与管理歌词"
+                            LyricsDialogMode.PASTE -> "粘贴导入歌词"
+                            LyricsDialogMode.EDIT -> "查看与编辑歌词"
+                        },
+                        style = MaterialTheme.typography.titleMedium,
+                        color = skin.text,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "${initialTitle.ifBlank { "未知歌曲" }} · $sourceLabel",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = skin.textMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                when (mode) {
+                    LyricsDialogMode.MANAGE -> {
+                        if (onlineEnabled) {
+                            PillButton(
+                                label = "搜索",
+                                onClick = {
+                                    if (title.isNotBlank()) onConfirm(title.trim(), artist.trim())
+                                }
                             )
                         }
-                        BasicTextField(
-                            value = pasteText,
-                            onValueChange = { pasteText = it },
-                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = skin.text),
-                            cursorBrush = androidx.compose.ui.graphics.SolidColor(skin.accent),
-                            modifier = Modifier.fillMaxWidth()
-                        )
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        PillButton(
-                            label = "返回搜索",
-                            onClick = { pasteMode = false },
-                            filled = false
-                        )
+                    LyricsDialogMode.PASTE -> {
                         PillButton(
                             label = "确认导入",
                             onClick = {
@@ -2257,107 +2317,297 @@ private fun LyricsSearchDialog(
                             }
                         )
                     }
-                } else {
-                    Text(
-                        if (onlineEnabled) {
-                            "默认填的是当前歌曲的标签信息。改一下歌名或歌手再搜一次，也可以直接导入或删除歌词。"
-                        } else {
-                            "当前未开启在线歌词（可在「设置 → 歌词」开启），可在此直接导入外部 .lrc / .ttml / 粘贴歌词或删除当前歌词。"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = skin.textMuted
-                    )
-                    LabeledField(
-                        label = "歌曲名",
-                        value = title,
-                        onValueChange = { title = it },
-                        skin = skin
-                    )
-                    LabeledField(
-                        label = "歌手",
-                        value = artist,
-                        onValueChange = { artist = it },
-                        skin = skin
-                    )
-
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        "本地歌词管理",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = skin.textMuted
-                    )
-                    val clipboard = LocalClipboardManager.current
-                    var aiPromptCopied by remember { mutableStateOf(false) }
-                    LaunchedEffect(aiPromptCopied) {
-                        if (!aiPromptCopied) return@LaunchedEffect
-                        delay(1_200L)
-                        aiPromptCopied = false
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        DialogActionChip(
-                            label = "导入文件",
-                            onClick = onImportFile,
-                            modifier = Modifier.weight(1f),
-                            skin = skin
-                        )
-                        DialogActionChip(
-                            label = "粘贴文本",
-                            onClick = { pasteMode = true },
-                            modifier = Modifier.weight(1f),
-                            skin = skin
-                        )
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    DialogActionChip(
-                        label = if (aiPromptCopied) "已复制 AI 生成词提示词 ✓" else "一键复制 AI 提示词（生成 LRC）",
-                        onClick = {
-                            clipboard.setText(
-                                AnnotatedString(
-                                    buildAiLrcPrompt(
-                                        title = title.trim().ifBlank { initialTitle },
-                                        artist = artist.trim().ifBlank { initialArtist },
-                                        durationMs = durationMs
-                                    )
-                                )
-                            )
-                            aiPromptCopied = true
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                        highlighted = aiPromptCopied,
-                        skin = skin
-                    )
-                    if (hasLyrics) {
-                        DialogActionChip(
-                            label = if (confirmDelete) "再点一次确认删除当前歌词" else "删除当前歌词",
+                    LyricsDialogMode.EDIT -> {
+                        PillButton(
+                            label = "保存",
                             onClick = {
-                                if (confirmDelete) onDeleteLyrics() else confirmDelete = true
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                            destructive = true,
-                            highlighted = confirmDelete,
-                            skin = skin
+                                if (editText.isNotBlank()) onSaveEditedLyrics(editText)
+                            }
                         )
                     }
                 }
             }
-        },
-        confirmButton = {
-            if (!pasteMode && onlineEnabled) {
-                PillButton(
-                    label = "搜索",
-                    onClick = {
-                        if (title.isNotBlank()) onConfirm(title.trim(), artist.trim())
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(0.6.dp)
+                    .background(skin.border)
+            )
+
+            when (mode) {
+                LyricsDialogMode.PASTE -> {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Text(
+                            "粘贴 LRC（带 [mm:ss.xx] 时间轴）或纯文本歌词，导入后立即覆盖当前显示。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = skin.textMuted
+                        )
+                        Box(
+                            Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(skin.surface)
+                                .border(0.8.dp, skin.border, RoundedCornerShape(12.dp))
+                                .padding(horizontal = 14.dp, vertical = 12.dp)
+                        ) {
+                            if (pasteText.isEmpty()) {
+                                Text(
+                                    "[00:12.34] 在此粘贴歌词内容…",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = skin.textDim
+                                )
+                            }
+                            BasicTextField(
+                                value = pasteText,
+                                onValueChange = { pasteText = it },
+                                textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                    color = skin.text,
+                                    fontFamily = FontFamily.Monospace
+                                ),
+                                cursorBrush = androidx.compose.ui.graphics.SolidColor(skin.accent),
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .verticalScroll(rememberScrollState())
+                            )
+                        }
                     }
-                )
+                }
+
+                LyricsDialogMode.EDIT -> {
+                    val lineCount = remember(editText) {
+                        if (editText.isBlank()) 0 else editText.lines().size
+                    }
+                    val hasTimestamps = remember(editText) {
+                        editText.contains(Regex("""\[\d{1,2}:\d{2}"""))
+                    }
+                    val isModified = editText != initialLyricsRaw.orEmpty()
+
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = if (lineCount == 0) {
+                                    "当前内容为空，可直接输入 LRC 或纯文本歌词"
+                                } else {
+                                    "共 $lineCount 行 · ${if (hasTimestamps) "含时间轴" else "纯文本"}"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = skin.textMuted,
+                                modifier = Modifier.weight(1f)
+                            )
+                            DialogActionChip(
+                                label = if (copiedLyrics) "已复制 ✓" else "复制全部",
+                                onClick = {
+                                    if (editText.isNotBlank()) {
+                                        clipboard.setText(AnnotatedString(editText))
+                                        copiedLyrics = true
+                                    }
+                                },
+                                highlighted = copiedLyrics,
+                                skin = skin
+                            )
+                            if (isModified) {
+                                DialogActionChip(
+                                    label = "还原",
+                                    onClick = { editText = initialLyricsRaw.orEmpty() },
+                                    skin = skin
+                                )
+                            }
+                        }
+
+                        Box(
+                            Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(skin.surface)
+                                .border(0.8.dp, skin.border, RoundedCornerShape(12.dp))
+                                .padding(horizontal = 14.dp, vertical = 12.dp)
+                        ) {
+                            if (editText.isEmpty()) {
+                                Text(
+                                    "[00:00.00] 在此查看或编辑歌词（支持 LRC 时间轴或纯文本）…",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = skin.textDim
+                                )
+                            }
+                            BasicTextField(
+                                value = editText,
+                                onValueChange = { editText = it },
+                                textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                    color = skin.text,
+                                    fontFamily = FontFamily.Monospace,
+                                    lineHeight = 22.sp
+                                ),
+                                cursorBrush = androidx.compose.ui.graphics.SolidColor(skin.accent),
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .verticalScroll(rememberScrollState())
+                            )
+                        }
+
+                        Text(
+                            "保存后将作为自定义歌词优先展示，不影响原始音频文件。",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = skin.textDim
+                        )
+                    }
+                }
+
+                LyricsDialogMode.MANAGE -> {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState())
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        Text(
+                            if (onlineEnabled) {
+                                "默认填的是当前歌曲的标签信息。可修改歌名/歌手重新搜索，或直接查看、编辑与导入本地歌词。"
+                            } else {
+                                "当前未开启在线歌词（可在「设置 → 歌词」开启），可在此直接查看、编辑已加载的歌词或导入外部 .lrc / .ttml 文件。"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = skin.textMuted
+                        )
+
+                        // 在线搜索卡片
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(skin.surface2)
+                                .border(0.8.dp, skin.border, RoundedCornerShape(12.dp))
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(
+                                "在线搜索条件",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = skin.text
+                            )
+                            LabeledField(
+                                label = "歌曲名",
+                                value = title,
+                                onValueChange = { title = it },
+                                skin = skin
+                            )
+                            LabeledField(
+                                label = "歌手",
+                                value = artist,
+                                onValueChange = { artist = it },
+                                skin = skin
+                            )
+                        }
+
+                        // 本地与已下载歌词管理
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(skin.surface2)
+                                .border(0.8.dp, skin.border, RoundedCornerShape(12.dp))
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(
+                                "歌词查看、编辑与导入",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = skin.text
+                            )
+                            DialogActionChip(
+                                label = if (!initialLyricsRaw.isNullOrBlank()) {
+                                    "查看与编辑当前歌词（$sourceLabel）"
+                                } else {
+                                    "新建 / 编写歌词"
+                                },
+                                onClick = {
+                                    editText = initialLyricsRaw.orEmpty()
+                                    mode = LyricsDialogMode.EDIT
+                                },
+                                highlighted = !initialLyricsRaw.isNullOrBlank(),
+                                modifier = Modifier.fillMaxWidth(),
+                                skin = skin
+                            )
+
+                            var aiPromptCopied by remember { mutableStateOf(false) }
+                            LaunchedEffect(aiPromptCopied) {
+                                if (!aiPromptCopied) return@LaunchedEffect
+                                delay(1_200L)
+                                aiPromptCopied = false
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                DialogActionChip(
+                                    label = "导入文件",
+                                    onClick = onImportFile,
+                                    modifier = Modifier.weight(1f),
+                                    skin = skin
+                                )
+                                DialogActionChip(
+                                    label = "粘贴文本",
+                                    onClick = { mode = LyricsDialogMode.PASTE },
+                                    modifier = Modifier.weight(1f),
+                                    skin = skin
+                                )
+                            }
+                            DialogActionChip(
+                                label = if (aiPromptCopied) "已复制 AI 生成词提示词 ✓" else "一键复制 AI 提示词（生成 LRC）",
+                                onClick = {
+                                    clipboard.setText(
+                                        AnnotatedString(
+                                            buildAiLrcPrompt(
+                                                title = title.trim().ifBlank { initialTitle },
+                                                artist = artist.trim().ifBlank { initialArtist },
+                                                durationMs = durationMs
+                                            )
+                                        )
+                                    )
+                                    aiPromptCopied = true
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                                highlighted = aiPromptCopied,
+                                skin = skin
+                            )
+                            if (hasLyrics) {
+                                DialogActionChip(
+                                    label = if (confirmDelete) "再点一次确认删除当前歌词" else "删除当前歌词",
+                                    onClick = {
+                                        if (confirmDelete) onDeleteLyrics() else confirmDelete = true
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    destructive = true,
+                                    highlighted = confirmDelete,
+                                    skin = skin
+                                )
+                            }
+                        }
+                    }
+                }
             }
-        },
-        dismissButton = {
-            PillButton(label = "关闭", onClick = onDismiss, filled = false)
         }
-    )
+    }
 }
 
 @Composable
@@ -2451,9 +2701,10 @@ private fun LabeledField(
 @Composable
 fun LyricStrip(
     song: Song,
-    positionMs: Long,
+    positionMs: Long = 0L,
     prefs: Prefs,
     fontSizeSp: Int,
+    positionMsProvider: (() -> Long)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -2496,7 +2747,8 @@ fun LyricStrip(
     // 三种情况都返回而不是显示占位文字：那块地方是律动柱的留白，
     // 写"正在读取歌词…"这类字反而比空着更吵。
     val all = lines ?: return
-    val current = remember(positionMs, all) { all.indexAt(positionMs) }
+    val livePos = positionMsProvider?.invoke() ?: positionMs
+    val current = remember(livePos, all) { all.indexAt(livePos) }
     if (current < 0) return
 
     val skin = LocalSkin.current
@@ -2533,10 +2785,11 @@ private val CoverLyricEase = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
 @Composable
 fun CoverInlineLyrics(
     song: Song,
-    positionMs: Long,
+    positionMs: Long = 0L,
     prefs: Prefs,
     onClick: (() -> Unit)? = null,
     backdropColor: Color? = null,
+    positionMsProvider: (() -> Long)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -2570,14 +2823,9 @@ fun CoverInlineLyrics(
     }
 
     val offsetMs = prefs.lyricsOffsetMs(song.title, song.artist)
-    val effectivePosMs = positionMs - offsetMs
     val lyrics = result?.lyrics
     val syncedLines = (lyrics as? Lyrics.Synced)?.lines?.filter { it.text.isNotBlank() }.orEmpty()
     val plainLines = (lyrics as? Lyrics.Plain)?.lines?.filter { it.isNotBlank() }.orEmpty()
-
-    val currentIndex = if (syncedLines.isEmpty()) -1 else syncedLines.indexAt(effectivePosMs)
-    val current = syncedLines.getOrNull(currentIndex)
-    val next = if (currentIndex >= 0) syncedLines.getOrNull(currentIndex + 1) else syncedLines.firstOrNull()
 
     // 无背景、无边框，通透漂浮在封面与歌名之间；整体垂直居中，切句两行协同平滑滚动
     Box(
@@ -2600,6 +2848,10 @@ fun CoverInlineLyrics(
     ) {
         when {
             syncedLines.isNotEmpty() -> {
+                val effectivePosMs = (positionMsProvider?.invoke() ?: positionMs) - offsetMs
+                val currentIndex = syncedLines.indexAt(effectivePosMs)
+                val current = syncedLines.getOrNull(currentIndex)
+                val next = if (currentIndex >= 0) syncedLines.getOrNull(currentIndex + 1) else syncedLines.firstOrNull()
                 val targetUi = CoverLyricUiState(
                     key = current?.timeMs ?: -1L,
                     currentText = current?.text ?: "♪",

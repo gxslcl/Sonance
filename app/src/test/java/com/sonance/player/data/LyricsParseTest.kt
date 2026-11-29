@@ -301,4 +301,24 @@ class LyricsParseTest {
         val gbkBytes = sample.toByteArray(java.nio.charset.Charset.forName("GB18030"))
         assertEquals(sample, LyricsRepository.decodeLyricsBytes(gbkBytes))
     }
+
+    @Test
+    fun `相同时间戳的双语歌词合并为同一行原文与译文`() {
+        val text = """
+            [00:21.86]They say you crazy just leave him he'll suffocate you
+            [00:21.86]人们都说 你太疯狂了 快离开他吧 他会使你遍体鳞伤
+            [00:24.53]But I wanna be in your arms
+            [00:24.53]但我却只想与你紧紧相拥
+        """.trimIndent()
+        val lyrics = LyricsRepository.parse(text) as Lyrics.Synced
+        assertEquals(2, lyrics.lines.size)
+        assertEquals(21860L, lyrics.lines[0].timeMs)
+        assertEquals("They say you crazy just leave him he'll suffocate you", lyrics.lines[0].text)
+        assertEquals("人们都说 你太疯狂了 快离开他吧 他会使你遍体鳞伤", lyrics.lines[0].translation)
+        assertEquals(24530L, lyrics.lines[1].timeMs)
+        assertEquals("But I wanna be in your arms", lyrics.lines[1].text)
+        assertEquals("但我却只想与你紧紧相拥", lyrics.lines[1].translation)
+        assertEquals(0, lyrics.lines.indexAt(21860L))
+        assertEquals(1, lyrics.lines.indexAt(24530L))
+    }
 }

@@ -2,12 +2,14 @@ package com.sonance.player.data
 
 import android.content.ContentUris
 import android.content.Context
+import android.database.Cursor
 import android.media.MediaMetadataRetriever
 import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
 import android.provider.DocumentsContract
 import android.provider.MediaStore
+import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -114,20 +116,18 @@ class MediaRepository(private val context: Context) {
         var scanned = 0
 
         try {
-            context.contentResolver.query(
-                collection, projection, selection, null,
-                "${MediaStore.Audio.Media.TITLE} COLLATE NOCASE ASC"
-            )?.use { cursor ->
-                val iId = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
-                val iTitle = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE)
-                val iArtist = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST)
-                val iAlbum = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM)
-                val iAlbumId = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM_ID)
-                val iDur = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
-                val iName = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DISPLAY_NAME)
-                val iSize = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.SIZE)
-                val iDate = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DATE_ADDED)
-                val iTrack = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.TRACK)
+            queryAudioMediaWithFallback(collection, projection)?.use { cursor ->
+                val iId = cursor.getColumnIndex(MediaStore.Audio.Media._ID)
+                if (iId < 0) return@use
+                val iTitle = cursor.getColumnIndex(MediaStore.Audio.Media.TITLE)
+                val iArtist = cursor.getColumnIndex(MediaStore.Audio.Media.ARTIST)
+                val iAlbum = cursor.getColumnIndex(MediaStore.Audio.Media.ALBUM)
+                val iAlbumId = cursor.getColumnIndex(MediaStore.Audio.Media.ALBUM_ID)
+                val iDur = cursor.getColumnIndex(MediaStore.Audio.Media.DURATION)
+                val iName = cursor.getColumnIndex(MediaStore.Audio.Media.DISPLAY_NAME)
+                val iSize = cursor.getColumnIndex(MediaStore.Audio.Media.SIZE)
+                val iDate = cursor.getColumnIndex(MediaStore.Audio.Media.DATE_ADDED)
+                val iTrack = cursor.getColumnIndex(MediaStore.Audio.Media.TRACK)
                 val iRing = cursor.getColumnIndex(MediaStore.Audio.Media.IS_RINGTONE)
                 val iNoti = cursor.getColumnIndex(MediaStore.Audio.Media.IS_NOTIFICATION)
                 val iAlarm = cursor.getColumnIndex(MediaStore.Audio.Media.IS_ALARM)
@@ -146,17 +146,17 @@ class MediaRepository(private val context: Context) {
                     coroutineContext.ensureActive()
                     scanned++
                     if (scanned % 64 == 0) onProgress?.invoke(scanned)
-                    val duration = cursor.getLong(iDur)
                     val id = cursor.getLong(iId)
-                    val rawTitle = cursor.getString(iTitle)?.trim().orEmpty()
-                    val displayName = cursor.getString(iName)?.trim().orEmpty()
-                    val sizeBytes = cursor.getLong(iSize)
+                    val duration = if (iDur >= 0) cursor.getLong(iDur) else 0L
+                    val rawTitle = if (iTitle >= 0) cursor.getString(iTitle)?.trim().orEmpty() else ""
+                    val displayName = if (iName >= 0) cursor.getString(iName)?.trim().orEmpty() else ""
+                    val sizeBytes = if (iSize >= 0) cursor.getLong(iSize) else 0L
                     if (displayName.isEmpty() || displayName.startsWith(".") || sizeBytes <= 0L) continue
                     val path = if (iPath >= 0) cursor.getString(iPath).orEmpty() else ""
                     val rawDataPath = if (iData >= 0) cursor.getString(iData).orEmpty() else ""
                     val title = ExternalAudioResolver.sanitizeTitle(rawTitle, displayName)
-                    val artist = sanitize(cursor.getString(iArtist))
-                    val album = sanitize(cursor.getString(iAlbum))
+                    val artist = sanitize(if (iArtist >= 0) cursor.getString(iArtist) else null)
+                    val album = sanitize(if (iAlbum >= 0) cursor.getString(iAlbum) else null)
 
                     val folder = folderOf(path)
                     val folderName = folder.substringAfterLast('/').ifBlank { "根目录" }
@@ -178,15 +178,15 @@ class MediaRepository(private val context: Context) {
                         title = title,
                         artist = artist,
                         album = album,
-                        albumId = cursor.getLong(iAlbumId),
+                        albumId = if (iAlbumId >= 0) cursor.getLong(iAlbumId) else -1L,
                         durationMs = duration,
                         uri = ContentUris.withAppendedId(collection, id),
                         folderPath = folder,
                         folderName = folderName,
                         displayName = displayName,
                         sizeBytes = sizeBytes,
-                        dateAddedSec = cursor.getLong(iDate),
-                        track = cursor.getInt(iTrack)
+                        dateAddedSec = if (iDate >= 0) cursor.getLong(iDate) else 0L,
+                        track = if (iTrack >= 0) cursor.getInt(iTrack) else 0
                     )
 
                     // ---- 过滤 1：系统提示音 / 录音目录 ----
@@ -224,8 +224,9 @@ class MediaRepository(private val context: Context) {
             }
         } catch (c: CancellationException) {
             throw c
-        } catch (_: Exception) {
+        } catch (e: Exception) {
             // 权限缺失或媒体库异常时返回空表
+            Log.w(TAG, "Pass 1 MediaStore.Audio query failed", e)
         }
 
         // 兜底 Pass 2：MediaStore.Files（捕获系统未归类进 Audio.Media 的 .opus/.oga/.mka/.flac 等音频）
@@ -253,9 +254,7 @@ class MediaRepository(private val context: Context) {
             val filesSelection =
                 "${MediaStore.Files.FileColumns.MEDIA_TYPE} != ${MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE} AND " +
                     "${MediaStore.Files.FileColumns.MEDIA_TYPE} != ${MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO}"
-            context.contentResolver.query(
-                filesUri, filesProjection, filesSelection, null, null
-            )?.use { cursor ->
+            queryFilesWithFallback(filesUri, filesProjection, filesSelection)?.use { cursor ->
                 val iId = cursor.getColumnIndex(MediaStore.Files.FileColumns._ID)
                 val iMediaType = cursor.getColumnIndex(MediaStore.Files.FileColumns.MEDIA_TYPE)
                 val iName = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
@@ -355,8 +354,9 @@ class MediaRepository(private val context: Context) {
             }
         } catch (c: CancellationException) {
             throw c
-        } catch (_: Exception) {
+        } catch (e: Exception) {
             // 个别机型对 MediaStore.Files 限制较严时静默退化，不影响 Pass 1/Pass 3 结果
+            Log.w(TAG, "Pass 2 MediaStore.Files query failed", e)
         }
 
         // 兜底 Pass 3：扫描共享存储中尚未入库（MediaScanner 延迟 / .nomedia 音乐目录）的本地音频
@@ -433,6 +433,100 @@ class MediaRepository(private val context: Context) {
     }
 
     /**
+     * 部分厂商系统（如 OriginOS / ColorOS 新版 MediaProvider）会拒绝查询 `IS_RECORDING`
+     * 或废弃的 `DATA` 列，或对 `COLLATE NOCASE` 排序报错。这里按兼容级别逐级降级重试。
+     */
+    private fun queryAudioMediaWithFallback(
+        collection: Uri,
+        fullProjection: Array<String>
+    ): Cursor? {
+        val sortOrder = "${MediaStore.Audio.Media.TITLE} COLLATE NOCASE ASC"
+        try {
+            return context.contentResolver.query(collection, fullProjection, null, null, sortOrder)
+        } catch (e: Exception) {
+            Log.w(TAG, "MediaStore.Audio full projection failed, retrying core columns", e)
+        }
+
+        val coreProjection = buildList {
+            add(MediaStore.Audio.Media._ID)
+            add(MediaStore.Audio.Media.TITLE)
+            add(MediaStore.Audio.Media.ARTIST)
+            add(MediaStore.Audio.Media.ALBUM)
+            add(MediaStore.Audio.Media.ALBUM_ID)
+            add(MediaStore.Audio.Media.DURATION)
+            add(MediaStore.Audio.Media.DISPLAY_NAME)
+            add(MediaStore.Audio.Media.SIZE)
+            add(MediaStore.Audio.Media.DATE_ADDED)
+            add(MediaStore.Audio.Media.TRACK)
+            add(MediaStore.Audio.Media.IS_RINGTONE)
+            add(MediaStore.Audio.Media.IS_NOTIFICATION)
+            add(MediaStore.Audio.Media.IS_ALARM)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                add(MediaStore.Audio.Media.RELATIVE_PATH)
+            } else {
+                @Suppress("DEPRECATION")
+                add(MediaStore.Audio.Media.DATA)
+            }
+        }.toTypedArray()
+
+        try {
+            return context.contentResolver.query(collection, coreProjection, null, null, sortOrder)
+        } catch (e: Exception) {
+            Log.w(TAG, "MediaStore.Audio core projection failed, retrying minimal columns", e)
+        }
+
+        val minimalProjection = buildList {
+            add(MediaStore.Audio.Media._ID)
+            add(MediaStore.Audio.Media.TITLE)
+            add(MediaStore.Audio.Media.ARTIST)
+            add(MediaStore.Audio.Media.ALBUM)
+            add(MediaStore.Audio.Media.ALBUM_ID)
+            add(MediaStore.Audio.Media.DURATION)
+            add(MediaStore.Audio.Media.DISPLAY_NAME)
+            add(MediaStore.Audio.Media.SIZE)
+            add(MediaStore.Audio.Media.DATE_ADDED)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                add(MediaStore.Audio.Media.RELATIVE_PATH)
+            } else {
+                @Suppress("DEPRECATION")
+                add(MediaStore.Audio.Media.DATA)
+            }
+        }.toTypedArray()
+
+        return context.contentResolver.query(collection, minimalProjection, null, null, null)
+    }
+
+    private fun queryFilesWithFallback(
+        filesUri: Uri,
+        fullProjection: Array<String>,
+        selection: String
+    ): Cursor? {
+        try {
+            return context.contentResolver.query(filesUri, fullProjection, selection, null, null)
+        } catch (e: Exception) {
+            Log.w(TAG, "MediaStore.Files full projection failed, retrying minimal columns", e)
+        }
+
+        val minimalProjection = buildList {
+            add(MediaStore.Files.FileColumns._ID)
+            add(MediaStore.Files.FileColumns.MEDIA_TYPE)
+            add(MediaStore.MediaColumns.DISPLAY_NAME)
+            add(MediaStore.MediaColumns.TITLE)
+            add(MediaStore.MediaColumns.SIZE)
+            add(MediaStore.MediaColumns.DATE_ADDED)
+            add(MediaStore.MediaColumns.MIME_TYPE)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                add(MediaStore.MediaColumns.RELATIVE_PATH)
+            } else {
+                @Suppress("DEPRECATION")
+                add(MediaStore.MediaColumns.DATA)
+            }
+        }.toTypedArray()
+
+        return context.contentResolver.query(filesUri, minimalProjection, selection, null, null)
+    }
+
+    /**
      * 列出设备上的音频目录，按目录聚合并统计曲目数。
      *
      * 移除 IS_MUSIC != 0 限制并补充 MediaStore.Files 中的音频目录，确保「下载」等目录完整可见。
@@ -496,8 +590,9 @@ class MediaRepository(private val context: Context) {
             }
         } catch (c: CancellationException) {
             throw c
-        } catch (_: Exception) {
+        } catch (e: Exception) {
             // 权限缺失或媒体库异常时返回空表
+            Log.w(TAG, "Pass 1 MediaStore.Audio query failed", e)
         }
 
         // 补充 MediaStore.Files 中的音频目录
@@ -1277,6 +1372,7 @@ class MediaRepository(private val context: Context) {
     }
 
     companion object {
+        private const val TAG = "SonanceScan"
         private const val FS_MAX_DEPTH = 8
         private const val FS_MAX_DIRS = 4_000
         private val FS_PRUNED_DIR_NAMES = setOf(

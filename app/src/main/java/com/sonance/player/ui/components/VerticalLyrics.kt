@@ -98,7 +98,8 @@ internal fun VerticalSyncedLyrics(
     onSeek: (Long) -> Unit,
     bgProfile: BgProfile?,
     adaptMode: LyricAdaptMode,
-    skin: Skin
+    skin: Skin,
+    hasBackdrop: Boolean = true
 ) {
     // 兜底 1：过滤掉完全空白的无效时间轴行；若整首歌没有有效歌词文本，转入竖排诗笺兜底
     val validLines = remember(lines) {
@@ -147,24 +148,53 @@ internal fun VerticalSyncedLyrics(
         }
 
         val density = LocalDensity.current
+        // 开启玻璃背景时必须走 Offscreen + DstIn，避免盖住底层渐变产生割裂横线；
+        // 仅在关闭玻璃背景（纯色底）时改用左右渐变遮罩条省去离屏 FBO。
+        val needsOffscreenMask = hasBackdrop
         BoxWithConstraints(
             Modifier
                 .fillMaxSize()
                 .clipToBounds()
-                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-                .drawWithContent {
-                    drawContent()
-                    // 左右边缘柔和渐隐，营造卷轴展开感
-                    drawRect(
-                        Brush.horizontalGradient(
-                            0f to Color.Transparent,
-                            0.08f to Color.Black,
-                            0.92f to Color.Black,
-                            1f to Color.Transparent
-                        ),
-                        blendMode = BlendMode.DstIn
-                    )
-                }
+                .then(
+                    if (needsOffscreenMask) {
+                        Modifier
+                            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                            .drawWithContent {
+                                drawContent()
+                                drawRect(
+                                    Brush.horizontalGradient(
+                                        0f to Color.Transparent,
+                                        0.08f to Color.Black,
+                                        0.92f to Color.Black,
+                                        1f to Color.Transparent
+                                    ),
+                                    blendMode = BlendMode.DstIn
+                                )
+                            }
+                    } else {
+                        Modifier.drawWithContent {
+                            drawContent()
+                            val edgeW = size.width * 0.08f
+                            drawRect(
+                                brush = Brush.horizontalGradient(
+                                    colors = listOf(skin.bg, Color.Transparent),
+                                    startX = 0f,
+                                    endX = edgeW
+                                ),
+                                size = androidx.compose.ui.geometry.Size(edgeW, size.height)
+                            )
+                            drawRect(
+                                brush = Brush.horizontalGradient(
+                                    colors = listOf(Color.Transparent, skin.bg),
+                                    startX = size.width - edgeW,
+                                    endX = size.width
+                                ),
+                                topLeft = Offset(size.width - edgeW, 0f),
+                                size = androidx.compose.ui.geometry.Size(edgeW, size.height)
+                            )
+                        }
+                    }
+                )
         ) {
             val w = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
             val h = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)

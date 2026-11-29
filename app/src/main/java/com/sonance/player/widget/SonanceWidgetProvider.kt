@@ -261,7 +261,7 @@ object SonanceWidgets {
 
     internal const val RC_OPEN = 0x54
 
-    private val renderExecutor = Executors.newSingleThreadExecutor { runnable ->
+    private val renderExecutor = Executors.newSingleThreadScheduledExecutor { runnable ->
         Thread(runnable, "sonance-widget-render").apply { isDaemon = true }
     }
 
@@ -270,6 +270,44 @@ object SonanceWidgets {
 
     @Volatile
     private var lastFullRenderedSig: String? = null
+
+    @Volatile
+    var appInForeground: Boolean = false
+        private set
+
+    @Volatile
+    private var pendingBackgroundSync: Boolean = false
+
+    private val scheduleLock = Any()
+    private var pendingFullRefreshTask: java.util.concurrent.ScheduledFuture<*>? = null
+
+    fun onAppForegroundChanged(context: Context, inForeground: Boolean) {
+        appInForeground = inForeground
+        val app = context.applicationContext
+        if (!inForeground && hasAnyWidgets(app)) {
+            if (pendingBackgroundSync) {
+                pendingBackgroundSync = false
+                scheduleFullRefresh(app, delayMs = 0L)
+            } else {
+                renderExecutor.execute { runCatching { refreshLive(app) } }
+            }
+        }
+    }
+
+    private fun scheduleFullRefresh(context: Context, delayMs: Long) {
+        val app = context.applicationContext
+        synchronized(scheduleLock) {
+            pendingFullRefreshTask?.cancel(false)
+            pendingFullRefreshTask = if (delayMs <= 0L) {
+                renderExecutor.submit { runCatching { refreshAll(app) } }
+                null
+            } else {
+                renderExecutor.schedule({
+                    runCatching { refreshAll(app) }
+                }, delayMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+            }
+        }
+    }
 
     fun invalidateWidgetPresence(known: Boolean? = null) {
         cachedHasWidgets = known
@@ -321,8 +359,13 @@ object SonanceWidgets {
         val sig = WidgetState.artworkSignature(snap)
         if (!snap.sameArtwork(previous)) WidgetCover.clear()
         val needFullRefresh = changed || lastFullRenderedSig != sig
-        if (refreshUi && needFullRefresh && hasAnyWidgets(app)) {
-            renderExecutor.execute { refreshAll(app) }
+        if (needFullRefresh && hasAnyWidgets(app)) {
+            if (appInForeground || !refreshUi) {
+                pendingBackgroundSync = true
+            } else {
+                pendingBackgroundSync = false
+                scheduleFullRefresh(app, delayMs = 80L)
+            }
         }
     }
 
@@ -335,7 +378,12 @@ object SonanceWidgets {
         if (!matched) return
         WidgetCover.clear()
         lastFullRenderedSig = null
-        renderExecutor.execute { refreshAll(app) }
+        if (appInForeground) {
+            pendingBackgroundSync = true
+        } else {
+            pendingBackgroundSync = false
+            scheduleFullRefresh(app, delayMs = 80L)
+        }
     }
 
     fun onFavoriteOrModeChanged(context: Context) {
@@ -345,7 +393,10 @@ object SonanceWidgets {
         val isFav = previous.mediaId != 0L && prefs.isAnyFavoriteId(previous.mediaId)
         val mode = prefs.playMode.ifBlank { "REPEAT_ALL" }
         WidgetState.write(app, previous.copy(isFavorite = isFav, playMode = mode))
-        if (hasAnyWidgets(app)) renderExecutor.execute { refreshAll(app) }
+        if (hasAnyWidgets(app)) {
+            if (appInForeground) pendingBackgroundSync = true
+            else scheduleFullRefresh(app, delayMs = 80L)
+        }
     }
 
     fun onTick(
@@ -354,6 +405,7 @@ object SonanceWidgets {
         durationMs: Long,
         lyric: WidgetState.LyricTriplet
     ) {
+        if (appInForeground) return
         val app = context.applicationContext
         if (!WidgetState.writeLive(app, positionMs, durationMs, lyric)) return
         if (hasAnyWidgets(app)) renderExecutor.execute { refreshLive(app) }
@@ -382,6 +434,7 @@ object SonanceWidgets {
 
     /** 完整重画所有已放置的小组件（同步版本，调用方负责不在主线程上跑） */
     fun refreshAll(context: Context) {
+        pendingBackgroundSync = false
         val manager = AppWidgetManager.getInstance(context) ?: return
         val sig = WidgetState.artworkSignature(WidgetState.read(context))
         WidgetStyle.entries.forEach { style ->
@@ -397,7 +450,7 @@ object SonanceWidgets {
         val manager = AppWidgetManager.getInstance(context) ?: return
         val live = WidgetState.readLive(context)
         val snap = WidgetState.read(context)
-        if (lastFullRenderedSig != WidgetState.artworkSignature(snap)) {
+        if (pendingBackgroundSync || lastFullRenderedSig != WidgetState.artworkSignature(snap)) {
             refreshAll(context)
             return
         }
@@ -998,6 +1051,14 @@ internal object WidgetRenderer {
         return out
     }
 
+    /** 复用单线程进度条位图与画笔，消除小组件每秒分配位图触发的 LOS GC。 */
+    private var reusableThinBitmap: Bitmap? = null
+    private var reusableThinCanvas: Canvas? = null
+    private var reusableRailBitmap: Bitmap? = null
+    private var reusableRailCanvas: Canvas? = null
+    private val progressPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val progressRect = RectF()
+
     /** 细进度条：横条底缘（thin=true）或宽卡/大卡带指示圆点的轨道（thin=false）。 */
     internal fun renderProgress(
         positionSec: Int,
@@ -1012,43 +1073,52 @@ internal object WidgetRenderer {
         if (thin) {
             val w = 320
             val h = 8
-            val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-            val canvas = Canvas(out)
-            val rect = RectF(2f, 2f, w - 2f, h - 2f)
-            val track = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = palette.trackBg }
-            canvas.drawRoundRect(rect, 3f, 3f, track)
+            val out = reusableThinBitmap?.takeIf { !it.isRecycled && it.width == w && it.height == h }
+                ?: Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also {
+                    reusableThinBitmap = it
+                    reusableThinCanvas = Canvas(it)
+                }
+            val canvas = reusableThinCanvas ?: Canvas(out).also { reusableThinCanvas = it }
+            out.eraseColor(0)
+            progressRect.set(2f, 2f, w - 2f, h - 2f)
+            progressPaint.style = Paint.Style.FILL
+            progressPaint.color = palette.trackBg
+            canvas.drawRoundRect(progressRect, 3f, 3f, progressPaint)
             if (ratio > 0f) {
                 val fillW = maxOf(4f, (w - 4f) * ratio)
-                val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = palette.trackFill }
-                canvas.drawRoundRect(RectF(2f, 2f, 2f + fillW, h - 2f), 3f, 3f, fill)
+                progressRect.set(2f, 2f, 2f + fillW, h - 2f)
+                progressPaint.color = palette.trackFill
+                canvas.drawRoundRect(progressRect, 3f, 3f, progressPaint)
             }
             return out
         }
 
         val w = 360
         val h = 22
-        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(out)
+        val out = reusableRailBitmap?.takeIf { !it.isRecycled && it.width == w && it.height == h }
+            ?: Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also {
+                reusableRailBitmap = it
+                reusableRailCanvas = Canvas(it)
+            }
+        val canvas = reusableRailCanvas ?: Canvas(out).also { reusableRailCanvas = it }
+        out.eraseColor(0)
         val cy = h / 2f
         val pad = 7f
-        val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            strokeWidth = 5f
-            strokeCap = Paint.Cap.ROUND
-            color = palette.trackBg
-        }
-        canvas.drawLine(pad, cy, w - pad, cy, trackPaint)
+        progressPaint.style = Paint.Style.STROKE
+        progressPaint.strokeCap = Paint.Cap.ROUND
+        progressPaint.strokeWidth = 5f
+        progressPaint.color = palette.trackBg
+        canvas.drawLine(pad, cy, w - pad, cy, progressPaint)
 
         val endX = pad + (w - pad * 2f) * ratio
         if (ratio > 0f) {
-            val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                strokeWidth = 5.4f
-                strokeCap = Paint.Cap.ROUND
-                color = palette.trackFill
-            }
-            canvas.drawLine(pad, cy, endX, cy, fillPaint)
+            progressPaint.strokeWidth = 5.4f
+            progressPaint.color = palette.trackFill
+            canvas.drawLine(pad, cy, endX, cy, progressPaint)
         }
-        val knobPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = palette.trackFill }
-        canvas.drawCircle(endX, cy, 5.2f, knobPaint)
+        progressPaint.style = Paint.Style.FILL
+        progressPaint.color = palette.trackFill
+        canvas.drawCircle(endX, cy, 5.2f, progressPaint)
         return out
     }
 

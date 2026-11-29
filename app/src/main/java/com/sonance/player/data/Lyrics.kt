@@ -578,11 +578,37 @@ object LyricsRepository {
         if (out.isEmpty()) return null
 
         return if (sawTimeTag) {
-            val synced = out.filter { it.timeMs >= 0L }.sortedBy { it.timeMs }
-            if (synced.size >= 2) Lyrics.Synced(text, synced) else Lyrics.Plain(text, plainLines(out))
+            val rawSynced = out.filter { it.timeMs >= 0L }
+            val synced = mergeSameTimestampLines(rawSynced.sortedBy { it.timeMs })
+            if (rawSynced.size >= 2 && synced.isNotEmpty()) Lyrics.Synced(text, synced) else Lyrics.Plain(text, plainLines(out))
         } else {
             Lyrics.Plain(text, plainLines(out))
         }
+    }
+
+    /**
+     * 合并相同时间戳的双语/多行歌词（如 `[00:21.86]英文` 紧跟 `[00:21.86]中文`）：
+     * 合并为同一条 [LyricLine]（第一行作原文 [LyricLine.text]，后续同时间戳行并入 [LyricLine.translation]），
+     * 避免 `indexAt` 二分查找只选中最后一行译文而漏掉原文。
+     */
+    private fun mergeSameTimestampLines(lines: List<LyricLine>): List<LyricLine> {
+        if (lines.size <= 1) return lines
+        val merged = ArrayList<LyricLine>(lines.size)
+        for (line in lines) {
+            val prev = merged.lastOrNull()
+            if (prev != null && prev.timeMs == line.timeMs) {
+                if (line.text == prev.text && line.translation == null) continue
+                val combinedTr = listOfNotNull(prev.translation, line.text, line.translation)
+                    .filter { it.isNotBlank() }
+                    .distinct()
+                    .joinToString("\n")
+                    .ifBlank { null }
+                merged[merged.lastIndex] = prev.copy(translation = combinedTr)
+            } else {
+                merged.add(line)
+            }
+        }
+        return merged
     }
 
     /**

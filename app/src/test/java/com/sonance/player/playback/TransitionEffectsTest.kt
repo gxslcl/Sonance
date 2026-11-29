@@ -3,6 +3,7 @@ package com.sonance.player.playback
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.lang.reflect.Proxy
@@ -274,6 +275,71 @@ class TransitionEffectsTest {
 
         scheduler.advanceBy(3_200L)
         assertEquals(0.85f, harness.volume, 1e-3f)
+    }
+
+    @Test
+    fun `non gapless auto transition while buffering skips pause`() {
+        val scheduler = FakeScheduler()
+        val config = MutableTransitionConfig(crossfadeEnabled = false, crossfadeSec = 3, gaplessEnabled = false)
+        val harness = FakePlayerHarness(initialVolume = 1.0f)
+        val fx = TransitionEffects(harness.player, config, scheduler)
+        harness.listeners.add(fx)
+        fx.start()
+
+        harness.playbackState = Player.STATE_BUFFERING
+        harness.simulateAutoTransition(1)
+
+        assertTrue("buffering next track must stay playWhenReady=true", harness.playWhenReady)
+        assertFalse(fx.isGapHoldingNow())
+    }
+
+    @Test
+    fun `non gapless auto transition resumes even if buffering at gap end`() {
+        val scheduler = FakeScheduler()
+        val config = MutableTransitionConfig(crossfadeEnabled = false, crossfadeSec = 3, gaplessEnabled = false)
+        val harness = FakePlayerHarness(initialVolume = 1.0f)
+        val fx = TransitionEffects(harness.player, config, scheduler)
+        harness.listeners.add(fx)
+        fx.start()
+
+        harness.playbackState = Player.STATE_READY
+        harness.simulateAutoTransition(1)
+        assertFalse("gap should pause ready next track temporarily", harness.playWhenReady)
+        assertTrue(fx.isGapHoldingNow())
+
+        // 500ms 结束时新曲恰好切入 BUFFERING：仍必须恢复 playWhenReady=true，绝不卡死在暂停
+        harness.playbackState = Player.STATE_BUFFERING
+        scheduler.advanceBy(TransitionEffects.GAP_MS)
+        assertTrue("player must resume playWhenReady=true even when buffering at gap end", harness.playWhenReady)
+        assertFalse(fx.isGapHoldingNow())
+    }
+
+    @Test
+    fun `focus duck multiplier scales output without corrupting userVolume across fades`() {
+        val scheduler = FakeScheduler()
+        val config = MutableTransitionConfig(crossfadeEnabled = true, crossfadeSec = 2, gaplessEnabled = true)
+        val harness = FakePlayerHarness(initialVolume = 0.8f)
+        val fx = TransitionEffects(harness.player, config, scheduler)
+        harness.listeners.add(fx)
+        fx.start()
+
+        fx.setFocusDuckMultiplier(0.2f)
+        assertEquals(0.16f, harness.volume, 1e-3f)
+
+        // 闪避期间走一次手动切歌淡出与 2s 交叉淡入
+        fx.beginSwitchFade(150L) {
+            harness.player.seekToDefaultPosition(1)
+            harness.player.play()
+        }
+        scheduler.advanceBy(150L)
+        assertEquals(listOf(1), harness.seekIndices)
+
+        scheduler.advanceBy(2_100L)
+        assertEquals(0.16f, harness.volume, 1e-3f)
+
+        // 解除闪避必须精准恢复 0.8f userVolume
+        fx.setFocusDuckMultiplier(1f)
+        assertEquals(0.8f, harness.volume, 1e-3f)
     }
 
     private class MutableTransitionConfig(

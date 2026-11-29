@@ -725,6 +725,14 @@ private fun Shell(vm: SonanceViewModel, playerState: PlayerUiState) {
     var sleepOpen by remember { mutableStateOf(false) }
     var dlnaCastSheetOpen by remember { mutableStateOf(false) }
     var detail by remember { mutableStateOf<Detail?>(null) }
+    var returnToPlayerFromDetail by remember { mutableStateOf(false) }
+    val closeDetail: () -> Unit = {
+        detail = null
+        if (returnToPlayerFromDetail) {
+            returnToPlayerFromDetail = false
+            fullPlayerOpen = true
+        }
+    }
 
     LaunchedEffect(vm.onlineMode) {
         if ((vm.onlineMode == OnlineMode.LX && detail is Detail.PlaylistDetail) ||
@@ -799,7 +807,7 @@ private fun Shell(vm: SonanceViewModel, playerState: PlayerUiState) {
     LaunchedEffect(detail) { dismissInput() }
 
     BackHandler(enabled = fullPlayerOpen) { fullPlayerOpen = false }
-    BackHandler(enabled = !fullPlayerOpen && detail != null) { detail = null }
+    BackHandler(enabled = !fullPlayerOpen && detail != null) { closeDetail() }
     // 设置页 / 在线音乐页 / 文件夹页按返回 → 回主页面（「全部歌曲」），而不是直接退出应用。
     // 歌单页不在此列：它已是曲库 Pager 的第四页，返回行为与全部/最近/收藏一致；
     // 歌单详情的返回由 UserPlaylistDetailScreen 自己的 BackHandler 处理。
@@ -958,7 +966,7 @@ private fun Shell(vm: SonanceViewModel, playerState: PlayerUiState) {
         shellBands = bands
         shellArt = bmp
         if (bmp != null) {
-            withContext(Dispatchers.IO) { LaunchCoverSnapshot.saveCover(context, s.id, bmp) }
+            LaunchCoverSnapshot.saveCoverDebounced(context, s.id, bmp)
         }
         if (bands != null) {
             withContext(Dispatchers.IO) { LaunchCoverSnapshot.saveBands(context, s.id, bands) }
@@ -1081,7 +1089,7 @@ private fun Shell(vm: SonanceViewModel, playerState: PlayerUiState) {
         val raw = customShellRaw
         value = if (raw == null) {
             null
-        } else if (supportsHardwareRenderBlur() || vm.customShellBgBlurDp <= 0) {
+        } else if (vm.customShellBgBlurDp <= 0) {
             raw.asImageBitmap()
         } else {
             withContext(Dispatchers.Default) {
@@ -1244,21 +1252,17 @@ private fun Shell(vm: SonanceViewModel, playerState: PlayerUiState) {
         // 画在根上 —— 列表 / 详情页 / 设置页都叠在它上面；下面那层 skin.bg 实底
         // 在沉浸模式下跳过，否则会把封面盖死。没有封面时只剩遮罩，仍然成立
         val shellCustomImg = customShellRendered
-        if (shellCustomImg != null) {
+        if (shellCustomImg != null && !suppressHomeUnderlay) {
             Box(
                 Modifier
                     .matchParentSize()
-                    .graphicsLayer { alpha = if (suppressHomeUnderlay) 0f else 1f }
                     .clipToBounds()
             ) {
-                val blurMod = if (supportsHardwareRenderBlur() && vm.customShellBgBlurDp > 0) {
-                    Modifier.blur(vm.customShellBgBlurDp.dp, BlurredEdgeTreatment.Rectangle)
-                } else Modifier
                 Image(
                     bitmap = shellCustomImg,
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
-                    modifier = Modifier.matchParentSize().then(blurMod)
+                    modifier = Modifier.matchParentSize()
                 )
                 if (vm.customShellBgDimPct > 0) {
                     Box(
@@ -1268,7 +1272,7 @@ private fun Shell(vm: SonanceViewModel, playerState: PlayerUiState) {
                     )
                 }
             }
-        } else if (skin.immersive) {
+        } else if (skin.immersive && !suppressHomeUnderlay) {
             GlassBackdrop(
                 art = shellArt,
                 style = vm.shellGlassStyle,
@@ -1276,7 +1280,6 @@ private fun Shell(vm: SonanceViewModel, playerState: PlayerUiState) {
                 visibility = vm.shellGlassVisibility,
                 modifier = Modifier
                     .matchParentSize()
-                    .graphicsLayer { alpha = if (suppressHomeUnderlay) 0f else 1f }
                     // 1.35 倍放大的封面会溢出边界，裁掉（歌词页同款）
                     .clipToBounds(),
                 scrimColor = skin.bg,
@@ -1299,7 +1302,7 @@ private fun Shell(vm: SonanceViewModel, playerState: PlayerUiState) {
         // 沉浸模式下封面玻璃负责整页背景，自定义列表图启用时跳过实底以露出自定义图片
         Box(
             Modifier.fillMaxSize().then(
-                if (shellCustomImg == null && (!skin.immersive || vm.shellGlassStyle == GlassStyle.OFF)) {
+                if (!suppressHomeUnderlay && shellCustomImg == null && (!skin.immersive || vm.shellGlassStyle == GlassStyle.OFF)) {
                     Modifier.background(skin.bg)
                 } else Modifier
             )
@@ -1316,11 +1319,11 @@ private fun Shell(vm: SonanceViewModel, playerState: PlayerUiState) {
                     } else {
                         alpha = 1f
                         val p = sheetProgress.value.coerceIn(0f, 1f)
-                        if (vm.playerSheetStyle == PlayerSheetStyle.DEPTH_SHEET && p > 0.001f) {
+                        if (vm.playerSheetStyle == PlayerSheetStyle.DEPTH_SHEET && p > 0.002f && p < 0.998f) {
                             val s = 1f - 0.055f * p
                             scaleX = s
                             scaleY = s
-                            if (p < 0.998f && supportsHardwareRenderBlur()) {
+                            if (supportsHardwareRenderBlur()) {
                                 val r = (p * 24f).dp.toPx()
                                 if (r >= 1f) {
                                     shape = RoundedCornerShape(r)
@@ -1330,15 +1333,17 @@ private fun Shell(vm: SonanceViewModel, playerState: PlayerUiState) {
                         }
                     }
                 }
-                .drawWithContent {
-                    drawContent()
+                .then(
                     if (!suppressHomeUnderlay && vm.playerSheetStyle == PlayerSheetStyle.DEPTH_SHEET) {
-                        val p = sheetProgress.value.coerceIn(0f, 1f)
-                        if (p > 0.001f) {
-                            drawRect(Color.Black.copy(alpha = 0.38f * p))
+                        Modifier.drawWithContent {
+                            drawContent()
+                            val p = sheetProgress.value.coerceIn(0f, 1f)
+                            if (p > 0.002f) {
+                                drawRect(Color.Black.copy(alpha = 0.38f * p))
+                            }
                         }
-                    }
-                }
+                    } else Modifier
+                )
                 .then(if (suppressHomeUnderlay) Modifier.clearAndSetSemantics {} else Modifier)
         ) {
         CompositionLocalProvider(LocalSkin provides activeShellAdaptedSkin) {
@@ -1349,8 +1354,8 @@ private fun Shell(vm: SonanceViewModel, playerState: PlayerUiState) {
                 positionMsProvider = positionMsProvider,
                 detail = detail,
                 currentSongTitle = activeShellSongTitle,
-                onOpenDetail = { detail = it },
-                onCloseDetail = { detail = null },
+                onOpenDetail = { returnToPlayerFromDetail = false; detail = it },
+                onCloseDetail = closeDetail,
                 // 打开播放页前先收掉输入法焦点 —— 否则搜索框的光标手柄会飘在播放页上
                 onOpenFullPlayer = { dismissInput(); fullPlayerOpen = true },
                 onExpandDragStart = onSheetDragStart,
@@ -1366,8 +1371,8 @@ private fun Shell(vm: SonanceViewModel, playerState: PlayerUiState) {
                 playerState = activeShellPlayerState,
                 positionMsProvider = positionMsProvider,
                 detail = detail,
-                onOpenDetail = { detail = it },
-                onCloseDetail = { detail = null },
+                onOpenDetail = { returnToPlayerFromDetail = false; detail = it },
+                onCloseDetail = closeDetail,
                 // 打开播放页前先收掉输入法焦点 —— 否则搜索框的光标手柄会飘在播放页上
                 onOpenFullPlayer = { dismissInput(); fullPlayerOpen = true },
                 onExpandDragStart = onSheetDragStart,
@@ -1383,8 +1388,8 @@ private fun Shell(vm: SonanceViewModel, playerState: PlayerUiState) {
                 playerState = activeShellPlayerState,
                 positionMsProvider = positionMsProvider,
                 detail = detail,
-                onOpenDetail = { detail = it },
-                onCloseDetail = { detail = null },
+                onOpenDetail = { returnToPlayerFromDetail = false; detail = it },
+                onCloseDetail = closeDetail,
                 // 打开播放页前先收掉输入法焦点 —— 否则搜索框的光标手柄会飘在播放页上
                 onOpenFullPlayer = { dismissInput(); fullPlayerOpen = true },
                 onExpandDragStart = onSheetDragStart,
@@ -1455,47 +1460,56 @@ private fun Shell(vm: SonanceViewModel, playerState: PlayerUiState) {
                     )
             ) {
             FullPlayer(
-                state = playerState,
+                state = structuralPlayerState,
                 queue = queue,
+                positionMsProvider = positionMsProvider,
                 // 在线歌实际拿到的音质（本地歌为 null），显示在专辑后面
                 streamQuality = vm.nowPlayingQuality,
                 favorites = vm.favorites,
-                isSongFavorite = { vm.isSongFavorite(it) },
+                isSongFavorite = remember(vm) { { song -> vm.isSongFavorite(song) } },
                 isDownloadBusy = { it.id in vm.downloadingSongIds },
                 isDownloaded = { vm.isOnlineSongDownloaded(it) },
-                onDownloadSong = { vm.downloadOnlineSong(it) },
-                onClose = {
-                    fullPlayerOpen = false
+                onDownloadSong = remember(vm) { { song -> vm.downloadOnlineSong(song) } },
+                onClose = remember { { fullPlayerOpen = false } },
+                onPlayAt = remember(vm) { { idx -> vm.dispatchPlayAt(idx, toggleIfCurrent = false) } },
+                onToggleFavorite = remember(vm) { { id -> vm.toggleFavorite(id) } },
+                onCyclePlayMode = remember(vm) { { vm.cyclePlayMode() } },
+                onPrev = remember(vm) { { vm.dispatchPrevious(allowRandomFallback = true) } },
+                onPlayPause = remember(vm) { { vm.dispatchPlayPause() } },
+                onNext = remember(vm) { { vm.dispatchNext(allowRandomFallback = true) } },
+                onSeek = remember(vm) { { ms -> vm.dispatchSeekTo(ms) } },
+                onVolume = remember(vm) { { v -> vm.player.setVolume(v) } },
+                onOpenQueue = remember { { queueOpen = true } },
+                onOpenCover = remember(vm, structuralPlayerState.mediaId) { { vm.openCoverPicker(structuralPlayerState.mediaId) } },
+                onOpenArtist = remember {
+                    { artistName ->
+                        val target = artistName.trim()
+                        if (target.isNotEmpty()) {
+                            returnToPlayerFromDetail = true
+                            detail = Detail.ArtistDetail(target)
+                            fullPlayerOpen = false
+                        }
+                    }
                 },
-                onPlayAt = { vm.dispatchPlayAt(it, toggleIfCurrent = false) },
-                onToggleFavorite = { vm.toggleFavorite(it) },
-                onCyclePlayMode = { vm.cyclePlayMode() },
-                onPrev = { vm.dispatchPrevious(allowRandomFallback = true) },
-                onPlayPause = { vm.dispatchPlayPause() },
-                onNext = { vm.dispatchNext(allowRandomFallback = true) },
-                onSeek = { vm.dispatchSeekTo(it) },
-                onVolume = { vm.player.setVolume(it) },
-                onOpenQueue = { queueOpen = true },
-                onOpenCover = { vm.openCoverPicker(playerState.mediaId) },
                 onOpenEqualizer = openEqualizer,
                 dlnaActive = vm.dlnaActiveRenderer != null,
-                onOpenDlna = { dlnaCastSheetOpen = true },
-                onOpenSleepTimer = { sleepOpen = true },
-                onAddToPlaylist = { playerAddToPlaylistTarget = it },
-                onOpenVinyl = { vinylOpen = true },
+                onOpenDlna = remember { { dlnaCastSheetOpen = true } },
+                onOpenSleepTimer = remember { { sleepOpen = true } },
+                onAddToPlaylist = remember { { song -> playerAddToPlaylistTarget = song } },
+                onOpenVinyl = remember { { vinylOpen = true } },
                 coveredByVinyl = suppressVinylUnderlay,
                 coveredByQueue = queueOpen,
                 queuePickSeq = queuePickSeq,
                 sleepTimerActive = vm.sleepTimerLabel != null,
                 eqEnabled = vm.eqEnabled,
                 playbackSpeed = vm.playbackSpeed,
-                onSetSpeed = { vm.changePlaybackSpeed(it) },
-                onToggleAbLoop = { vm.toggleAbLoop() },
+                onSetSpeed = remember(vm) { { sp -> vm.changePlaybackSpeed(sp) } },
+                onToggleAbLoop = remember(vm) { { vm.toggleAbLoop() } },
                 lyricsHideStatusBar = vm.lyricsHideStatusBar,
-                onLyricsHideStatusBarChange = { vm.changeLyricsHideStatusBar(it) },
+                onLyricsHideStatusBarChange = remember(vm) { { hide -> vm.changeLyricsHideStatusBar(hide) } },
                 visualizerHideStatusBar = vm.visualizerHideStatusBar,
-                onVisualizerHideStatusBarChange = { vm.changeVisualizerHideStatusBar(it) },
-                onImmersiveChange = { immersiveByLayer = it },
+                onVisualizerHideStatusBarChange = remember(vm) { { hide -> vm.changeVisualizerHideStatusBar(hide) } },
+                onImmersiveChange = remember { { im -> immersiveByLayer = im } },
                 glowMode = vm.glowMode,
                 glowStrength = vm.glowStrength,
                 glowTransition = vm.glowTransition,
@@ -1508,15 +1522,15 @@ private fun Shell(vm: SonanceViewModel, playerState: PlayerUiState) {
                 onSheetDragStart = onSheetDragStart,
                 onSheetDragDelta = onSheetDragDelta,
                 onSheetDragEnd = onSheetDragEnd,
-                onGlowModeChange = { vm.changeGlowMode(it) },
-                onGlowStrengthChange = { vm.changeGlowStrength(it) },
-                onGlowTransitionChange = { vm.changeGlowTransition(it) },
-                onGlowFadeMsChange = { vm.changeGlowFadeMs(it) },
-                onSwitchMotionChange = { vm.changePlayerSwitchMotion(it) },
-                onLayoutStyleChange = { vm.changePlayerLayoutStyle(it) },
-                onCoverWallUseRealCoverChange = { vm.changeCoverWallUseRealCover(it) },
+                onGlowModeChange = remember(vm) { { m -> vm.changeGlowMode(m) } },
+                onGlowStrengthChange = remember(vm) { { st -> vm.changeGlowStrength(st) } },
+                onGlowTransitionChange = remember(vm) { { tr -> vm.changeGlowTransition(tr) } },
+                onGlowFadeMsChange = remember(vm) { { ms -> vm.changeGlowFadeMs(ms) } },
+                onSwitchMotionChange = remember(vm) { { sm -> vm.changePlayerSwitchMotion(sm) } },
+                onLayoutStyleChange = remember(vm) { { ls -> vm.changePlayerLayoutStyle(ls) } },
+                onCoverWallUseRealCoverChange = remember(vm) { { v -> vm.changeCoverWallUseRealCover(v) } },
                 vinylMode = vm.vinylMode,
-                onVinylModeChange = { vm.changeVinylMode(it) },
+                onVinylModeChange = remember(vm) { { v -> vm.changeVinylMode(v) } },
                 hiResBadgeEnabled = vm.hiResBadgeEnabled,
                 hiResBadgeSize = vm.hiResBadgeSize,
                 customPlayerBgEnabled = vm.customPlayerBgEnabled,

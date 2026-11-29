@@ -5,6 +5,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
@@ -29,7 +30,20 @@ class MainActivity : ComponentActivity() {
         }
         volumeControlStream = android.media.AudioManager.STREAM_MUSIC
         requestHighRefreshRate()
-        enableEdgeToEdge()
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.auto(
+                android.graphics.Color.TRANSPARENT,
+                android.graphics.Color.TRANSPARENT
+            ),
+            navigationBarStyle = SystemBarStyle.auto(
+                android.graphics.Color.TRANSPARENT,
+                android.graphics.Color.TRANSPARENT
+            )
+        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.isStatusBarContrastEnforced = false
+            window.isNavigationBarContrastEnforced = false
+        }
         if (savedInstanceState == null) {
             handleIncomingAudioIntent(intent)
         }
@@ -44,6 +58,11 @@ class MainActivity : ComponentActivity() {
         setContent {
             SonanceRoot(vm)
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        com.sonance.player.widget.SonanceWidgets.onAppForegroundChanged(this, true)
     }
 
     override fun onResume() {
@@ -106,9 +125,19 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
+        com.sonance.player.widget.SonanceWidgets.onAppForegroundChanged(this, false)
         // 离开界面时把「播放现场」写盘：下次冷启动恢复成暂停在同一首、同一个进度。
         // 选 onStop 而不是定时写盘：这时进度已经稳定，写一次就够。
         vm.persistPlayback()
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        com.sonance.player.data.ArtworkLoader.trimMemory(level)
+        if (level >= TRIM_MEMORY_UI_HIDDEN) {
+            com.sonance.player.ui.components.BlurBitmapCache.clear()
+        }
     }
 
     override fun onDestroy() {

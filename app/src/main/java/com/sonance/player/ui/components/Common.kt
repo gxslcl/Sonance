@@ -144,11 +144,15 @@ fun CoverArt(
     // sizePx 也进 key：尺寸档变了要重新 peek，否则播放页会拿到列表留下的缩略图。
     // peekAny（不是 peek）：本尺寸档没现成的就先用缩略图档那份顶上，
     // 免得播放页在解码 900px 的那几百毫秒里先闪一张占位图。
+    val exactCached = remember(albumId, sizePx, sourceUri, coverKey, resetVersion) {
+        ArtworkLoader.peek(albumId, sizePx, sourceUri, coverKey)
+    }
     var bitmap by remember(albumId, sizePx, sourceUri, songId, coverKey, resetVersion) {
         // 内存缓存没有时回落到「上次播放封面」落盘快照：放进 bitmap（而非 selected），
         // 避免无自定义封面时 LaunchedEffect 里的 selected = null 把首帧快照清空闪回占位图
         mutableStateOf(
-            ArtworkLoader.peekAny(albumId, sizePx, sourceUri, coverKey)
+            exactCached
+                ?: ArtworkLoader.peekAny(albumId, sizePx, sourceUri, coverKey)
                 ?: LaunchCoverSnapshot.peekCover(context, songId)
         )
     }
@@ -162,20 +166,35 @@ fun CoverArt(
     // （见 withDecodeGate），界面这边只管发起。
     LaunchedEffect(albumId, sizePx, sourceUri, songId, coverKey, coverRevision, selectedRevision, resetVersion) {
         val legacyPinned = songId > 0L && !prefs.pinnedCoverUrl(songId).isNullOrBlank()
-        val chosen = ArtworkLoader.loadSelected(context, albumId, sizePx, sourceUri, songId, coverKey, legacyPinned)
-        if (chosen != null) {
-            selected = chosen
+        val checkSelected = selected == null && ArtworkLoader.mayHaveSelected(songId, legacyPinned)
+        if (checkSelected) {
+            val chosen = ArtworkLoader.loadSelected(context, albumId, sizePx, sourceUri, songId, coverKey, legacyPinned)
+            if (chosen != null) {
+                selected = chosen
+                if (sizePx >= 512) {
+                    LaunchCoverSnapshot.saveCoverDebounced(context, songId, chosen)
+                }
+                return@LaunchedEffect
+            }
+        }
+        if (selected != null) {
             if (sizePx >= 512) {
-                withContext(Dispatchers.IO) { LaunchCoverSnapshot.saveCover(context, songId, chosen) }
+                LaunchCoverSnapshot.saveCoverDebounced(context, songId, selected!!)
             }
             return@LaunchedEffect
         }
-        selected = null
-        // 缓存命中：同步取，不走协程；大图命中时若尚未落盘快照则补写一次（避免预取命中后跳过保存）
+        // 精准尺寸内存缓存已命中：直接复用，0 协程 / 0 信号量 / 0 磁盘 stat！
+        if (exactCached != null) {
+            if (sizePx >= 512) {
+                LaunchCoverSnapshot.saveCoverDebounced(context, songId, exactCached)
+            }
+            return@LaunchedEffect
+        }
+        // 缓存命中：同步取，不走协程
         ArtworkLoader.peek(albumId, sizePx, sourceUri, coverKey)?.let {
             bitmap = it
-            if (sizePx >= 512 && LaunchCoverSnapshot.anySongId(context) != songId) {
-                withContext(Dispatchers.IO) { LaunchCoverSnapshot.saveCover(context, songId, it) }
+            if (sizePx >= 512) {
+                LaunchCoverSnapshot.saveCoverDebounced(context, songId, it)
             }
             return@LaunchedEffect
         }
@@ -187,7 +206,7 @@ fun CoverArt(
         if (loaded != null) {
             bitmap = loaded
             if (sizePx >= 512) {
-                withContext(Dispatchers.IO) { LaunchCoverSnapshot.saveCover(context, songId, loaded) }
+                LaunchCoverSnapshot.saveCoverDebounced(context, songId, loaded)
             }
         } else {
             // 临时媒体服务/文件读失败不视为永久无图；可见行稍后重试一次。

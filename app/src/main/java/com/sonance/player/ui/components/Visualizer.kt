@@ -131,13 +131,14 @@ private const val TWO_PI = (2 * PI).toFloat()
 fun VisualizerOverlay(
     song: Song,
     isPlaying: Boolean,
-    positionMs: Long,
+    positionMs: Long = 0L,
     durationMs: Long,
     prefs: Prefs,
     modifier: Modifier = Modifier,
     /** 律动柱页自己的「隐藏状态栏」开关（**只作用于本页**） */
     hideStatusBar: Boolean = false,
-    onHideStatusBarChange: (Boolean) -> Unit = {}
+    onHideStatusBarChange: (Boolean) -> Unit = {},
+    positionMsProvider: (() -> Long)? = null
 ) {
     val skin = LocalSkin.current
 
@@ -335,6 +336,7 @@ fun VisualizerOverlay(
                     // 比歌词页小 5sp：这条只占屏幕底部那条压暗的带子，
                     // 太大反而会把律动柱主体压掉一块。
                     fontSizeSp = (prefs.lyricsFontSizeSp - 5).coerceIn(11, 24),
+                    positionMsProvider = positionMsProvider,
                     modifier = Modifier.fillMaxWidth()
                 )
             }
@@ -372,39 +374,10 @@ fun VisualizerOverlay(
                 )
             }
             Spacer(Modifier.height(12.dp))
-            Row(
-                Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    formatDuration(positionMs),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = skin.textMuted
-                )
-                Spacer(Modifier.width(10.dp))
-                Box(
-                    Modifier
-                        .weight(1f)
-                        .height(2.dp)
-                        .background(skin.surface3, CircleShape)
-                ) {
-                    val frac = if (durationMs > 0) {
-                        (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
-                    } else 0f
-                    Box(
-                        Modifier
-                            .fillMaxWidth(frac)
-                            .height(2.dp)
-                            .background(skin.accent, CircleShape)
-                    )
-                }
-                Spacer(Modifier.width(10.dp))
-                Text(
-                    formatDuration(durationMs),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = skin.textMuted
-                )
-            }
+            VisualizerProgressRow(
+                positionMsProvider = positionMsProvider ?: { positionMs },
+                durationMs = durationMs
+            )
         }
 
         // ===== 设置面板 =====
@@ -1462,6 +1435,48 @@ private fun PhysSlider(
             trackHeight = 3.dp,
             thumbSize = 11.dp,
             alwaysShowThumb = true
+        )
+    }
+}
+
+@Composable
+private fun VisualizerProgressRow(
+    positionMsProvider: () -> Long,
+    durationMs: Long
+) {
+    val skin = LocalSkin.current
+    val positionMs = positionMsProvider()
+    Row(
+        Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            formatDuration(positionMs),
+            style = MaterialTheme.typography.labelSmall,
+            color = skin.textMuted
+        )
+        Spacer(Modifier.width(10.dp))
+        Box(
+            Modifier
+                .weight(1f)
+                .height(2.dp)
+                .background(skin.surface3, CircleShape)
+        ) {
+            val frac = if (durationMs > 0) {
+                (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+            } else 0f
+            Box(
+                Modifier
+                    .fillMaxWidth(frac)
+                    .height(2.dp)
+                    .background(skin.accent, CircleShape)
+            )
+        }
+        Spacer(Modifier.width(10.dp))
+        Text(
+            formatDuration(durationMs),
+            style = MaterialTheme.typography.labelSmall,
+            color = skin.textMuted
         )
     }
 }

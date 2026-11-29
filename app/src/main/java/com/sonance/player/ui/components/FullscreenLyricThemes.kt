@@ -98,7 +98,8 @@ internal fun FullscreenThemedLyrics(
     bgProfile: BgProfile?,
     adaptMode: LyricAdaptMode,
     skin: Skin,
-    scrollHaptic: Boolean = true
+    scrollHaptic: Boolean = true,
+    hasBackdrop: Boolean = true
 ) {
     if (lines.isEmpty()) return
     // Switching tracks/styles resets the stage and frame clock, not the saved settings.
@@ -187,19 +188,47 @@ internal fun FullscreenThemedLyrics(
         val motion = rememberStageMotion(isPlaying && style != LyricStyle.FLUID)
         val density = LocalDensity.current
         val measurer = rememberTextMeasurer()
+        val needsOffscreenFade = hasBackdrop
         BoxWithConstraints(
             Modifier.fillMaxSize().clipToBounds()
-                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-                .drawWithContent {
-                    drawContent()
-                    drawRect(
-                        Brush.verticalGradient(
-                            0f to Color.Transparent, 0.1f to Color.Black,
-                            0.9f to Color.Black, 1f to Color.Transparent
-                        ),
-                        blendMode = BlendMode.DstIn
-                    )
-                }
+                .then(
+                    if (needsOffscreenFade) {
+                        Modifier
+                            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                            .drawWithContent {
+                                drawContent()
+                                drawRect(
+                                    Brush.verticalGradient(
+                                        0f to Color.Transparent, 0.1f to Color.Black,
+                                        0.9f to Color.Black, 1f to Color.Transparent
+                                    ),
+                                    blendMode = BlendMode.DstIn
+                                )
+                            }
+                    } else {
+                        Modifier.drawWithContent {
+                            drawContent()
+                            val bandH = size.height * 0.1f
+                            drawRect(
+                                brush = Brush.verticalGradient(
+                                    colors = listOf(skin.bg, Color.Transparent),
+                                    startY = 0f,
+                                    endY = bandH
+                                ),
+                                size = Size(size.width, bandH)
+                            )
+                            drawRect(
+                                brush = Brush.verticalGradient(
+                                    colors = listOf(Color.Transparent, skin.bg),
+                                    startY = size.height - bandH,
+                                    endY = size.height
+                                ),
+                                topLeft = Offset(0f, size.height - bandH),
+                                size = Size(size.width, bandH)
+                            )
+                        }
+                    }
+                )
         ) {
             val w = with(density) { maxWidth.toPx() }
             val h = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)

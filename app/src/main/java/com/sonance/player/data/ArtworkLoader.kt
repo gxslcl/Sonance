@@ -1,5 +1,6 @@
 package com.sonance.player.data
 
+import android.content.ComponentCallbacks2
 import android.content.ContentUris
 import android.content.Context
 import android.graphics.Bitmap
@@ -21,6 +22,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.SnapshotStateMap
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -33,6 +35,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -175,7 +178,10 @@ object ArtworkLoader {
      * 这正是快速滑动时占位图迟迟不消的原因之一。分开之后大图只会挤掉大图。
      */
     private val thumbCache = object : LruCache<Key, ImageBitmap>(maxBytes * 5 / 8) {
-        override fun sizeOf(key: Key, value: ImageBitmap): Int = value.width * value.height * 4
+        override fun sizeOf(key: Key, value: ImageBitmap): Int =
+            runCatching { value.asAndroidBitmap().allocationByteCount }
+                .getOrDefault(value.width * value.height * 2)
+                .coerceAtLeast(value.width * value.height * 2)
     }
 
     /**
@@ -185,7 +191,19 @@ object ArtworkLoader {
      * 否则"3 页 × 4MB"刚好卡在容量线上，翻一次页就全军覆没。
      */
     private val largeCache = object : LruCache<Key, ImageBitmap>(maxBytes * 3 / 8) {
-        override fun sizeOf(key: Key, value: ImageBitmap): Int = value.width * value.height * 4
+        override fun sizeOf(key: Key, value: ImageBitmap): Int =
+            runCatching { value.asAndroidBitmap().allocationByteCount }
+                .getOrDefault(value.width * value.height * 4)
+                .coerceAtLeast(value.width * value.height * 4)
+    }
+
+    /** 记录已确认“没有手选封面”的 songId，列表滚动二次经过时同步短路、免协程免磁盘 stat。 */
+    private val noSelectedCache = LruCache<Long, Boolean>(10_000)
+
+    fun mayHaveSelected(songId: Long, legacyPinned: Boolean): Boolean {
+        if (songId == 0L || songId == -1L) return false
+        if (legacyPinned) return true
+        return noSelectedCache.get(songId) != true
     }
 
     private fun cacheFor(size: Int): LruCache<Key, ImageBitmap> =
@@ -325,6 +343,7 @@ object ArtworkLoader {
     }
 
     fun invalidateSelected(songId: Long) {
+        noSelectedCache.remove(songId)
         val version = selectedVersions.getOrPut(songId) { java.util.concurrent.atomic.AtomicInteger() }
         synchronized(version) {
             version.incrementAndGet()
@@ -364,11 +383,19 @@ object ArtworkLoader {
      */
     var paused: Boolean by mutableStateOf(false)
 
-    /** 在线补的封面：songId -> 位图。值为 null 表示"确认没有"，避免重复请求 */
-    val onlineCovers: SnapshotStateMap<Long, ImageBitmap?> = mutableStateMapOf()
+    /** onlineCovers 的上限：缩紧到 32 张（约 50MB 封顶）并按 LRU 淘汰，防止 Native Heap 飙升 */
+    private const val MAX_ONLINE = 32
 
-    /** onlineCovers 的上限：每张最多 FULL_PX(800) 约 1.3~2.5MB，不设限会一路涨到 OOM */
-    private const val MAX_ONLINE = 120
+    /** 在线补的封面：songId -> 位图。值为 null 表示"确认没有"，避免重复请求 */
+    val onlineCovers: MutableMap<Long, ImageBitmap?> = Collections.synchronizedMap(
+        object : LinkedHashMap<Long, ImageBitmap?>(40, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, ImageBitmap?>?): Boolean =
+                size > MAX_ONLINE
+        }
+    )
+
+    /** 每首歌独立的在线封面版本号：下载完成时仅唤醒订阅该 songId 的列表项，不引发全屏重组。 */
+    private val onlineSignals = ConcurrentHashMap<Long, MutableIntState>()
 
     fun albumContentUri(albumId: Long): Uri =
         ContentUris.withAppendedId(MediaStore.Audio.Albums.EXTERNAL_CONTENT_URI, albumId)
@@ -378,31 +405,34 @@ object ArtworkLoader {
         ContentUris.withAppendedId(Uri.parse("content://media/external/audio/albumart"), albumId)
 
     /**
-     * 取在线补的封面。在 Composition 里读会自动订阅变化。
+     * 取在线补的封面。在 Composition 里读会自动订阅该 songId 的独立信号。
      *
-     * ⚠️ 判据必须是 `!= 0`，**不能写成 `> 0`** ——
-     * 在线歌的 id 是**负数**（见 `com.sonance.player.data.remoteSongId`）。
-     * 写成 `> 0` 的后果不是"少一张封面"这么简单：
-     * ① [putOnline] 存不进去；② 这里连 `SnapshotStateMap` 都**不读**，
-     * 于是组合不会订阅它 —— [com.sonance.player.ui.components.CoverArt] 的
-     * `LaunchedEffect` 依赖的 key 又都不变，封面下载完之后**界面不会刷新**。
-     * 表现是"在线歌的封面要滚走再滚回来才出现"，而日志里一切正常。
-     *
-     * 0 是"没有歌曲"的哨兵，只有它该短路。
+     * ⚠️ 判据必须是 `!= 0`，**不能写成 `> 0`**（在线歌 id 是负数）。
      */
-    fun online(songId: Long): ImageBitmap? = if (songId != 0L) onlineCovers[songId] else null
+    fun online(songId: Long): ImageBitmap? {
+        if (songId == 0L) return null
+        onlineSignals.getOrPut(songId) { mutableIntStateOf(0) }.intValue
+        return synchronized(onlineCovers) { onlineCovers[songId] }
+    }
 
     fun putOnline(songId: Long, bitmap: ImageBitmap?) {
         // 同 [online]：在线歌是负数 id，不能按 `<= 0` 挡掉
         if (songId == 0L) return
-        onlineCovers[songId] = bitmap
-        // 简单按插入顺序淘汰：超过上限就丢掉最早的一批
-        if (onlineCovers.size > MAX_ONLINE) {
-            onlineCovers.keys.take(onlineCovers.size - MAX_ONLINE).forEach { onlineCovers.remove(it) }
+        synchronized(onlineCovers) {
+            onlineCovers[songId] = bitmap
         }
+        val signal = onlineSignals.getOrPut(songId) { mutableIntStateOf(0) }
+        synchronized(signal) { signal.intValue++ }
     }
 
-    fun clearOnlineCovers() = onlineCovers.clear()
+    fun clearOnlineCovers() {
+        synchronized(onlineCovers) {
+            onlineCovers.clear()
+        }
+        onlineSignals.values.forEach { signal ->
+            synchronized(signal) { signal.intValue++ }
+        }
+    }
 
     /* ============================================================
      * 封面取色：把封面的颜色淡淡渗到背景上时用
@@ -642,7 +672,11 @@ object ArtworkLoader {
                         }
                     }
                 }
-                val selectedBitmap = decoded ?: return@withDecodeGate null
+                val selectedBitmap = decoded ?: run {
+                    if (!legacyPinned) noSelectedCache.put(songId, true)
+                    return@withDecodeGate null
+                }
+                noSelectedCache.remove(songId)
                 val image = if (size > THUMB_BUCKET) fitLarge(selectedBitmap).asImageBitmap() else selectedBitmap.asImageBitmap()
                 ifSelectedGeneration(songId, version) {
                     if (coverKey != null) rememberTint("t:c$coverKey", selectedBitmap)
@@ -1089,15 +1123,31 @@ object ArtworkLoader {
         val ticket = ArtworkThumbCache.prepareClear()
         thumbCache.evictAll()
         largeCache.evictAll()
+        noSelectedCache.evictAll()
         synchronized(missing) { missing.clear() }
         synchronized(coverMiss) { coverMiss.clear() }
         // 色卡也要清：封面缓存都清了，按旧封面算出来的颜色自然也不作数了
         tints.clear()
         artworkGoneVersion++
         cacheResetVersion++
-        onlineCovers.clear()
+        clearOnlineCovers()
         SidecarAssetResolver.clear()
         val app = context.applicationContext
         workScope.launch { ArtworkThumbCache.clear(app, ticket) }
+    }
+
+    fun trimMemory(level: Int) {
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
+            largeCache.trimToSize(largeCache.maxSize() / 3)
+            synchronized(onlineCovers) {
+                while (onlineCovers.size > 8) {
+                    val firstKey = onlineCovers.keys.firstOrNull() ?: break
+                    onlineCovers.remove(firstKey)
+                }
+            }
+        }
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            thumbCache.trimToSize(thumbCache.maxSize() / 2)
+        }
     }
 }

@@ -29,8 +29,9 @@ private class PrefsTransitionConfig(private val prefs: Prefs) : TransitionConfig
     override val gaplessEnabled: Boolean get() = prefs.gaplessEnabled
 }
 
-private class MainHandlerScheduler : TransitionScheduler {
-    private val handler = Handler(Looper.getMainLooper())
+internal class MainHandlerScheduler(
+    private val handler: Handler = Handler(Looper.getMainLooper())
+) : TransitionScheduler {
     override fun uptimeMillis(): Long = SystemClock.uptimeMillis()
     override fun postDelayed(runnable: Runnable, delayMs: Long) {
         handler.postDelayed(runnable, delayMs)
@@ -73,10 +74,12 @@ internal class TransitionEffects internal constructor(
     )
 
     private var userVolume = 1f
+    private var focusDuckMultiplier = 1f
+    private var lastLogicalVolume = 1f
 
     /**
-     * 最近一次由本效果写入的音量值。淡化进行中或空闲期若发现播放器音量与它不同，
-     * 说明外部（如音量条/MediaController）改过音量 —— 采纳为新基准。
+     * 最近一次由本效果写入的实际播放器音量。淡化进行中或空闲期若发现播放器音量与它不同，
+     * 说明外部（如音量条/MediaController）改过音量 —— 按当前闪避倍率折算回逻辑基准并采纳。
      */
     private var lastWrittenVolume = Float.NaN
 
@@ -105,6 +108,7 @@ internal class TransitionEffects internal constructor(
     private var committingSwitchSeek = false
 
     private var gapPending = false
+    private var pausingForGap = false
     private var gapRunnable: Runnable? = null
 
     private val tick = object : Runnable {
@@ -122,7 +126,9 @@ internal class TransitionEffects internal constructor(
 
     fun start() {
         pendingSelfVolumeEvents.clear()
+        focusDuckMultiplier = 1f
         userVolume = player.volume.coerceIn(0f, 1f)
+        lastLogicalVolume = userVolume
         lastWrittenVolume = userVolume
         scheduleNextTick()
     }
@@ -158,14 +164,25 @@ internal class TransitionEffects internal constructor(
         scheduler.removeCallbacks(tick)
         scheduler.removeCallbacks(switchTick)
         cancelGap()
-        val hadActiveState = fading || awaitingTransition || switchFading
+        val hadActiveState = fading || awaitingTransition || switchFading || focusDuckMultiplier != 1f
         fading = false
         awaitingTransition = false
         switchFading = false
         switchCommit = null
+        focusDuckMultiplier = 1f
         pendingSelfVolumeEvents.clear()
         if (hadActiveState) {
             writeVolume(userVolume)
+        }
+    }
+
+    /** 由音频焦点控制器下发临时压低音量（duck），保留 [userVolume] 与淡化逻辑基准不变。 */
+    internal fun setFocusDuckMultiplier(multiplier: Float) {
+        val clamped = multiplier.coerceIn(0f, 1f)
+        if (abs(clamped - focusDuckMultiplier) <= 1e-5f) return
+        focusDuckMultiplier = clamped
+        if (!switchFading) {
+            writeVolume(lastLogicalVolume)
         }
     }
 
@@ -198,8 +215,9 @@ internal class TransitionEffects internal constructor(
         if (!switchFading && !fading && !awaitingTransition &&
             !lastWrittenVolume.isNaN() && abs(player.volume - lastWrittenVolume) > 1e-5f
         ) {
-            userVolume = player.volume.coerceIn(0f, 1f)
-            lastWrittenVolume = userVolume
+            userVolume = toLogicalVolume(player.volume)
+            lastLogicalVolume = userVolume
+            lastWrittenVolume = (userVolume * focusDuckMultiplier).coerceIn(0f, 1f)
         }
         fading = false
         awaitingTransition = false
@@ -214,12 +232,12 @@ internal class TransitionEffects internal constructor(
             return
         }
 
-        switchFadeFrom = player.volume
+        switchFadeFrom = lastLogicalVolume
         switchFadeDur = clampedDur
         switchFadeStart = scheduler.uptimeMillis()
         switchCommit = onCommitSwitch
         switchFading = true
-        lastWrittenVolume = switchFadeFrom
+        lastWrittenVolume = (switchFadeFrom * focusDuckMultiplier).coerceIn(0f, 1f)
         scheduler.postDelayed(switchTick, SWITCH_TICK_MS)
     }
 
@@ -234,8 +252,19 @@ internal class TransitionEffects internal constructor(
         scheduleNextTick()
     }
 
-    private fun writeVolume(v: Float) {
-        val clamped = v.coerceIn(0f, 1f)
+    private fun toLogicalVolume(effective: Float): Float {
+        val clamped = effective.coerceIn(0f, 1f)
+        return if (focusDuckMultiplier > 1e-4f) {
+            (clamped / focusDuckMultiplier).coerceIn(0f, 1f)
+        } else {
+            lastLogicalVolume
+        }
+    }
+
+    private fun writeVolume(logicalV: Float) {
+        val logical = logicalV.coerceIn(0f, 1f)
+        lastLogicalVolume = logical
+        val clamped = (logical * focusDuckMultiplier).coerceIn(0f, 1f)
         // 先更新 lastWrittenVolume 并登记回声：ExoPlayerImpl.setVolume 会同步回调 onVolumeChanged，
         // 若先写 player.volume 再改 lastWrittenVolume，淡入首帧的微小音量会被误采纳为 userVolume。
         lastWrittenVolume = clamped
@@ -294,11 +323,12 @@ internal class TransitionEffects internal constructor(
         if (switchFading) return
         if (fading) {
             if (lastWrittenVolume.isNaN() || abs(player.volume - lastWrittenVolume) > 1e-5f) {
-                // 淡化进行中用户拖了音量条：采纳为新基准，剩余时长按新目标重新定向
-                val extVol = player.volume.coerceIn(0f, 1f)
-                userVolume = extVol
-                retargetCrossfade(extVol)
-                lastWrittenVolume = extVol
+                // 淡化进行中用户拖了音量条：按闪避倍率折算回逻辑基准，剩余时长按新目标重新定向
+                val extLogical = toLogicalVolume(player.volume)
+                userVolume = extLogical
+                retargetCrossfade(extLogical)
+                lastLogicalVolume = extLogical
+                lastWrittenVolume = player.volume.coerceIn(0f, 1f)
             }
             if (!player.isPlaying) return
             val t = ((scheduler.uptimeMillis() - fadeStart).toFloat() / fadeDur).coerceIn(0f, 1f)
@@ -312,8 +342,9 @@ internal class TransitionEffects internal constructor(
         if (!player.isPlaying || awaitingTransition) return
         // 只在播放器音量与上次本类写入值不一致时才采纳，避免无意义的跨状态重写
         if (lastWrittenVolume.isNaN() || abs(player.volume - lastWrittenVolume) > 1e-5f) {
-            userVolume = player.volume.coerceIn(0f, 1f)
-            lastWrittenVolume = userVolume
+            userVolume = toLogicalVolume(player.volume)
+            lastLogicalVolume = userVolume
+            lastWrittenVolume = player.volume.coerceIn(0f, 1f)
         }
         if (!config.crossfadeEnabled) return
         val dur = player.duration
@@ -322,7 +353,7 @@ internal class TransitionEffects internal constructor(
         val remaining = dur - player.currentPosition
         // 比淡化时长还短的歌不做结尾淡出（否则整首都在渐弱）；末首无下一曲也不淡出
         if (remaining in 1..fadeMs && player.currentPosition >= fadeMs && player.hasNextMediaItem()) {
-            beginFade(player.volume, 0f, remaining, out = true)
+            beginFade(lastLogicalVolume, 0f, remaining, out = true)
         }
     }
 
@@ -333,7 +364,8 @@ internal class TransitionEffects internal constructor(
         fadeStart = scheduler.uptimeMillis()
         fadeOut = out
         fading = true
-        lastWrittenVolume = from
+        lastLogicalVolume = from
+        lastWrittenVolume = (from * focusDuckMultiplier).coerceIn(0f, 1f)
         scheduleNextTick()
     }
 
@@ -345,16 +377,15 @@ internal class TransitionEffects internal constructor(
         }
         if (writingVolumeDepth > 0) return
         if (switchFading || awaitingTransition) return
-        val v = volume.coerceIn(0f, 1f)
-        if (fading) {
-            if (lastWrittenVolume.isNaN() || abs(v - lastWrittenVolume) > 1e-5f) {
-                userVolume = v
-                retargetCrossfade(v)
-                lastWrittenVolume = v
+        val rawV = volume.coerceIn(0f, 1f)
+        if (lastWrittenVolume.isNaN() || abs(rawV - lastWrittenVolume) > 1e-5f) {
+            val logical = toLogicalVolume(rawV)
+            userVolume = logical
+            if (fading) {
+                retargetCrossfade(logical)
             }
-        } else if (lastWrittenVolume.isNaN() || abs(v - lastWrittenVolume) > 1e-5f) {
-            userVolume = v
-            lastWrittenVolume = v
+            lastLogicalVolume = logical
+            lastWrittenVolume = rawV
         }
     }
 
@@ -380,17 +411,26 @@ internal class TransitionEffects internal constructor(
             }
         }
         cancelGap()
-        // 关闭无缝：只在自动续播时插停顿。pause 触发的 playWhenReady 回调由 gapPending 豁免
+        // 关闭无缝：只在自动续播且新曲已就绪时插停顿；若仍在 BUFFERING，缓冲本身已形成停顿，
+        // 绝不再额外 pause() 以免把播放卡在暂停态。
         if (!config.gaplessEnabled &&
             reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO &&
-            player.playWhenReady
+            player.playWhenReady &&
+            player.playbackState == Player.STATE_READY
         ) {
             gapPending = true
-            player.pause()
+            pausingForGap = true
+            try {
+                player.pause()
+            } finally {
+                pausingForGap = false
+            }
             val r = Runnable {
                 gapPending = false
                 gapRunnable = null
-                if (!player.playWhenReady && player.playbackState == Player.STATE_READY) {
+                if (!player.playWhenReady &&
+                    (player.playbackState == Player.STATE_READY || player.playbackState == Player.STATE_BUFFERING)
+                ) {
                     player.play()
                 }
             }
@@ -405,6 +445,12 @@ internal class TransitionEffects internal constructor(
     }
 
     internal fun isSwitchFadingNow(): Boolean = switchFading
+
+    internal fun isGapHoldingNow(): Boolean = gapPending
+
+    internal fun cancelGapIfPending() {
+        cancelGap()
+    }
 
     internal fun ensureActiveVolume() {
         if (!fading && !switchFading && player.volume <= 0f && userVolume > 0f) {
@@ -437,8 +483,9 @@ internal class TransitionEffects internal constructor(
         if (playWhenReady) {
             ensureActiveVolume()
         }
-        // 插停顿期间的 pause 是自己触发的，不算用户操作
-        if (!gapPending) {
+        // 插停顿期间的 pause 是自己触发的（pausingForGap=true），不算用户操作；
+        // 其它任何 play/pause 变更都要清掉待恢复停顿，避免覆盖用户意图。
+        if (!pausingForGap) {
             cancelGap()
         }
         scheduleNextTick()

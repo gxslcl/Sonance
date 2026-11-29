@@ -15,6 +15,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.ServiceCompat
 import com.sonance.player.MainActivity
@@ -43,6 +44,7 @@ class BiliVideoService : Service() {
         private const val TAG = "SonanceVideoSvc"
         private const val CHANNEL_ID = "bili_video_playback"
         private const val NOTIFICATION_ID = 1201
+        private const val IDLE_PAUSE_STOP_MS = 30_000L
 
         const val ACTION_TOGGLE = "com.sonance.player.bili.TOGGLE"
         const val ACTION_PREV = "com.sonance.player.bili.PREV"
@@ -83,6 +85,11 @@ class BiliVideoService : Service() {
 
     @Volatile
     private var running = false
+
+    private var lastSyncedPlaying: Boolean? = null
+    private var lastSyncedKey: String? = null
+    private var pausedSinceElapsedMs: Long = 0L
+    private var inForeground: Boolean = false
 
     private val session get() = BiliVideoSession.of(this)
 
@@ -202,10 +209,32 @@ class BiliVideoService : Service() {
         val playing = s.isPlaying
         val position = s.position
         val duration = s.duration
+        val key = s.playingKey
+
+        if (playing) {
+            pausedSinceElapsedMs = 0L
+        } else {
+            val now = SystemClock.elapsedRealtime()
+            if (pausedSinceElapsedMs == 0L) {
+                pausedSinceElapsedMs = now
+            } else if (now - pausedSinceElapsedMs >= IDLE_PAUSE_STOP_MS) {
+                shutdown()
+                return
+            }
+            if (lastSyncedPlaying == false && lastSyncedKey == key) {
+                if (inForeground) {
+                    ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_DETACH)
+                    inForeground = false
+                }
+                return
+            }
+        }
+        lastSyncedPlaying = playing
+        lastSyncedKey = key
 
         // 播放状态：锁屏 / 系统媒体面板读这里，不依赖通知文本
         val state = when {
-            s.playingKey == null -> PlaybackState.STATE_STOPPED
+            key == null -> PlaybackState.STATE_STOPPED
             playing -> PlaybackState.STATE_PLAYING
             else -> PlaybackState.STATE_PAUSED
         }
@@ -234,13 +263,21 @@ class BiliVideoService : Service() {
         }
 
         val notification = buildNotification(playing, position, duration, item?.title, item?.owner)
-        // 先保证前台身份，再更新内容；重复调用是安全的
-        ServiceCompat.startForeground(
-            this,
-            NOTIFICATION_ID,
-            notification,
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
-        )
+        if (playing) {
+            ServiceCompat.startForeground(
+                this,
+                NOTIFICATION_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+            )
+            inForeground = true
+        } else {
+            getSystemService(NotificationManager::class.java)?.notify(NOTIFICATION_ID, notification)
+            if (inForeground) {
+                ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_DETACH)
+                inForeground = false
+            }
+        }
     }
 
     private fun buildNotification(
@@ -334,8 +371,14 @@ class BiliVideoService : Service() {
     private fun shutdown() {
         if (!running) return
         running = false
+        inForeground = false
         main.removeCallbacks(ticker)
         runCatching {
+            mediaSession.setPlaybackState(
+                PlaybackState.Builder()
+                    .setState(PlaybackState.STATE_STOPPED, 0L, 0f)
+                    .build()
+            )
             mediaSession.isActive = false
         }
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)

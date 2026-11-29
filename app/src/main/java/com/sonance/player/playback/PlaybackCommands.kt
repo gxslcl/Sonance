@@ -82,6 +82,7 @@ object PlaybackCommands {
         if (count <= 0) return
         val nextIndex = if (player.currentMediaItemIndex >= count - 1) 0 else player.currentMediaItemIndex + 1
         player.seekToDefaultPosition(nextIndex)
+        if (player.playbackState == Player.STATE_IDLE) player.prepare()
         if (!player.isPlaying) player.play()
     }
 
@@ -91,6 +92,7 @@ object PlaybackCommands {
         if (count <= 0) return
         val prevIndex = if (player.currentMediaItemIndex <= 0) count - 1 else player.currentMediaItemIndex - 1
         player.seekToDefaultPosition(prevIndex)
+        if (player.playbackState == Player.STATE_IDLE) player.prepare()
         if (!player.isPlaying) player.play()
     }
 }

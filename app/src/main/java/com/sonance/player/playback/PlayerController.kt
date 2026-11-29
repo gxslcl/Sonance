@@ -382,6 +382,11 @@ class PlayerController(private val context: Context) {
         }
 
         _state.update { old ->
+            val resolvedDuration = when {
+                duration > 0L -> duration
+                id == old.mediaId -> old.durationMs
+                else -> 0L
+            }
             old.copy(
                 connected = true,
                 hasItem = player.mediaItemCount > 0,
@@ -394,7 +399,7 @@ class PlayerController(private val context: Context) {
                 album = meta?.albumTitle?.toString().orEmpty(),
                 albumId = meta?.extras?.getLong(EXTRA_ALBUM_ID, -1L) ?: -1L,
                 sourceUri = meta?.extras?.getString(EXTRA_URI),
-                durationMs = duration,
+                durationMs = resolvedDuration,
                 positionMs = if (id != old.mediaId) 0L else player.currentPosition.coerceAtLeast(0L),
                 shuffle = shuffleState,
                 repeat = resolveSyncRepeat(player),

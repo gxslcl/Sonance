@@ -177,7 +177,7 @@ internal fun CoverWallPlayerPage(
     isDownloading: Boolean,
     isDownloaded: Boolean,
     onDownload: () -> Unit,
-    positionMs: Long,
+    positionMsProvider: () -> Long,
     durationMs: Long,
     isPlaying: Boolean,
     controlsPlaying: Boolean,
@@ -216,8 +216,6 @@ internal fun CoverWallPlayerPage(
 ) {
     val skin = LocalSkin.current
     val safeDuration = durationMs.coerceAtLeast(0L)
-    val safePos = positionMs.coerceIn(0L, safeDuration)
-    val frac = if (safeDuration > 0L) (safePos.toDouble() / safeDuration).toFloat().coerceIn(0f, 1f) else 0f
 
     val accentList = remember(stableWallColor, skin.accent) {
         if (stableWallColor != Color.Unspecified) listOf(stableWallColor) else listOf(skin.accent)
@@ -318,7 +316,7 @@ internal fun CoverWallPlayerPage(
                     ) {
                         InlineLyrics(
                             song = song,
-                            positionMs = safePos,
+                            positionMsProvider = positionMsProvider,
                             prefs = prefs,
                             onSeek = onSeek,
                             isPlaying = isPlaying,
@@ -337,8 +335,7 @@ internal fun CoverWallPlayerPage(
                         isDownloaded = isDownloaded,
                         onDownload = onDownload,
                         onToggleFavorite = onToggleFavorite,
-                        frac = frac,
-                        positionMs = safePos,
+                        positionMsProvider = positionMsProvider,
                         durationMs = safeDuration,
                         onSeek = onSeek,
                         playbackSpeed = playbackSpeed,
@@ -402,7 +399,7 @@ internal fun CoverWallPlayerPage(
                 ) {
                     InlineLyrics(
                         song = song,
-                        positionMs = safePos,
+                        positionMsProvider = positionMsProvider,
                         prefs = prefs,
                         onSeek = onSeek,
                         isPlaying = isPlaying,
@@ -423,8 +420,7 @@ internal fun CoverWallPlayerPage(
                     isDownloaded = isDownloaded,
                     onDownload = onDownload,
                     onToggleFavorite = onToggleFavorite,
-                    frac = frac,
-                    positionMs = safePos,
+                    positionMsProvider = positionMsProvider,
                     durationMs = safeDuration,
                     onSeek = onSeek,
                     playbackSpeed = playbackSpeed,
@@ -676,8 +672,7 @@ private fun WallPlayerControlCluster(
     isDownloaded: Boolean,
     onDownload: () -> Unit,
     onToggleFavorite: () -> Unit,
-    frac: Float,
-    positionMs: Long,
+    positionMsProvider: () -> Long,
     durationMs: Long,
     onSeek: (Long) -> Unit,
     playbackSpeed: Float,
@@ -700,13 +695,6 @@ private fun WallPlayerControlCluster(
 ) {
     val skin = LocalSkin.current
     val context = LocalContext.current
-    val latestDuration by rememberUpdatedState(durationMs)
-    val latestOnSeek by rememberUpdatedState(onSeek)
-    var dragFraction by remember(song.id) { mutableStateOf<Float?>(null) }
-    val displayedProgress = dragFraction ?: frac
-    val displayedPosition = dragFraction?.let {
-        (it.toDouble() * durationMs).toLong().coerceIn(0L, durationMs)
-    } ?: positionMs
 
     Column(modifier = modifier) {
         // 歌名 + 歌手/专辑（左对齐，复刻封面墙聚焦排版） + 右侧轻量下载/收藏图标
@@ -805,155 +793,19 @@ private fun WallPlayerControlCluster(
 
         Spacer(Modifier.height(if (compact) 6.dp else 12.dp))
 
-        // 封面墙极简白线进度条（支持拖拽与 A-B 区间点标记）
-        val canSeek = durationMs > 0L
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .height(if (compact) 22.dp else 28.dp)
-                .semantics {
-                    contentDescription = "播放进度"
-                    progressBarRangeInfo = ProgressBarRangeInfo(displayedProgress, 0f..1f)
-                    if (!canSeek) disabled()
-                    setProgress { fraction ->
-                        if (canSeek && fraction.isFinite()) {
-                            latestOnSeek(
-                                (fraction.coerceIn(0f, 1f).toDouble() * latestDuration).toLong()
-                                    .coerceIn(0L, latestDuration)
-                            )
-                            true
-                        } else false
-                    }
-                }
-                .pointerInput(song.id) {
-                    awaitEachGesture {
-                        val down = awaitFirstDown()
-                        down.consume()
-                        fun fractionOf(x: Float) = (x / size.width.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
-                        val seeking = latestDuration > 0L
-                        if (seeking) dragFraction = fractionOf(down.position.x)
-                        try {
-                            while (true) {
-                                val event = awaitPointerEvent()
-                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                if (change.isConsumed) break
-                                if (seeking) dragFraction = fractionOf(change.position.x)
-                                val released = change.changedToUpIgnoreConsumed()
-                                change.consume()
-                                if (released) {
-                                    val dur = latestDuration
-                                    if (seeking && dur > 0L) {
-                                        latestOnSeek(
-                                            ((dragFraction ?: 0f).toDouble() * dur).toLong().coerceIn(0L, dur)
-                                        )
-                                    }
-                                    break
-                                }
-                                if (!change.pressed) break
-                            }
-                        } finally {
-                            dragFraction = null
-                        }
-                    }
-                },
-            contentAlignment = Alignment.CenterStart
-        ) {
-            Canvas(Modifier.fillMaxWidth().height(12.dp)) {
-                val trackWidth = 4.dp.toPx()
-                val y = size.height / 2f
-                drawLine(Color.White.copy(alpha = 0.18f), Offset(0f, y), Offset(size.width, y), trackWidth, StrokeCap.Round)
-                if (durationMs > 0L && abLoopStartMs >= 0L) {
-                    val aFrac = (abLoopStartMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
-                    val ax = size.width * aFrac
-                    if (abLoopEndMs > abLoopStartMs) {
-                        val bFrac = (abLoopEndMs.toFloat() / durationMs.toFloat()).coerceIn(aFrac, 1f)
-                        drawLine(
-                            skin.accent.copy(alpha = 0.72f),
-                            Offset(ax, y),
-                            Offset(size.width * bFrac, y),
-                            trackWidth,
-                            StrokeCap.Round
-                        )
-                    } else {
-                        drawCircle(skin.accent, 3.5.dp.toPx(), Offset(ax, y))
-                    }
-                }
-                if (displayedProgress > 0f) {
-                    drawLine(Color.White, Offset(0f, y), Offset(size.width * displayedProgress, y), trackWidth, StrokeCap.Round)
-                }
-                if (dragFraction != null) {
-                    val radius = 5.dp.toPx()
-                    val x = (size.width * displayedProgress).coerceIn(
-                        radius.coerceAtMost(size.width / 2f),
-                        (size.width - radius).coerceAtLeast(size.width / 2f)
-                    )
-                    drawCircle(Color.White, radius, Offset(x, y))
-                }
-            }
-        }
-
-        // 时长 + 倍速 / A-B 轻胶囊
-        val abHasA = abLoopStartMs >= 0L
-        val abLooping = abHasA && abLoopEndMs > abLoopStartMs
-        Box(Modifier.fillMaxWidth()) {
-            Text(
-                text = formatDuration(displayedPosition),
-                color = Color.White.copy(alpha = 0.56f),
-                fontSize = 11.sp,
-                modifier = Modifier.align(Alignment.CenterStart)
-            )
-            Row(
-                modifier = Modifier.align(Alignment.Center),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                val speedChanged = kotlin.math.abs(playbackSpeed - 1f) > 0.01f
-                Text(
-                    text = formatSpeed(playbackSpeed),
-                    fontSize = 11.sp,
-                    fontWeight = if (speedChanged) FontWeight.SemiBold else FontWeight.Medium,
-                    color = if (speedChanged) skin.accent else Color.White.copy(alpha = 0.52f),
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .then(
-                            if (speedChanged) Modifier.background(skin.accent.copy(alpha = 0.16f)) else Modifier
-                        )
-                        .clickable {
-                            hapticTick(context)
-                            onSetSpeed(nextSpeed(playbackSpeed))
-                        }
-                        .padding(horizontal = 8.dp, vertical = 2.dp)
-                )
-                Text(
-                    text = when {
-                        abLooping -> "A-B"
-                        abHasA -> "A→"
-                        else -> "A-B"
-                    },
-                    fontSize = 11.sp,
-                    fontWeight = if (abHasA) FontWeight.SemiBold else FontWeight.Medium,
-                    color = if (abHasA) skin.accent else Color.White.copy(alpha = 0.52f),
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .then(
-                            if (abHasA) {
-                                Modifier.background(skin.accent.copy(alpha = if (abLooping) 0.20f else 0.12f))
-                            } else Modifier
-                        )
-                        .clickable {
-                            hapticTick(context)
-                            onToggleAbLoop()
-                        }
-                        .padding(horizontal = 8.dp, vertical = 2.dp)
-                )
-            }
-            Text(
-                text = formatDuration(durationMs),
-                color = Color.White.copy(alpha = 0.56f),
-                fontSize = 11.sp,
-                modifier = Modifier.align(Alignment.CenterEnd)
-            )
-        }
+        // 封面墙极简白线进度条（独立抽离叶子组件，只在进度条和时长数字处 5Hz 重组）
+        WallProgressCluster(
+            songId = song.id,
+            positionMsProvider = positionMsProvider,
+            durationMs = durationMs,
+            onSeek = onSeek,
+            playbackSpeed = playbackSpeed,
+            onSetSpeed = onSetSpeed,
+            abLoopStartMs = abLoopStartMs,
+            abLoopEndMs = abLoopEndMs,
+            onToggleAbLoop = onToggleAbLoop,
+            compact = compact
+        )
 
         Spacer(Modifier.height(if (compact) 8.dp else 14.dp))
 
@@ -975,6 +827,181 @@ private fun WallPlayerControlCluster(
             prevTranslationX = prevKickPx,
             nextTranslationX = nextKickPx,
             modifier = Modifier.fillMaxWidth()
+        )
+    }
+}
+
+@Composable
+private fun WallProgressCluster(
+    songId: Long,
+    positionMsProvider: () -> Long,
+    durationMs: Long,
+    onSeek: (Long) -> Unit,
+    playbackSpeed: Float,
+    onSetSpeed: (Float) -> Unit,
+    abLoopStartMs: Long,
+    abLoopEndMs: Long,
+    onToggleAbLoop: () -> Unit,
+    compact: Boolean
+) {
+    val skin = LocalSkin.current
+    val context = LocalContext.current
+    val latestDuration by rememberUpdatedState(durationMs)
+    val latestOnSeek by rememberUpdatedState(onSeek)
+    var dragFraction by remember(songId) { mutableStateOf<Float?>(null) }
+    val safeDuration = durationMs.coerceAtLeast(0L)
+    val safePos = positionMsProvider().coerceIn(0L, safeDuration)
+    val frac = if (safeDuration > 0L) (safePos.toDouble() / safeDuration).toFloat().coerceIn(0f, 1f) else 0f
+    val displayedProgress = dragFraction ?: frac
+    val displayedPosition = dragFraction?.let {
+        (it.toDouble() * safeDuration).toLong().coerceIn(0L, safeDuration)
+    } ?: safePos
+
+    val canSeek = safeDuration > 0L
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .height(if (compact) 22.dp else 28.dp)
+            .semantics {
+                contentDescription = "播放进度"
+                progressBarRangeInfo = ProgressBarRangeInfo(displayedProgress, 0f..1f)
+                if (!canSeek) disabled()
+                setProgress { fraction ->
+                    if (canSeek && fraction.isFinite()) {
+                        latestOnSeek(
+                            (fraction.coerceIn(0f, 1f).toDouble() * latestDuration).toLong()
+                                .coerceIn(0L, latestDuration)
+                        )
+                        true
+                    } else false
+                }
+            }
+            .pointerInput(songId) {
+                awaitEachGesture {
+                    val down = awaitFirstDown()
+                    down.consume()
+                    fun fractionOf(x: Float) = (x / size.width.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
+                    val seeking = latestDuration > 0L
+                    if (seeking) dragFraction = fractionOf(down.position.x)
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (change.isConsumed) break
+                            if (seeking) dragFraction = fractionOf(change.position.x)
+                            val released = change.changedToUpIgnoreConsumed()
+                            change.consume()
+                            if (released) {
+                                val dur = latestDuration
+                                if (seeking && dur > 0L) {
+                                    latestOnSeek(
+                                        ((dragFraction ?: 0f).toDouble() * dur).toLong().coerceIn(0L, dur)
+                                    )
+                                }
+                                break
+                            }
+                            if (!change.pressed) break
+                        }
+                    } finally {
+                        dragFraction = null
+                    }
+                }
+            },
+        contentAlignment = Alignment.CenterStart
+    ) {
+        Canvas(Modifier.fillMaxWidth().height(12.dp)) {
+            val trackWidth = 4.dp.toPx()
+            val y = size.height / 2f
+            drawLine(Color.White.copy(alpha = 0.18f), Offset(0f, y), Offset(size.width, y), trackWidth, StrokeCap.Round)
+            if (safeDuration > 0L && abLoopStartMs >= 0L) {
+                val aFrac = (abLoopStartMs.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
+                val ax = size.width * aFrac
+                if (abLoopEndMs > abLoopStartMs) {
+                    val bFrac = (abLoopEndMs.toFloat() / safeDuration.toFloat()).coerceIn(aFrac, 1f)
+                    drawLine(
+                        skin.accent.copy(alpha = 0.72f),
+                        Offset(ax, y),
+                        Offset(size.width * bFrac, y),
+                        trackWidth,
+                        StrokeCap.Round
+                    )
+                } else {
+                    drawCircle(skin.accent, 3.5.dp.toPx(), Offset(ax, y))
+                }
+            }
+            if (displayedProgress > 0f) {
+                drawLine(Color.White, Offset(0f, y), Offset(size.width * displayedProgress, y), trackWidth, StrokeCap.Round)
+            }
+            if (dragFraction != null) {
+                val radius = 5.dp.toPx()
+                val x = (size.width * displayedProgress).coerceIn(
+                    radius.coerceAtMost(size.width / 2f),
+                    (size.width - radius).coerceAtLeast(size.width / 2f)
+                )
+                drawCircle(Color.White, radius, Offset(x, y))
+            }
+        }
+    }
+
+    val abHasA = abLoopStartMs >= 0L
+    val abLooping = abHasA && abLoopEndMs > abLoopStartMs
+    Box(Modifier.fillMaxWidth()) {
+        Text(
+            text = formatDuration(displayedPosition),
+            color = Color.White.copy(alpha = 0.56f),
+            fontSize = 11.sp,
+            modifier = Modifier.align(Alignment.CenterStart)
+        )
+        Row(
+            modifier = Modifier.align(Alignment.Center),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            val speedChanged = kotlin.math.abs(playbackSpeed - 1f) > 0.01f
+            Text(
+                text = formatSpeed(playbackSpeed),
+                fontSize = 11.sp,
+                fontWeight = if (speedChanged) FontWeight.SemiBold else FontWeight.Medium,
+                color = if (speedChanged) skin.accent else Color.White.copy(alpha = 0.52f),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .then(
+                        if (speedChanged) Modifier.background(skin.accent.copy(alpha = 0.16f)) else Modifier
+                    )
+                    .clickable {
+                        hapticTick(context)
+                        onSetSpeed(nextSpeed(playbackSpeed))
+                    }
+                    .padding(horizontal = 8.dp, vertical = 2.dp)
+            )
+            Text(
+                text = when {
+                    abLooping -> "A-B"
+                    abHasA -> "A→"
+                    else -> "A-B"
+                },
+                fontSize = 11.sp,
+                fontWeight = if (abHasA) FontWeight.SemiBold else FontWeight.Medium,
+                color = if (abHasA) skin.accent else Color.White.copy(alpha = 0.52f),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .then(
+                        if (abHasA) {
+                            Modifier.background(skin.accent.copy(alpha = if (abLooping) 0.20f else 0.12f))
+                        } else Modifier
+                    )
+                    .clickable {
+                        hapticTick(context)
+                        onToggleAbLoop()
+                    }
+                    .padding(horizontal = 8.dp, vertical = 2.dp)
+            )
+        }
+        Text(
+            text = formatDuration(safeDuration),
+            color = Color.White.copy(alpha = 0.56f),
+            fontSize = 11.sp,
+            modifier = Modifier.align(Alignment.CenterEnd)
         )
     }
 }
