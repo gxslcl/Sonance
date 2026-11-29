@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -33,6 +34,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalConfiguration
+import com.sonance.player.ui.isCompactLandscapePhone
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.graphics.Brush
@@ -398,13 +401,24 @@ fun ListHeader(
     searchFocusSignal: Int = 0
 ) {
     val dense = LocalDenseLayout.current
+    val compactLandscape = isCompactLandscapePhone(LocalConfiguration.current)
 
     Column(
         modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(if (dense) 10.dp else 16.dp)
+        verticalArrangement = Arrangement.spacedBy(
+            when {
+                compactLandscape -> 4.dp
+                dense -> 10.dp
+                else -> 16.dp
+            }
+        )
     ) {
         // ---- 行 1：搜索 + 排序 ----
-        val fieldHeight = if (dense) 36.dp else 40.dp
+        val fieldHeight = when {
+            compactLandscape -> 34.dp
+            dense -> 36.dp
+            else -> 40.dp
+        }
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -428,7 +442,9 @@ fun ListHeader(
         // ---- 行 2：上下文槽位 + ⁝ + 播放操作 ----
         if (leading != null || actions != null || overflow != null) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(if (compactLandscape) Modifier.heightIn(max = 28.dp) else Modifier),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(

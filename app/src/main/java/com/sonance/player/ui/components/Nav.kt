@@ -1,6 +1,7 @@
 package com.sonance.player.ui.components
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -30,12 +31,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.sonance.player.data.LibraryTab
 import com.sonance.player.ui.icon.SonanceIcons
+import com.sonance.player.ui.isCompactLandscapePhone
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.res.painterResource
 import com.sonance.player.ui.theme.AppIcons
@@ -110,24 +113,34 @@ fun SideNavigation(
 ) {
     val skin = LocalSkin.current
     val dense = LocalDenseLayout.current
+    val compactLandscape = isCompactLandscapePhone(LocalConfiguration.current)
     val width = when {
         expanded -> 232.dp
         dense -> 72.dp
         else -> 88.dp
     }
 
+    val railShape = RoundedCornerShape(18.dp)
     Column(
         modifier = modifier
+            .then(if (compactLandscape) Modifier.padding(vertical = 10.dp) else Modifier)
             .width(width)
             .fillMaxHeight()
-            // 半透明层要先铺满整列（含系统栏那一段高度），再把内容内缩；
-            // 反过来的话侧栏顶部会在状态栏处断出一条实底接缝
-            .background(
-                if (translucent) skin.surface.copy(alpha = 0.46f) else skin.surface
+            .then(
+                if (compactLandscape) {
+                    Modifier
+                        .clip(railShape)
+                        .background(skin.text.copy(alpha = 0.06f))
+                        .border(0.6.dp, skin.text.copy(alpha = 0.12f), railShape)
+                } else {
+                    Modifier.background(
+                        if (translucent) skin.surface.copy(alpha = 0.46f) else skin.surface
+                    )
+                }
             )
             .systemBarsPadding()
             .verticalScroll(rememberScrollState())
-            .padding(vertical = if (dense) 10.dp else 20.dp)
+            .padding(vertical = if (dense || compactLandscape) 10.dp else 20.dp)
     ) {
         // 品牌（矮屏窄栏下省略）
         if (expanded || !dense) {
@@ -428,6 +441,7 @@ fun AppTopBar(
 ) {
     val skin = LocalSkin.current
     val dense = LocalDenseLayout.current
+    val compactLandscape = isCompactLandscapePhone(LocalConfiguration.current)
 
     // 双击检测：自己比时间戳（800ms），**没有单击动作**所以不需要延迟判定 ——
     // 单击只是记一笔，第二次点击落进来就触发。
@@ -447,7 +461,7 @@ fun AppTopBar(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 8.dp, vertical = if (dense) 2.dp else 8.dp),
+            .padding(horizontal = 8.dp, vertical = if (dense || compactLandscape) 2.dp else 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp)
     ) {

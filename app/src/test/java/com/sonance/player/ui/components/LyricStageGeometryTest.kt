@@ -1,16 +1,30 @@
 package com.sonance.player.ui.components
 
+import com.sonance.player.data.InkLyricVariant
+import com.sonance.player.data.InkPaperTheme
 import com.sonance.player.data.LyricStyle
 import org.junit.Assert.*
 import org.junit.Test
 
 class LyricStageGeometryTest {
     @Test
-    fun `five styles round trip and removed disc falls back to classic`() {
-        assertEquals(5, LyricStyle.entries.size)
+    fun `six styles and ink variants round trip with safe fallbacks`() {
+        assertEquals(6, LyricStyle.entries.size)
         LyricStyle.entries.forEach { assertEquals(it, LyricStyle.fromId(it.id)) }
         listOf(null, "", "tilted", "unknown").forEach {
             assertEquals(LyricStyle.CLASSIC, LyricStyle.fromId(it))
+        }
+
+        assertEquals(3, InkLyricVariant.entries.size)
+        InkLyricVariant.entries.forEach { assertEquals(it, InkLyricVariant.fromId(it.id)) }
+        listOf(null, "", "unknown").forEach {
+            assertEquals(InkLyricVariant.SCROLL, InkLyricVariant.fromId(it))
+        }
+
+        assertEquals(3, InkPaperTheme.entries.size)
+        InkPaperTheme.entries.forEach { assertEquals(it, InkPaperTheme.fromId(it.id)) }
+        listOf(null, "", "unknown").forEach {
+            assertEquals(InkPaperTheme.FOLLOW_SKIN, InkPaperTheme.fromId(it))
         }
     }
 
@@ -51,7 +65,11 @@ class LyricStageGeometryTest {
                 assertTrue(p.scale > 0f && p.scale.isFinite())
                 assertTrue(p.x.isFinite() && p.y.isFinite())
                 assertTrue(p.blur >= 0f && p.blur.isFinite())
-                if (kotlin.math.abs(diff) >= 4f && style != LyricStyle.CLASSIC && style != LyricStyle.VERTICAL) {
+                if (kotlin.math.abs(diff) >= 4f &&
+                    style != LyricStyle.CLASSIC &&
+                    style != LyricStyle.VERTICAL &&
+                    style != LyricStyle.INK_SCROLL
+                ) {
                     assertEquals(0f, p.opacity, 0f)
                 }
             }

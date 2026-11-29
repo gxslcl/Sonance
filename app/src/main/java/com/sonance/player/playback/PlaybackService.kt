@@ -1241,7 +1241,11 @@ class PlaybackService : MediaLibraryService() {
             }
             pendingWidgetSync.set(snapshot)
             mainHandler.removeCallbacks(flushWidgetSyncRunnable)
-            mainHandler.postDelayed(flushWidgetSyncRunnable, if (mediaChanged) 40L else 80L)
+            if (mediaChanged) {
+                mainHandler.post(flushWidgetSyncRunnable)
+            } else {
+                mainHandler.postDelayed(flushWidgetSyncRunnable, 60L)
+            }
         }
 
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {

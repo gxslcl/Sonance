@@ -740,6 +740,19 @@ fun SongsScreen(
     var mode by rememberSaveable { mutableStateOf(0) }
     val dense = LocalDenseLayout.current
     val skin = LocalSkin.current
+    val compactLandscape = isCompactLandscapePhone(LocalConfiguration.current)
+    val pagerState = rememberPagerState(initialPage = mode.coerceIn(0, 1), pageCount = { 2 })
+    val pagerScope = rememberCoroutineScope()
+    LaunchedEffect(compactLandscape, pagerState.currentPage) {
+        if (compactLandscape && mode != 2 && mode != pagerState.currentPage) {
+            mode = pagerState.currentPage
+        }
+    }
+    LaunchedEffect(compactLandscape, mode) {
+        if (compactLandscape && mode in 0..1 && pagerState.currentPage != mode) {
+            pagerState.animateScrollToPage(mode)
+        }
+    }
 
     // sortKeys 就绪后排序键会变（码点序 → 拼音序），必须让它触发重排，
     // 否则列表停在旧顺序、字母条却按新键分组，两边对不上。
@@ -777,8 +790,10 @@ fun SongsScreen(
             sortAscending = vm.sortAscending,
             onSort = vm::changeSort,
             modifier = Modifier.padding(
-                horizontal = 16.dp,
-                vertical = if (dense) 4.dp else 10.dp
+                start = 16.dp,
+                end = 16.dp,
+                top = if (compactLandscape) 2.dp else if (dense) 4.dp else 10.dp,
+                bottom = if (compactLandscape) 2.dp else if (dense) 4.dp else 10.dp
             ),
 
             // 第二行左侧 = **上下文槽位**：
@@ -795,6 +810,32 @@ fun SongsScreen(
                         maxLines = 1,
                         modifier = m
                     )
+                } else if (compactLandscape) {
+                    val activePage = pagerState.currentPage
+                    Row(
+                        modifier = m,
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        repeat(2) { idx ->
+                            val selected = idx == activePage
+                            val w by animateDpAsState(
+                                targetValue = if (selected) 20.dp else 6.dp,
+                                animationSpec = tween(180),
+                                label = "compactSongsIndicatorW"
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .height(5.dp)
+                                    .width(w)
+                                    .clip(CircleShape)
+                                    .background(if (selected) skin.accent else skin.text.copy(alpha = 0.28f))
+                                    .clickable {
+                                        pagerScope.launch { pagerState.animateScrollToPage(idx) }
+                                    }
+                            )
+                        }
+                    }
                 } else {
                     ChipsRow(
                         // 文件夹模式下把「文件夹」露出来当选中项 ——
@@ -817,7 +858,7 @@ fun SongsScreen(
             // ⁝ 菜单里只剩被移出主行的视图切换 ——
             // 「扫描」是低频设置类操作，已归到「设置 → 媒体库」，不跟显示偏好混在一起；
             // 文件夹模式下视图切换不适用（文件夹恒为网格），此时菜单为空，整个 ⁝ 不再渲染
-            overflow = if (mode != 2) {
+            overflow = if (mode != 2 && !compactLandscape) {
                 {
                     MenuRow(
                         icon = SonanceIcons.ListView,
@@ -843,12 +884,82 @@ fun SongsScreen(
             } else null
         )
 
-        when {
-            vm.scanState == ScanState.SCANNING && vm.songs.isEmpty() -> LoadingState(
-                title = "正在扫描本地音乐…",
-                subtitle = "首次扫描可能需要几秒钟"
-            )
+        @Composable
+        fun SongsPageContent(pageMode: Int, pageList: List<Song>, pageQueue: List<Song>) {
+            when {
+                vm.scanState == ScanState.SCANNING && vm.songs.isEmpty() -> LoadingState(
+                    title = "正在扫描本地音乐…",
+                    subtitle = "首次扫描可能需要几秒钟"
+                )
 
+                pageList.isEmpty() -> EmptyState(
+                    icon = SonanceIcons.Music,
+                    title = if (vm.searchQuery.isNotBlank()) "没有找到匹配的歌曲"
+                        else if (pageMode == 1) "最近还没有播放记录" else "本地曲库还是空的",
+                    subtitle = if (vm.searchQuery.isNotBlank()) "换个关键词试试"
+                        else if (pageMode == 1) "播放几首歌后这里会自动记录"
+                        else "把音乐文件放进设备存储，点下面的「重新扫描」即可导入",
+                    actionLabel = if (vm.searchQuery.isBlank() && pageMode == 0) "重新扫描" else null,
+                    onAction = if (vm.searchQuery.isBlank() && pageMode == 0) ({ vm.scan() }) else null
+                )
+
+                pageMode == 0 && vm.viewMode == ViewMode.GRID -> AlbumGrid(
+                    albums = vm.albums,
+                    vm = vm,
+                    playerState = playerState,
+                    onOpenAlbum = onOpenAlbum
+                )
+
+                else -> {
+                    val listState = rememberLazyListState()
+                    val scope = rememberCoroutineScope()
+                    val useLetters = letterRailEnabled(vm, isAllSongs = pageMode == 0)
+                    val sections = rememberLetterSections(pageList, vm)
+                    Box(Modifier.fillMaxSize()) {
+                        SongList(
+                            songs = pageList,
+                            vm = vm,
+                            playerState = playerState,
+                            scrollToCurrentSignal = vm.scrollToCurrentSignal,
+                            queueSongs = pageQueue,
+                            contentPadding = if (useLetters) PaddingValues(
+                                start = 16.dp,
+                                end = 30.dp,
+                                top = if (dense) 2.dp else 4.dp,
+                                bottom = if (dense) 2.dp else 4.dp
+                            ) else null,
+                            onRemoveFromLibrary = removeSong,
+                            listState = listState,
+                            reportCurrentVisibility = reportCurrentVisibility
+                        )
+                        if (useLetters) {
+                            LetterIndexBar(
+                                sections = sections,
+                                firstIndex = { listState.firstVisibleItemIndex },
+                                hapticEnabled = vm.scrollHaptic,
+                                onSeek = { index -> scope.launch { listState.scrollToItem(index) } },
+                                modifier = Modifier
+                                    .align(Alignment.CenterEnd)
+                                    .padding(end = 2.dp)
+                            )
+                        } else {
+                            FastScrollBar(
+                                itemCount = { pageList.size },
+                                visibleCount = { listState.layoutInfo.visibleItemsInfo.size },
+                                firstIndex = { listState.firstVisibleItemIndex },
+                                hapticEnabled = vm.scrollHaptic,
+                                onSeek = { index -> scope.launch { listState.scrollToItem(index) } },
+                                modifier = Modifier
+                                    .align(Alignment.CenterEnd)
+                                    .padding(end = 2.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        when {
             mode == 2 -> {
                 if (folders.isEmpty()) {
                     EmptyState(
@@ -881,75 +992,26 @@ fun SongsScreen(
                 }
             }
 
-            list.isEmpty() -> EmptyState(
-                icon = SonanceIcons.Music,
-                title = if (vm.searchQuery.isNotBlank()) "没有找到匹配的歌曲" else "本地曲库还是空的",
-                subtitle = if (vm.searchQuery.isNotBlank()) "换个关键词试试"
-                    else "把音乐文件放进设备存储，点下面的「重新扫描」即可导入",
-                actionLabel = if (vm.searchQuery.isBlank()) "重新扫描" else null,
-                onAction = if (vm.searchQuery.isBlank()) ({ vm.scan() }) else null
-            )
-
-            mode == 0 && vm.viewMode == ViewMode.GRID -> AlbumGrid(
-                albums = vm.albums,
-                vm = vm,
-                playerState = playerState,
-                onOpenAlbum = onOpenAlbum
-            )
-
-            else -> {
-                // 滚动条要读写同一个列表状态，所以状态在这里提起来传给 SongList；
-                // 平板布局没有 pager，这个位置以前没有任何滚动条，长曲库里只能手滚
-                val listState = rememberLazyListState()
-                val scope = rememberCoroutineScope()
-                val useLetters = letterRailEnabled(vm, isAllSongs = mode == 0)
-                val sections = rememberLetterSections(list, vm)
-                Box(Modifier.fillMaxSize()) {
-                    SongList(
-                        songs = list,
-                        vm = vm,
-                        playerState = playerState,
-                        scrollToCurrentSignal = vm.scrollToCurrentSignal,
-                        queueSongs = playQueue,
-                        // 字母条 28dp 贴在右缘，把列表右内边距让开，
-                        // 免得行尾收藏心形被压在轨道底下（滑块模式保持原样）
-                        contentPadding = if (useLetters) PaddingValues(
-                            start = 16.dp,
-                            end = 30.dp,
-                            top = if (dense) 2.dp else 4.dp,
-                            bottom = if (dense) 2.dp else 4.dp
-                        ) else null,
-                        // 「全部歌曲」是曲库本身，"从列表移除"在这一页才说得清
-                        onRemoveFromLibrary = removeSong,
-                        listState = listState,
-                        reportCurrentVisibility = reportCurrentVisibility
-                    )
-                    // 同一插槽二选一：字母条和滑块绝不同时出现。
-                    // 并列会抢右侧那条竖直手势区，两套跳转语义也会互相打架。
-                    if (useLetters) {
-                        LetterIndexBar(
-                            sections = sections,
-                            firstIndex = { listState.firstVisibleItemIndex },
-                            hapticEnabled = vm.scrollHaptic,
-                            onSeek = { index -> scope.launch { listState.scrollToItem(index) } },
-                            modifier = Modifier
-                                .align(Alignment.CenterEnd)
-                                .padding(end = 2.dp)
-                        )
-                    } else {
-                        FastScrollBar(
-                            itemCount = { list.size },
-                            visibleCount = { listState.layoutInfo.visibleItemsInfo.size },
-                            firstIndex = { listState.firstVisibleItemIndex },
-                            hapticEnabled = vm.scrollHaptic,
-                            onSeek = { index -> scope.launch { listState.scrollToItem(index) } },
-                            modifier = Modifier
-                                .align(Alignment.CenterEnd)
-                                .padding(end = 2.dp)
+            compactLandscape -> {
+                HorizontalPager(
+                    state = pagerState,
+                    modifier = Modifier.weight(1f).fillMaxWidth()
+                ) { page ->
+                    val pageList = remember(vm.songs, vm.sortField, vm.sortAscending, vm.searchQuery, page, vm.sortKeys) {
+                        if (page == 1) vm.recentSongs() else vm.visibleSongs()
+                    }
+                    val pageQueue = remember(pageList, vm.searchQuery, page) {
+                        MediaRepository.playQueue(
+                            display = pageList,
+                            library = vm.librarySongs(),
+                            searching = vm.searchQuery.isNotBlank() && page != 1
                         )
                     }
+                    SongsPageContent(pageMode = page, pageList = pageList, pageQueue = pageQueue)
                 }
             }
+
+            else -> SongsPageContent(pageMode = mode, pageList = list, pageQueue = playQueue)
         }
     }
 }
@@ -2646,9 +2708,9 @@ private fun LetterIndexBar(
         animationSpec = tween(160),
         label = "letterIndicator"
     )
-    // 空闲 5 秒后「慢慢」淡到半透明，不是一下子消失；一碰手指立刻回到不透明
+    // 空闲 5 秒后轻微柔化，保持当前选中字母始终清晰可见
     val railAlpha by animateFloatAsState(
-        targetValue = if (idleDimmed) 0.38f else 1f,
+        targetValue = if (idleDimmed) 0.78f else 1f,
         animationSpec = tween(1000),
         label = "railIdle"
     )
@@ -2695,11 +2757,11 @@ private fun LetterIndexBar(
     }
 
     // ⚠️ 外层不能 clip：指示器要向左溢出来盖在列表上，父级一裁就没了。
-    // 圆角底只画在内层那个 Box 上；整条的空闲半透明加在外层，一处生效。
+    // 外层加宽到 42.dp 扩大触控与拖动热区，内层视觉轨道保持 28.dp 贴右，不挤压列表布局。
     Box(
         modifier = modifier
             .fillMaxHeight()
-            .width(28.dp)
+            .width(42.dp)
             .graphicsLayer { alpha = railAlpha }
             .onSizeChanged { trackPx = it.height.coerceAtLeast(1) }
             .pointerInput(sections, trackPx) {
@@ -2717,26 +2779,33 @@ private fun LetterIndexBar(
                 detectTapGestures { o -> seekAt(o.y) }
             }
     ) {
+        val highlightedChar = if (showIndicator && picked != null) picked else active
+        val activeSlot = highlightedChar?.let { RAIL_LETTERS.indexOf(it) }?.takeIf { it >= 0 }
+
         Box(
             Modifier
-                .fillMaxSize()
+                .align(Alignment.CenterEnd)
+                .fillMaxHeight()
+                .width(28.dp)
                 .clip(RoundedCornerShape(14.dp))
                 .background(
-                    if (pressed) skin.accent.copy(alpha = 0.12f)
-                    else skin.surface3.copy(alpha = 0.30f)
+                    if (pressed) skin.accent.copy(alpha = 0.14f)
+                    else skin.surface3.copy(alpha = 0.34f)
                 )
         ) {
-            // 跟随手指的高亮格：滑动时能看到「当前在哪一格」贴着手指走
-            if (indicatorAlpha > 0f) {
+            // 当前字母高亮格常驻显示（拖动时跟手，松手或列表滚动时也始终保留在当前字母上）
+            if (activeSlot != null) {
                 Box(
                     Modifier
                         .align(Alignment.TopEnd)
                         .fillMaxHeight(1f / RAIL_LETTERS.size)
                         .width(28.dp)
-                        .offset { IntOffset(0, pickedSlot * trackPx / RAIL_LETTERS.size) }
-                        .graphicsLayer { alpha = indicatorAlpha * 0.85f }
+                        .offset { IntOffset(0, activeSlot * trackPx / RAIL_LETTERS.size) }
                         .clip(RoundedCornerShape(8.dp))
-                        .background(skin.accent.copy(alpha = 0.35f))
+                        .background(
+                            if (showIndicator) skin.accent.copy(alpha = 0.42f)
+                            else skin.accent.copy(alpha = 0.28f)
+                        )
                 )
             }
             Column(
@@ -2745,7 +2814,7 @@ private fun LetterIndexBar(
             ) {
                 RAIL_LETTERS.forEach { ch ->
                     val has = sections.firstIndex.containsKey(ch)
-                    val lit = ch == active || (showIndicator && ch == picked)
+                    val lit = ch == highlightedChar
                     Box(
                         Modifier.weight(1f).fillMaxWidth(),
                         contentAlignment = Alignment.Center
@@ -2753,10 +2822,10 @@ private fun LetterIndexBar(
                         Text(
                             text = ch.toString(),
                             fontSize = 10.sp,
-                            fontWeight = if (lit) FontWeight.SemiBold else FontWeight.Normal,
+                            fontWeight = if (lit) FontWeight.Bold else FontWeight.Normal,
                             color = when {
                                 lit -> skin.accent
-                                has -> skin.text.copy(alpha = 0.72f)
+                                has -> skin.text.copy(alpha = 0.76f)
                                 else -> skin.text.copy(alpha = 0.25f)
                             },
                             maxLines = 1

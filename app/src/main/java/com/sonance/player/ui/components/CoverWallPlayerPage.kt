@@ -16,6 +16,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -194,6 +195,7 @@ internal fun CoverWallPlayerPage(
     onSeek: (Long) -> Unit,
     onOpenQueue: () -> Unit,
     onOpenCover: () -> Unit,
+    onOpenArtist: ((String) -> Unit)? = null,
     playbackSpeed: Float,
     onSetSpeed: (Float) -> Unit,
     abLoopStartMs: Long,
@@ -350,6 +352,7 @@ internal fun CoverWallPlayerPage(
                         onPlayPause = onPlayPause,
                         onNext = onNext,
                         onOpenQueue = onOpenQueue,
+                        onOpenArtist = onOpenArtist,
                         playButtonPaletteProvider = playButtonPaletteProvider,
                         prevKickPx = prevKickPx,
                         nextKickPx = nextKickPx,
@@ -435,6 +438,7 @@ internal fun CoverWallPlayerPage(
                     onPlayPause = onPlayPause,
                     onNext = onNext,
                     onOpenQueue = onOpenQueue,
+                    onOpenArtist = onOpenArtist,
                     playButtonPaletteProvider = playButtonPaletteProvider,
                     prevKickPx = prevKickPx,
                     nextKickPx = nextKickPx,
@@ -687,6 +691,7 @@ private fun WallPlayerControlCluster(
     onPlayPause: () -> Unit,
     onNext: () -> Unit,
     onOpenQueue: () -> Unit,
+    onOpenArtist: ((String) -> Unit)? = null,
     playButtonPaletteProvider: () -> PlayButtonPalette,
     prevKickPx: () -> Float,
     nextKickPx: () -> Float,
@@ -710,7 +715,16 @@ private fun WallPlayerControlCluster(
                 label = "wallMetaTitle",
                 modifier = Modifier.weight(1f)
             ) { (title, artist, album) ->
-                Column(Modifier.fillMaxWidth()) {
+                val canOpenArtist = onOpenArtist != null && artist.isNotBlank()
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .clickable(
+                            enabled = canOpenArtist,
+                            indication = null,
+                            interactionSource = remember { MutableInteractionSource() }
+                        ) { onOpenArtist?.invoke(artist) }
+                ) {
                     Text(
                         text = title,
                         color = WALL_TEXT_PRIMARY,

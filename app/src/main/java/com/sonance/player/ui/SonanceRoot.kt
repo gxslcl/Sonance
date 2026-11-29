@@ -654,7 +654,8 @@ private fun Shell(vm: SonanceViewModel, playerState: PlayerUiState) {
     // 封面主界面两个开关都不认（只保留手机横屏那条自动沉浸，在 FullPlayer 里算）。
     // FullPlayer 把结果报上来，这里一处落地；收起播放页 / 切层 / 切后台都会自动恢复。
     var immersiveByLayer by remember { mutableStateOf(false) }
-    val hideStatusBar = fullPlayerOpen && immersiveByLayer
+    val compactLandscapePhone = isCompactLandscapePhone(configuration)
+    val hideStatusBar = compactLandscapePhone || (fullPlayerOpen && immersiveByLayer)
     PlayerStatusBarImmersive(enabled = hideStatusBar)
 
     /** 沉浸式黑胶模式（铺在一切之上；关闭后音频不受影响） */
@@ -2453,7 +2454,18 @@ private fun MediumLayout(
     onOpenCoverWall: () -> Unit
 ) {
     val skin = LocalSkin.current
-    Row(Modifier.fillMaxSize()) {
+    val compactLandscape = isCompactLandscapePhone(LocalConfiguration.current)
+    Row(
+        Modifier
+            .fillMaxSize()
+            .then(
+                if (compactLandscape) {
+                    Modifier
+                        .consumeWindowInsets(WindowInsets.statusBars)
+                        .padding(horizontal = 24.dp)
+                } else Modifier
+            )
+    ) {
         SideNavigation(
             selected = vm.tab,
             onSelect = {
@@ -2472,7 +2484,9 @@ private fun MediumLayout(
             onOpenDlna = { onOpenDetail(Detail.Dlna) },
             modifier = Modifier
         )
-        Row(Modifier.width(1.dp).fillMaxHeight().background(skin.border)) {}
+        if (!compactLandscape) {
+            Row(Modifier.width(1.dp).fillMaxHeight().background(skin.border)) {}
+        }
 
         Column(Modifier.weight(1f).fillMaxHeight()) {
             Column(Modifier.weight(1f).fillMaxWidth()) {

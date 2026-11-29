@@ -357,14 +357,14 @@ object SonanceWidgets {
         )
         val changed = WidgetState.write(app, snap)
         val sig = WidgetState.artworkSignature(snap)
-        if (!snap.sameArtwork(previous)) WidgetCover.clear()
+        val artworkChanged = !snap.sameArtwork(previous) || lastFullRenderedSig != sig
         val needFullRefresh = changed || lastFullRenderedSig != sig
         if (needFullRefresh && hasAnyWidgets(app)) {
             if (appInForeground || !refreshUi) {
                 pendingBackgroundSync = true
             } else {
                 pendingBackgroundSync = false
-                scheduleFullRefresh(app, delayMs = 80L)
+                scheduleFullRefresh(app, delayMs = if (artworkChanged) 0L else 60L)
             }
         }
     }

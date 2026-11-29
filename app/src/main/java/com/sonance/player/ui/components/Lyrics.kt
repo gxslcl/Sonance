@@ -61,6 +61,7 @@ import androidx.compose.runtime.LongState
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -100,6 +101,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.sonance.player.data.ArtworkLoader
+import com.sonance.player.data.InkLyricVariant
+import com.sonance.player.data.InkPaperTheme
 import com.sonance.player.data.LyricLine
 import com.sonance.player.data.LyricAdaptMode
 import com.sonance.player.data.LyricStyle
@@ -226,6 +229,10 @@ fun LyricsOverlay(
 
     // 全屏展现模式：全局设置，页内切换即时生效
     var style by remember { mutableStateOf(prefs.lyricsStyle) }
+    var inkVariant by remember { mutableStateOf(prefs.lyricsInkVariant) }
+    var inkPaper by remember { mutableStateOf(prefs.lyricsInkPaper) }
+    var inkParallaxNudge by remember { mutableFloatStateOf(0f) }
+    val clipboard = LocalClipboardManager.current
 
     // 页面常亮：只在本页组合期间生效（切走歌词层本组件离开组合，onDispose 复位）
     var keepScreenOn by remember { mutableStateOf(prefs.lyricsKeepScreenOn) }
@@ -344,16 +351,36 @@ fun LyricsOverlay(
             }
         }
 
-        // ===== 玻璃背景（可调强度 / 液态玻璃）=====
-        GlassBackdrop(
-            art = art,
-            style = glassStyle,
-            blurDp = glassBlur,
-            visibility = glassVisibility,
-            modifier = Modifier
-                .fillMaxSize()
-                .clipToBounds()
-        )
+        val inkPalette = remember(style, inkPaper, skin, artBands, inkVariant) {
+            if (style == LyricStyle.INK_SCROLL) {
+                resolveInkPoemPalette(inkPaper, skin, artBands, inkVariant)
+            } else {
+                null
+            }
+        }
+
+        // ===== 背景层：宣纸诗笺独立活纸画卷 / 其余模式走玻璃背景 =====
+        if (style == LyricStyle.INK_SCROLL && inkPalette != null) {
+            InkPoemBackdrop(
+                palette = inkPalette,
+                variant = inkVariant,
+                isPlaying = isPlaying,
+                parallaxNudge = inkParallaxNudge,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clipToBounds()
+            )
+        } else {
+            GlassBackdrop(
+                art = art,
+                style = glassStyle,
+                blurDp = glassBlur,
+                visibility = glassVisibility,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clipToBounds()
+            )
+        }
 
         // ===== 三段式内容 =====
         Column(Modifier.fillMaxSize()) {
@@ -377,7 +404,7 @@ fun LyricsOverlay(
                     contentDescription = "搜索或管理歌词",
                     onClick = { showSearch = true },
                     iconSize = 19.dp,
-                    tint = skin.textDim
+                    tint = inkPalette?.topChromeTint ?: skin.textDim
                 )
                 // 外观：背景玻璃 + 字号 + 简繁，**合并成一个入口**。
                 //
@@ -392,7 +419,7 @@ fun LyricsOverlay(
                     contentDescription = if (showAppearance) "关闭外观设置" else "外观（背景与字号）",
                     onClick = { showAppearance = !showAppearance },
                     iconSize = 19.dp,
-                    tint = if (showAppearance) skin.accent else skin.textDim
+                    tint = if (showAppearance) (inkPalette?.accentLine ?: skin.accent) else (inkPalette?.topChromeTint ?: skin.textDim)
                 )
             }
 
@@ -421,26 +448,33 @@ fun LyricsOverlay(
                     searching -> Text(
                         "正在按你填的信息搜索…",
                         style = MaterialTheme.typography.bodyMedium,
-                        color = skin.textMuted,
+                        color = inkPalette?.inkSub ?: skin.textMuted,
                         modifier = Modifier.align(Alignment.Center)
                     )
 
                     loading -> Text(
                         if (onlineEnabled) "正在读取歌词（本地 → 在线）…" else "正在读取歌词…",
                         style = MaterialTheme.typography.bodyMedium,
-                        color = skin.textMuted,
+                        color = inkPalette?.inkSub ?: skin.textMuted,
                         modifier = Modifier.align(Alignment.Center)
                     )
 
-                    lyrics == null -> if (style == LyricStyle.VERTICAL) {
-                        VerticalEmptyLyrics(
+                    lyrics == null -> when {
+                        style == LyricStyle.VERTICAL -> VerticalEmptyLyrics(
                             song = song,
                             onlineEnabled = onlineEnabled,
                             fontSizeSp = fontSize,
                             onManualSearch = { showSearch = true }
                         )
-                    } else {
-                        EmptyLyrics(
+                        style == LyricStyle.INK_SCROLL && inkPalette != null -> InkPoemEmptyLyrics(
+                            song = song,
+                            art = art,
+                            variant = inkVariant,
+                            palette = inkPalette,
+                            onlineEnabled = onlineEnabled,
+                            onManualSearch = { showSearch = true }
+                        )
+                        else -> EmptyLyrics(
                             song = song,
                             onlineEnabled = onlineEnabled,
                             onManualSearch = { showSearch = true }
@@ -475,6 +509,27 @@ fun LyricsOverlay(
                             skin = skin,
                             hasBackdrop = glassStyle != GlassStyle.OFF
                         )
+                        LyricStyle.INK_SCROLL -> if (inkPalette != null) {
+                            InkPoemSyncedLyrics(
+                                lines = lyrics.lines,
+                                song = song,
+                                art = art,
+                                variant = inkVariant,
+                                palette = inkPalette,
+                                positionMs = positionMs - offsetMs,
+                                durationMs = (song.durationMs - offsetMs).coerceAtLeast(0L),
+                                timelineOffsetMs = offsetMs,
+                                isPlaying = isPlaying,
+                                fontSizeSp = fontSize,
+                                onSeek = seekFromLyric,
+                                onStampLine = { lineText ->
+                                    clipboard.setText(AnnotatedString(lineText))
+                                    notice = "已钤印 · 复制诗句「${lineText.take(18)}」"
+                                },
+                                onParallaxNudgeChange = { inkParallaxNudge = it },
+                                scrollHaptic = scrollHaptic
+                            )
+                        }
                         else -> FullscreenThemedLyrics(
                             style = style,
                             lines = lyrics.lines,
@@ -493,15 +548,26 @@ fun LyricsOverlay(
                         }
                     }
 
-                    else -> if (style == LyricStyle.VERTICAL) {
-                        VerticalPlainLyrics(
+                    else -> when {
+                        style == LyricStyle.VERTICAL -> VerticalPlainLyrics(
                             lines = (lyrics as Lyrics.Plain).lines,
                             fontSizeSp = fontSize,
                             bgProfile = bgProfile,
                             adaptMode = adaptMode
                         )
-                    } else {
-                        PlainLyrics(
+                        style == LyricStyle.INK_SCROLL && inkPalette != null -> InkPoemPlainLyrics(
+                            lines = (lyrics as Lyrics.Plain).lines,
+                            song = song,
+                            art = art,
+                            variant = inkVariant,
+                            palette = inkPalette,
+                            fontSizeSp = fontSize,
+                            onStampLine = { lineText ->
+                                clipboard.setText(AnnotatedString(lineText))
+                                notice = "已钤印 · 复制诗句「${lineText.take(18)}」"
+                            }
+                        )
+                        else -> PlainLyrics(
                             lines = (lyrics as Lyrics.Plain).lines,
                             fontSizeSp = fontSize,
                             bgProfile = bgProfile,
@@ -540,6 +606,27 @@ fun LyricsOverlay(
                     sideMarginDp = prefs.miniFloatSideMarginDp,
                     modifier = Modifier.navigationBarsPadding().padding(top = 8.dp)
                 )
+            } else if (style == LyricStyle.INK_SCROLL && inkPalette != null) {
+                // 宣纸诗笺页眉已雅致呈现曲名与歌手，不重复堆叠底部标题；开启播控时按纸底/墨山自动反色。
+                if (prefs.lyricsPlaybar) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .navigationBarsPadding()
+                            .padding(horizontal = 28.dp, vertical = 10.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        LyricsPlayBar(
+                            isPlaying = state.isPlaybackActive,
+                            onPrev = onPrev,
+                            onPlayPause = onPlayPause,
+                            onNext = onNext,
+                            skin = skin.copy(text = inkPalette.bottomChromeTint)
+                        )
+                    }
+                } else {
+                    Spacer(Modifier.navigationBarsPadding().height(12.dp))
+                }
             } else {
                 Column(
                     modifier = Modifier
@@ -609,6 +696,7 @@ fun LyricsOverlay(
                     .statusBarsPadding()
                     .padding(top = 50.dp, start = 12.dp, end = 12.dp, bottom = 12.dp)
                     .fillMaxWidth()
+                    .heightIn(max = maxHeight * 0.78f)
                     .shadow(12.dp, RoundedCornerShape(16.dp))
                     .clip(RoundedCornerShape(16.dp))
                     .background(skin.surface.copy(alpha = 0.97f))
@@ -617,6 +705,7 @@ fun LyricsOverlay(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null
                     ) {}
+                    .verticalScroll(rememberScrollState())
                     .padding(vertical = 14.dp)
             ) {
                 GlassControls(
@@ -662,6 +751,16 @@ fun LyricsOverlay(
                     onStyleChange = {
                         style = it
                         prefs.lyricsStyle = it
+                    },
+                    inkVariant = inkVariant,
+                    onInkVariantChange = {
+                        inkVariant = it
+                        prefs.lyricsInkVariant = it
+                    },
+                    inkPaper = inkPaper,
+                    onInkPaperChange = {
+                        inkPaper = it
+                        prefs.lyricsInkPaper = it
                     },
                     skin = skin
                 )
@@ -1051,39 +1150,45 @@ fun AdaptModeRow(
 }
 
 /**
- * 全屏歌词模式选择：经典列表与三种空间舞台，共用现有背景与外观设置。
- * 同一份歌词、同一套调色逻辑，只是排版不同。
+ * 全屏歌词模式选择：经典列表、竖屏古风、宣纸诗笺（内置三种版式状态与纸底切换）与空间舞台。
+ * 同时供全屏歌词外观弹窗与设置页「歌词显示与外观」复用。
  */
 @Composable
-private fun StyleRow(
+fun StyleRow(
     style: LyricStyle,
     onStyleChange: (LyricStyle) -> Unit,
+    inkVariant: InkLyricVariant,
+    onInkVariantChange: (InkLyricVariant) -> Unit,
+    inkPaper: InkPaperTheme,
+    onInkPaperChange: (InkPaperTheme) -> Unit,
     skin: Skin,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    outerHorizontalPadding: androidx.compose.ui.unit.Dp = 16.dp
 ) {
     val rows = remember {
         listOf(
             listOf(
-                LyricStyle.CLASSIC to 0.72f,
-                LyricStyle.VERTICAL to 1.0f,
-                LyricStyle.FLUID to 1.28f
+                LyricStyle.CLASSIC to 0.85f,
+                LyricStyle.VERTICAL to 1.05f,
+                LyricStyle.INK_SCROLL to 1.1f
             ),
             listOf(
-                LyricStyle.VINYL to 1f,
-                LyricStyle.SPATIAL to 1f
+                LyricStyle.FLUID to 1.0f,
+                LyricStyle.VINYL to 1.0f,
+                LyricStyle.SPATIAL to 1.15f
             )
         )
     }
     Column(
         modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 4.dp)
+            .padding(horizontal = outerHorizontalPadding, vertical = 4.dp)
             .clip(RoundedCornerShape(12.dp))
             .background(skin.surface2)
             .padding(horizontal = 14.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        // 两排自适应胶囊栅格，兼顾长模式名展示与整张外观弹窗无滚动条高度。
+        // 两排三列自适应胶囊栅格，完整容纳 6 种全屏歌词模式
         rows.forEach { rowEntries ->
             Row(
                 Modifier.fillMaxWidth(),
@@ -1113,10 +1218,91 @@ private fun StyleRow(
                 }
             }
         }
+
+        // 「宣纸诗笺」模式下的三种构图状态 + 纸底选择
+        if (style == LyricStyle.INK_SCROLL) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(top = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    "诗笺状态",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = skin.textMuted,
+                    fontSize = 10.sp
+                )
+                InkLyricVariant.entries.forEach { v ->
+                    val selected = v == inkVariant
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(if (selected) skin.accent.copy(alpha = 0.18f) else skin.surface3)
+                            .border(
+                                width = if (selected) 1.dp else 0.dp,
+                                color = if (selected) skin.accent.copy(alpha = 0.55f) else Color.Transparent,
+                                shape = RoundedCornerShape(7.dp)
+                            )
+                            .clickable { onInkVariantChange(v) }
+                            .padding(horizontal = 4.dp, vertical = 5.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = v.label,
+                            color = if (selected) skin.accent else skin.textDim,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontSize = 10.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    "宣纸色调",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = skin.textMuted,
+                    fontSize = 10.sp
+                )
+                InkPaperTheme.entries.forEach { p ->
+                    val selected = p == inkPaper
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(if (selected) skin.accent.copy(alpha = 0.14f) else skin.surface3)
+                            .clickable { onInkPaperChange(p) }
+                            .padding(horizontal = 4.dp, vertical = 5.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = p.label,
+                            color = if (selected) skin.accent else skin.textDim,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontSize = 10.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+
         Text(
             when (style) {
                 LyricStyle.CLASSIC -> "逐行列表，当前句高亮滚动，偏「跟唱」"
                 LyricStyle.VERTICAL -> "古风右起竖排诗卷，支持中英混排自适应与横向滑动浏览"
+                LyricStyle.INK_SCROLL -> "${inkVariant.label}：${inkVariant.hint}"
                 LyricStyle.FLUID -> "左对齐景深，当前句放大，流光细条跟随本句播放进度"
                 LyricStyle.VINYL -> "半露黑胶与唱针，歌词沿扇形声轨轮转"
                 LyricStyle.SPATIAL -> "未唱从上方迎来，已唱向下方深空沉降，当前句居中悬浮"

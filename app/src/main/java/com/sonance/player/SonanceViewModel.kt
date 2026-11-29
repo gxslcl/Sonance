@@ -38,6 +38,9 @@ import java.io.ByteArrayOutputStream
 import com.sonance.player.data.ExternalStoragePaths
 import com.sonance.player.data.GlowMode
 import com.sonance.player.data.GlowTransition
+import com.sonance.player.data.InkLyricVariant
+import com.sonance.player.data.InkPaperTheme
+import com.sonance.player.data.LyricStyle
 import com.sonance.player.data.MotionFeel
 import com.sonance.player.data.PageTransitionStyle
 import com.sonance.player.data.PlayerLayoutStyle
@@ -2505,7 +2508,41 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
         )
     }
 
-    /** 歌词页底部播放控制显不显示，四种全屏模式共用 */
+    /** 全屏歌词展现模式（与歌词页外观弹窗共用同一份 Prefs） */
+    var lyricsStyle by mutableStateOf(prefs.lyricsStyle)
+        private set
+
+    fun changeLyricsStyle(value: LyricStyle) {
+        lyricsStyle = value
+        prefs.lyricsStyle = value
+    }
+
+    /** 「宣纸诗笺」模式下的三种构图状态 */
+    var lyricsInkVariant by mutableStateOf(prefs.lyricsInkVariant)
+        private set
+
+    fun changeLyricsInkVariant(value: InkLyricVariant) {
+        lyricsInkVariant = value
+        prefs.lyricsInkVariant = value
+    }
+
+    /** 「宣纸诗笺」模式的纸底风格 */
+    var lyricsInkPaper by mutableStateOf(prefs.lyricsInkPaper)
+        private set
+
+    fun changeLyricsInkPaper(value: InkPaperTheme) {
+        lyricsInkPaper = value
+        prefs.lyricsInkPaper = value
+    }
+
+    /** 进入设置页时从 Prefs 同步歌词样式，避免在歌词页内修改后设置页显示旧状态 */
+    fun syncLyricsStyleFromPrefs() {
+        lyricsStyle = prefs.lyricsStyle
+        lyricsInkVariant = prefs.lyricsInkVariant
+        lyricsInkPaper = prefs.lyricsInkPaper
+    }
+
+    /** 歌词页底部播放控制显不显示，各全屏模式共用 */
     var lyricsPlaybarEnabled by mutableStateOf(prefs.lyricsPlaybar)
         private set
 

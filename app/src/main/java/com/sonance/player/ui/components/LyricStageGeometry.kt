@@ -58,7 +58,7 @@ internal fun lyricStagePose(
                 emphasis = emphasis
             )
         }
-        LyricStyle.CLASSIC, LyricStyle.VERTICAL -> LyricStagePose(0f, distance, 1f, 1f, 0f, emphasis = emphasis)
+        LyricStyle.CLASSIC, LyricStyle.VERTICAL, LyricStyle.INK_SCROLL -> LyricStagePose(0f, distance, 1f, 1f, 0f, emphasis = emphasis)
     }
 }
 

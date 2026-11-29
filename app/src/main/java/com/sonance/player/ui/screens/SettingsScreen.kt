@@ -104,6 +104,7 @@ import com.sonance.player.data.CustomBackdropStore
 import com.sonance.player.data.GlowMode
 import com.sonance.player.data.GlowTransition
 import com.sonance.player.data.LyricPlaybarStyle
+import com.sonance.player.data.LyricStyle
 import com.sonance.player.data.MotionFeel
 import com.sonance.player.data.OnlineDownloader
 import com.sonance.player.data.OnlineMode
@@ -119,6 +120,7 @@ import com.sonance.player.data.formatDuration
 import com.sonance.player.data.formatSize
 import com.sonance.player.ui.BrandEditorDialog
 import com.sonance.player.ui.components.AdaptModeRow
+import com.sonance.player.ui.components.StyleRow
 import com.sonance.player.ui.components.PlayPauseButton
 import com.sonance.player.ui.components.TagChip
 import com.sonance.player.ui.components.rememberRemoteCover
@@ -3158,9 +3160,16 @@ private fun SleepChip(label: String, selected: Boolean, onClick: () -> Unit) {
 private fun LyricsDisplaySettingsSection(vm: SonanceViewModel) {
     val skin = LocalSkin.current
     val context = androidx.compose.ui.platform.LocalContext.current
+    LaunchedEffect(Unit) { vm.syncLyricsStyleFromPrefs() }
     val summary = buildString {
-        append("字号 ${vm.lyricsFontSizeSp}sp")
-        append(" · 背景${vm.glassStyle.label}")
+        append(
+            if (vm.lyricsStyle == LyricStyle.INK_SCROLL) {
+                "${vm.lyricsStyle.label}·${vm.lyricsInkVariant.label}"
+            } else {
+                vm.lyricsStyle.label
+            }
+        )
+        append(" · 字号 ${vm.lyricsFontSizeSp}sp")
         if (vm.lockScreenLyrics) append(" · 锁屏歌词开")
         if (vm.desktopLyricsEnabled) append(" · 桌面歌词开")
     }
@@ -3175,6 +3184,25 @@ private fun LyricsDisplaySettingsSection(vm: SonanceViewModel) {
             else -> null
         }
     ) {
+        // ---- 全屏歌词样式（含「宣纸诗笺」三种版式状态与纸底选择）----
+        Text(
+            "全屏歌词模式",
+            style = MaterialTheme.typography.titleSmall,
+            color = skin.text
+        )
+        Spacer(Modifier.height(4.dp))
+        StyleRow(
+            style = vm.lyricsStyle,
+            onStyleChange = { vm.changeLyricsStyle(it) },
+            inkVariant = vm.lyricsInkVariant,
+            onInkVariantChange = { vm.changeLyricsInkVariant(it) },
+            inkPaper = vm.lyricsInkPaper,
+            onInkPaperChange = { vm.changeLyricsInkPaper(it) },
+            skin = skin,
+            outerHorizontalPadding = 0.dp
+        )
+        Spacer(Modifier.height(10.dp))
+
         // ---- 字号 ----
         Row(
             Modifier
@@ -3449,7 +3477,7 @@ private fun LyricsDisplaySettingsSection(vm: SonanceViewModel) {
         SettingsSwitchRow(
             title = "歌词页播放器",
             subtitle = "在歌词页底部显示播放控制，可切换三个按钮或悬浮播放器。" +
-                "四种全屏歌词模式都遵循这一个开关。",
+                "各全屏歌词模式都遵循这一个开关。",
             checked = vm.lyricsPlaybarEnabled,
             onCheckedChange = { vm.changeLyricsPlaybar(it) }
         )

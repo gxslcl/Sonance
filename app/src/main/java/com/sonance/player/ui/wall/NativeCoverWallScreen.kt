@@ -44,6 +44,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -90,7 +91,9 @@ import com.sonance.player.data.Prefs
 import com.sonance.player.data.Song
 import com.sonance.player.playback.PlayerUiState
 import com.sonance.player.ui.components.InlineLyrics
+import com.sonance.player.ui.components.ensureReadable
 import com.sonance.player.ui.components.supportsHardwareRenderBlur
+import com.sonance.player.ui.theme.LocalSkin
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -1423,6 +1426,24 @@ fun NativeCoverWallScreen(
                 haptic(1, "进度", 7)
                 cbSeek.value(it)
             }
+            val outerSkin = LocalSkin.current
+            val wallLyricsSkin = remember(outerSkin, focusColor) {
+                val backdrop = Color(0xFF0A0A0F)
+                val accent = ensureReadable(focusColor, backdrop, 4.2f, true)
+                outerSkin.copy(
+                    isLight = false,
+                    bg = Color(0xFF050507),
+                    surface = Color(0xFF14141A),
+                    surface2 = Color(0xFF1E1E26),
+                    surface3 = Color(0xFF2A2A34),
+                    text = Color(0xFFF3F3F7),
+                    textDim = Color(0xB3FFFFFF),
+                    textMuted = Color(0x88FFFFFF),
+                    accent = accent,
+                    accentDim = ensureReadable(accent.copy(alpha = 0.72f), backdrop, 2.8f, true),
+                    onAccent = ensureReadable(outerSkin.onAccent, accent, 4.5f, false)
+                )
+            }
             if (focusLayout.isWallWide) {
                 Column(
                     Modifier
@@ -1448,15 +1469,17 @@ fun NativeCoverWallScreen(
                             )
                     ) {
                         if (!back && !closing && focusSong != null)
-                            InlineLyrics(
-                                song = focusSong,
-                                positionMs = if (preview || !state.hasItem) 0L else state.positionMs,
-                                prefs = prefs,
-                                onSeek = { if (!preview && state.hasItem) cbSeek.value(it) },
-                                isPlaying = state.isPlaybackActive && !preview && state.hasItem,
-                                compact = true,
-                                modifier = Modifier.fillMaxSize()
-                            )
+                            CompositionLocalProvider(LocalSkin provides wallLyricsSkin) {
+                                InlineLyrics(
+                                    song = focusSong,
+                                    positionMs = if (preview || !state.hasItem) 0L else state.positionMs,
+                                    prefs = prefs,
+                                    onSeek = { if (!preview && state.hasItem) cbSeek.value(it) },
+                                    isPlaying = state.isPlaybackActive && !preview && state.hasItem,
+                                    compact = true,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
                     }
                     if (!back && !closing)
                         WallPlaybackControls(
@@ -1486,15 +1509,17 @@ fun NativeCoverWallScreen(
                         }
                 ) {
                     if (!back && !closing && focusSong != null)
-                        InlineLyrics(
-                            song = focusSong,
-                            positionMs = if (preview || !state.hasItem) 0L else state.positionMs,
-                            prefs = prefs,
-                            onSeek = { if (!preview && state.hasItem) cbSeek.value(it) },
-                            isPlaying = state.isPlaybackActive && !preview && state.hasItem,
-                            compact = true,
-                            modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp)
-                        )
+                        CompositionLocalProvider(LocalSkin provides wallLyricsSkin) {
+                            InlineLyrics(
+                                song = focusSong,
+                                positionMs = if (preview || !state.hasItem) 0L else state.positionMs,
+                                prefs = prefs,
+                                onSeek = { if (!preview && state.hasItem) cbSeek.value(it) },
+                                isPlaying = state.isPlaybackActive && !preview && state.hasItem,
+                                compact = true,
+                                modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp)
+                            )
+                        }
                 }
                 Box(
                     Modifier

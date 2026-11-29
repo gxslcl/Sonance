@@ -1882,6 +1882,7 @@ fun FullPlayer(
                             onSeek = onSeek,
                             onOpenQueue = onOpenQueue,
                             onOpenCover = onOpenCover,
+                            onOpenArtist = onOpenArtist,
                             playbackSpeed = playbackSpeed,
                             onSetSpeed = onSetSpeed,
                             abLoopStartMs = if (songMatchesState) state.abLoopStartMs else -1L,

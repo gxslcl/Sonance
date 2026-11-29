@@ -553,10 +553,20 @@ class Prefs(context: Context) {
         get() = LyricAdaptMode.fromId(sp.getString(KEY_LYRICS_ADAPT, null))
         set(v) = sp.edit().putString(KEY_LYRICS_ADAPT, v.id).apply()
 
-    /** 全屏歌词的四种展现模式，全局设置 */
+    /** 全屏歌词的展现模式，全局设置 */
     var lyricsStyle: LyricStyle
         get() = LyricStyle.fromId(sp.getString(KEY_LYRICS_STYLE, null))
         set(v) = sp.edit().putString(KEY_LYRICS_STYLE, v.id).apply()
+
+    /** 「宣纸诗笺」模式下的三种构图状态 */
+    var lyricsInkVariant: InkLyricVariant
+        get() = InkLyricVariant.fromId(sp.getString(KEY_LYRICS_INK_VARIANT, null))
+        set(v) = sp.edit().putString(KEY_LYRICS_INK_VARIANT, v.id).apply()
+
+    /** 「宣纸诗笺」模式的纸底（跟随皮肤 / 生宣素笺 / 磁青洒金） */
+    var lyricsInkPaper: InkPaperTheme
+        get() = InkPaperTheme.fromId(sp.getString(KEY_LYRICS_INK_PAPER, null))
+        set(v) = sp.edit().putString(KEY_LYRICS_INK_PAPER, v.id).apply()
 
     /**
      * 歌词页底部播放控制显不显示（三个按钮或悬浮播放器）。
@@ -2010,6 +2020,8 @@ class Prefs(context: Context) {
         private const val KEY_LYRICS_ADAPT = "lyrics_adapt_mode"
         private const val KEY_LYRICS_FONT_BUMPED = "lyrics_font_bumped"
         private const val KEY_LYRICS_STYLE = "lyrics_style"
+        private const val KEY_LYRICS_INK_VARIANT = "lyrics_ink_variant"
+        private const val KEY_LYRICS_INK_PAPER = "lyrics_ink_paper"
         private const val KEY_LYRICS_PLAYBAR = "lyrics_playbar"
         private const val KEY_LYRICS_PLAYBAR_STYLE = "lyrics_playbar_style"
         private const val KEY_LYRICS_OFFSETS = "lyrics_offsets"

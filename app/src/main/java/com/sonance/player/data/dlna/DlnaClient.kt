@@ -260,25 +260,34 @@ class DlnaClient(private val context: Context) {
     }
 
     private fun fetchDeviceDescription(locationUrl: String, isManual: Boolean): DlnaDevice? {
-        val conn = runCatching {
-            (URL(locationUrl).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 2_500
-                readTimeout = 3_500
-                requestMethod = "GET"
-                setRequestProperty("Accept", "text/xml, application/xml")
-            }
-        }.getOrNull() ?: return null
+        repeat(2) { attempt ->
+            val conn = runCatching {
+                (URL(locationUrl).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 3_000
+                    readTimeout = 4_500
+                    requestMethod = "GET"
+                    useCaches = false
+                    setRequestProperty("Accept", "text/xml, application/xml")
+                    setRequestProperty("Connection", "close")
+                }
+            }.getOrNull() ?: return null
 
-        return try {
-            val code = conn.responseCode
-            if (code !in 200..299) return null
-            val xml = conn.inputStream.bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
-            DlnaXmlParser.parseDeviceDescription(locationUrl, xml, isManual = isManual)
-        } catch (_: Throwable) {
-            null
-        } finally {
-            conn.disconnect()
+            try {
+                val code = conn.responseCode
+                if (code !in 200..299) return null
+                val xml = conn.inputStream.bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
+                return DlnaXmlParser.parseDeviceDescription(locationUrl, xml, isManual = isManual)
+            } catch (_: IOException) {
+                if (attempt == 0) {
+                    runCatching { Thread.sleep(150L) }
+                }
+            } catch (_: Throwable) {
+                return null
+            } finally {
+                conn.disconnect()
+            }
         }
+        return null
     }
 
     private fun postSoap(
@@ -287,36 +296,46 @@ class DlnaClient(private val context: Context) {
         actionName: String,
         soapBody: String
     ): Result<String> {
-        var conn: HttpURLConnection? = null
-        return try {
-            conn = (URL(controlUrl).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 4_000
-                readTimeout = 8_000
-                requestMethod = "POST"
-                doOutput = true
-                doInput = true
-                useCaches = false
-                setRequestProperty("Content-Type", "text/xml; charset=\"utf-8\"")
-                setRequestProperty("SOAPACTION", "\"$serviceType#$actionName\"")
-            }
-            val bytes = soapBody.toByteArray(StandardCharsets.UTF_8)
-            conn.setFixedLengthStreamingMode(bytes.size)
-            conn.outputStream.use { it.write(bytes) }
+        val bytes = soapBody.toByteArray(StandardCharsets.UTF_8)
+        var lastError: Throwable? = null
+        for (attempt in 0 until 3) {
+            var conn: HttpURLConnection? = null
+            try {
+                conn = (URL(controlUrl).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 5_000
+                    readTimeout = 10_000
+                    requestMethod = "POST"
+                    doOutput = true
+                    doInput = true
+                    useCaches = false
+                    setRequestProperty("Content-Type", "text/xml; charset=\"utf-8\"")
+                    setRequestProperty("SOAPACTION", "\"$serviceType#$actionName\"")
+                    setRequestProperty("Connection", "close")
+                }
+                conn.setFixedLengthStreamingMode(bytes.size)
+                conn.outputStream.use { it.write(bytes) }
 
-            val code = conn.responseCode
-            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            val body = stream?.bufferedReader(StandardCharsets.UTF_8)?.use { it.readText() }.orEmpty()
-            if (code in 200..299) {
-                Result.success(body)
-            } else {
-                val fault = DlnaXmlParser.parseSoapFault(body)
-                Result.failure(IOException(fault ?: "DLNA 控制失败 (HTTP $code)"))
+                val code = conn.responseCode
+                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                val body = stream?.bufferedReader(StandardCharsets.UTF_8)?.use { it.readText() }.orEmpty()
+                return if (code in 200..299) {
+                    Result.success(body)
+                } else {
+                    val fault = DlnaXmlParser.parseSoapFault(body)
+                    Result.failure(IOException(fault ?: "DLNA 控制失败 (HTTP $code)"))
+                }
+            } catch (e: IOException) {
+                lastError = e
+                if (attempt < 2) {
+                    runCatching { Thread.sleep(250L * (attempt + 1)) }
+                }
+            } catch (t: Throwable) {
+                return Result.failure(t)
+            } finally {
+                conn?.disconnect()
             }
-        } catch (t: Throwable) {
-            Result.failure(t)
-        } finally {
-            conn?.disconnect()
         }
+        return Result.failure(lastError ?: IOException("DLNA 连接失败"))
     }
 
     private fun collectSsdpResponses(timeoutMs: Long): List<SsdpDiscoveryResponse> {

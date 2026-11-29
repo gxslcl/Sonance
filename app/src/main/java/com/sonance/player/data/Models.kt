@@ -136,12 +136,35 @@ enum class LyricAdaptMode(val id: String, val label: String, val hint: String) {
 enum class LyricStyle(val id: String, val label: String) {
     CLASSIC("classic", "经典"),
     VERTICAL("vertical", "竖屏歌词"),
+    INK_SCROLL("ink_scroll", "宣纸诗笺"),
     FLUID("fluid", "流体声波景深"),
     VINYL("vinyl", "黑胶环形声轨"),
     SPATIAL("spatial", "3D 双向深空星廊");
 
     companion object {
         fun fromId(id: String?): LyricStyle = entries.firstOrNull { it.id == id } ?: CLASSIC
+    }
+}
+
+/** 「宣纸诗笺」模式下的三种版式状态。 */
+enum class InkLyricVariant(val id: String, val label: String, val hint: String) {
+    SCROLL("scroll", "长卷疏朗", "竖排曲名题跋配右上水墨羽化封面，左对齐疏朗读词"),
+    AXIS("axis", "居中画轴", "乌丝栏极细内框配居中团扇封面，居中错落排版，仪式感更强"),
+    LANDSCAPE("landscape", "青绿叠翠", "歌词纯净落在云岚之上零遮挡，底部双层墨山古亭随韵微动");
+
+    companion object {
+        fun fromId(id: String?): InkLyricVariant = entries.firstOrNull { it.id == id } ?: SCROLL
+    }
+}
+
+/** 「宣纸诗笺」模式的纸底风格。 */
+enum class InkPaperTheme(val id: String, val label: String) {
+    FOLLOW_SKIN("follow", "跟随皮肤"),
+    DAY_XUAN("day", "生宣素笺"),
+    NIGHT_INDIGO("night", "磁青洒金");
+
+    companion object {
+        fun fromId(id: String?): InkPaperTheme = entries.firstOrNull { it.id == id } ?: FOLLOW_SKIN
     }
 }
 
