@@ -92,6 +92,7 @@ import com.sonance.player.ui.icon.SonanceIcons
 import com.sonance.player.ui.theme.GlassStyle
 import com.sonance.player.ui.theme.LocalPrefs
 import com.sonance.player.ui.theme.LocalSkin
+import com.sonance.player.ui.theme.glassCardBg
 import com.sonance.player.ui.theme.MiniPlayerStyle
 import com.sonance.player.ui.theme.MiniProgressStyle
 import com.sonance.player.ui.theme.MiniSwipeStyle
@@ -614,10 +615,16 @@ fun MiniPlayer(
                         // 后面还留着一圈按 20dp 画出来的暗底，看起来像两层卡片
                         .let { m -> if (!isSlot && !isDragging) m.outerCardShadow(topCornerDp.dp, bottomCornerDp.dp) else m }
                         .clip(shape)
-                        .background(skin.surface2.copy(alpha = cardOpacity / 100f))
-                        // 内描边：玻璃板的"切割线"。**从主题文字色派生**而不是写死白色 ——
-                        // 浅色主题下白描边会直接消失，深色主题下它就是那条立体高光
-                        .border(1.dp, skin.text.copy(alpha = if (isSlot) 0.14f else 0.10f), shape)
+                        .background(
+                            if (skin.inkTheme) skin.glassCardBg(highlighted = true)
+                            else skin.surface2.copy(alpha = cardOpacity / 100f)
+                        )
+                        // 内描边：宣纸主题采用温润乌丝栏细框；普通/玻璃主题从文字色派生高光切割线
+                        .border(
+                            1.dp,
+                            if (skin.inkTheme) skin.border2 else skin.text.copy(alpha = if (isSlot) 0.14f else 0.10f),
+                            shape
+                        )
                         // 点击挂在已裁圆角的内层卡片且关闭按压涟漪，避免起滑手势闪出矩形按压框
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
@@ -625,20 +632,19 @@ fun MiniPlayer(
                             onClick = onOpen
                         )
                 ) {
-                    // 玻璃：卡片自己的封面糊开铺底。压暗幅度刻意比整页小
-                    // （scrimSpread 0.10），压太狠这块玻璃就看不出是玻璃了。
-                    // edgeHighlight 打开：上边缘一条折射亮线，滑过深色列表项时
-                    // 卡片不至于"融"进背景里。
-                    GlassBackdrop(
-                        art = miniGlassArt(state, coverUri),
-                        style = glass,
-                        blurDp = glassBlur,
-                        visibility = glassVisibility,
-                        modifier = Modifier.matchParentSize(),
-                        scrimColor = skin.surface2,
-                        edgeHighlight = true,
-                        scrimSpread = 0.10f
-                    )
+                    // 宣纸主题用纯粹素笺卡片质感，不叠封面玻璃糊底
+                    if (!skin.inkTheme) {
+                        GlassBackdrop(
+                            art = miniGlassArt(state, coverUri),
+                            style = glass,
+                            blurDp = glassBlur,
+                            visibility = glassVisibility,
+                            modifier = Modifier.matchParentSize(),
+                            scrimColor = skin.surface2,
+                            edgeHighlight = true,
+                            scrimSpread = 0.10f
+                        )
+                    }
                     Column(Modifier.fillMaxWidth()) {
                         Row(
                             modifier = Modifier
@@ -666,26 +672,36 @@ fun MiniPlayer(
 @Composable
 private fun MiniProgressLine(fracProvider: () -> Float, thickness: Dp, rounded: Boolean) {
     val skin = LocalSkin.current
-    val trackColor = if (rounded) Color.Transparent else skin.surface3
+    val trackColor = if (rounded) (if (skin.inkTheme) skin.border else Color.Transparent) else skin.surface3
     val accent = skin.accent
     Canvas(
         Modifier
             .fillMaxWidth()
-            .height(thickness)
+            .height(if (skin.inkTheme && rounded) 5.dp else thickness)
     ) {
+        val barH = if (skin.inkTheme && rounded) 2.dp.toPx() else size.height
+        val topY = (size.height - barH) / 2f
         if (trackColor.alpha > 0f) {
-            drawRect(color = trackColor)
+            drawRect(color = trackColor, topLeft = Offset(0f, topY), size = Size(size.width, barH))
         }
         val frac = fracProvider().coerceIn(0f, 1f)
         if (frac > 0f) {
             val w = size.width * frac
-            val r = if (rounded) size.height / 2f else 0f
+            val r = if (rounded) barH / 2f else 0f
             drawRoundRect(
                 color = accent,
-                topLeft = Offset.Zero,
-                size = Size(w, size.height),
+                topLeft = Offset(0f, topY),
+                size = Size(w, barH),
                 cornerRadius = CornerRadius(r, r)
             )
+            // 宣纸主题游丝进度末端带一颗温润墨珠 / 金珠
+            if (skin.inkTheme && rounded) {
+                drawCircle(
+                    color = accent,
+                    radius = 2.4.dp.toPx(),
+                    center = Offset(w.coerceIn(2.4.dp.toPx(), size.width - 2.4.dp.toPx()), size.height / 2f)
+                )
+            }
         }
     }
 }
@@ -794,7 +810,8 @@ private fun RowScope.MiniPlayerBody(
             onClick = onPlayPause,
             size = 40.dp,
             iconSize = 18.dp,
-            palette = palette
+            palette = palette,
+            useMiniShape = true
         )
     }
     CtrlButton(
@@ -877,7 +894,8 @@ private fun PlayPauseRing(
             onClick = onClick,
             size = 32.dp,
             iconSize = 14.dp,
-            palette = palette
+            palette = palette,
+            useMiniShape = true
         )
     }
 }

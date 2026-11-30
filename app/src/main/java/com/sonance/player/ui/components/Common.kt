@@ -490,7 +490,9 @@ fun PlayPauseButton(
     /** Shared gradient palette supplied by the main/mini/floating players. */
     palette: PlayButtonPalette? = null,
     /** 绘制阶段读取颜色的回调版本：供全屏播放页等滑动敏感场景使用，700ms 渐变零重组 */
-    paletteProvider: (() -> PlayButtonPalette)? = null
+    paletteProvider: (() -> PlayButtonPalette)? = null,
+    /** 是否读取「悬浮卡片 / 底部迷你播放器」专属按钮形态（false 则读取播放主界面形态） */
+    useMiniShape: Boolean = false
 ) {
     val skin = LocalSkin.current
     val context = LocalContext.current
@@ -504,7 +506,9 @@ fun PlayPauseButton(
         onDispose { prefs.unregisterChangeListener(listener) }
     }
     val glowEnabled = remember(prefsTick, prefs) { prefs.playBtnGlow }
-    val btnShape = remember(prefsTick, prefs) { prefs.playBtnShape }
+    val btnShape = remember(prefsTick, prefs, useMiniShape) {
+        if (useMiniShape) prefs.miniPlayBtnShape else prefs.playBtnShape
+    }
     val iconStyle = remember(prefsTick, prefs) { prefs.playBtnIconStyle }
     val iconScale = remember(prefsTick, prefs) { prefs.playBtnIconScale / 100f }
     val view = LocalView.current

@@ -292,7 +292,24 @@ private data class ContentStageKey(
 fun SonanceRoot(vm: SonanceViewModel) {
     // 进程级前后台：视频浮动/后台续播行为按「整个应用是否退到后台」判断，
     // 而不是单看某个 Activity（视频全屏页盖住主界面时应用仍是前台）
-    val appContext = LocalContext.current.applicationContext
+    val hostContext = LocalContext.current
+    val appContext = hostContext.applicationContext
+    // 应用级屏幕常亮（不锁屏）：作用于 Activity Window，与歌词页局部 keepScreenOn 互不覆盖
+    DisposableEffect(hostContext, vm.keepScreenOn) {
+        var ctx = hostContext
+        while (ctx is android.content.ContextWrapper && ctx !is android.app.Activity) {
+            ctx = ctx.baseContext
+        }
+        val window = (ctx as? android.app.Activity)?.window
+        if (vm.keepScreenOn) {
+            window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+        onDispose {
+            window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
     DisposableEffect(Unit) {
         val session = BiliVideoSession.of(appContext)
         val owner = androidx.lifecycle.ProcessLifecycleOwner.get()
@@ -734,6 +751,13 @@ private fun Shell(vm: SonanceViewModel, playerState: PlayerUiState) {
             fullPlayerOpen = true
         }
     }
+    // 从全屏播放页返回（系统返回键 / 收起按钮 / 下滑手势）时，始终直接回到主曲库列表，
+    // 清掉底层残留的艺术家 / 专辑 / 文件夹等二级详情，不再误退回详情页。
+    val closeFullPlayer: () -> Unit = {
+        fullPlayerOpen = false
+        detail = null
+        returnToPlayerFromDetail = false
+    }
 
     LaunchedEffect(vm.onlineMode) {
         if ((vm.onlineMode == OnlineMode.LX && detail is Detail.PlaylistDetail) ||
@@ -807,18 +831,15 @@ private fun Shell(vm: SonanceViewModel, playerState: PlayerUiState) {
     LaunchedEffect(vm.tab) { dismissInput() }
     LaunchedEffect(detail) { dismissInput() }
 
-    BackHandler(enabled = fullPlayerOpen) { fullPlayerOpen = false }
+    BackHandler(enabled = fullPlayerOpen) { closeFullPlayer() }
     BackHandler(enabled = !fullPlayerOpen && detail != null) { closeDetail() }
-    // 设置页 / 在线音乐页 / 文件夹页按返回 → 回主页面（「全部歌曲」），而不是直接退出应用。
-    // 歌单页不在此列：它已是曲库 Pager 的第四页，返回行为与全部/最近/收藏一致；
-    // 歌单详情的返回由 UserPlaylistDetailScreen 自己的 BackHandler 处理。
-    //
-    // 必须注册在上面两个之后：BackHandler 是「后注册且 enabled 的优先」，
-    // 放在前面会被全屏播放页 / 详情页抢走。另外这里刻意要求 detail == null ——
-    // 详情页的返回优先级要高于这些顶层页面。
+    // 未放进顶栏分段器的独立页（如设置 / 在线音乐 / 听歌统计，或通过视图弹层进入的页签）
+    // 按返回 → 回主页面（「全部歌曲」）；已放在顶栏分段器内的平级页签不再截走返回键。
     BackHandler(
         enabled = !fullPlayerOpen && detail == null &&
+            vm.tab !in vm.pagerTabs &&
             (vm.tab == LibraryTab.SETTINGS || vm.tab == LibraryTab.ONLINE ||
+                vm.tab == LibraryTab.ALBUMS || vm.tab == LibraryTab.ARTISTS ||
                 vm.tab == LibraryTab.FOLDERS ||
                 vm.tab == LibraryTab.STATS)
     ) {
@@ -1203,7 +1224,11 @@ private fun Shell(vm: SonanceViewModel, playerState: PlayerUiState) {
         val h = screenH.coerceAtLeast(1f)
         pendingSheetVel = (-vy / h).coerceIn(-12f, 12f)
         sheetDragging = false
-        fullPlayerOpen = targetOpen
+        if (!targetOpen && fullPlayerOpen) {
+            closeFullPlayer()
+        } else {
+            fullPlayerOpen = targetOpen
+        }
         sheetSnapSignal++
     }
 
@@ -1299,11 +1324,22 @@ private fun Shell(vm: SonanceViewModel, playerState: PlayerUiState) {
                 // 与下面 buildBgProfile 用的是同一份值（画和算同参）
                 scrimAlphas = equalScrims
             )
+        } else if (skin.inkTheme && !suppressHomeUnderlay) {
+            val inkTint = currentSong?.let { s ->
+                ArtworkLoader.tintOf(s.albumId, s.uri, OnlineCover.keyOf(s.title, s.artist))
+                    ?.let { Color(it.center) }
+            }
+            com.sonance.player.ui.components.InkShellBackdrop(
+                isNight = !skin.isLight,
+                isPlaying = playerState.isPlaying,
+                accentSeed = inkTint,
+                modifier = Modifier.matchParentSize()
+            )
         }
-        // 沉浸模式下封面玻璃负责整页背景，自定义列表图启用时跳过实底以露出自定义图片
+        // 沉浸模式或宣纸国风主题下由底层画卷负责铺底，自定义列表图启用时跳过实底以露出自定义图片
         Box(
             Modifier.fillMaxSize().then(
-                if (!suppressHomeUnderlay && shellCustomImg == null && (!skin.immersive || vm.shellGlassStyle == GlassStyle.OFF)) {
+                if (!suppressHomeUnderlay && shellCustomImg == null && !skin.inkTheme && (!skin.immersive || vm.shellGlassStyle == GlassStyle.OFF)) {
                     Modifier.background(skin.bg)
                 } else Modifier
             )
@@ -1471,7 +1507,7 @@ private fun Shell(vm: SonanceViewModel, playerState: PlayerUiState) {
                 isDownloadBusy = { it.id in vm.downloadingSongIds },
                 isDownloaded = { vm.isOnlineSongDownloaded(it) },
                 onDownloadSong = remember(vm) { { song -> vm.downloadOnlineSong(song) } },
-                onClose = remember { { fullPlayerOpen = false } },
+                onClose = remember { { closeFullPlayer() } },
                 onPlayAt = remember(vm) { { idx -> vm.dispatchPlayAt(idx, toggleIfCurrent = false) } },
                 onToggleFavorite = remember(vm) { { id -> vm.toggleFavorite(id) } },
                 onCyclePlayMode = remember(vm) { { vm.cyclePlayMode() } },
@@ -1516,6 +1552,7 @@ private fun Shell(vm: SonanceViewModel, playerState: PlayerUiState) {
                 glowTransition = vm.glowTransition,
                 glowFadeMs = vm.glowFadeMs,
                 switchMotion = vm.playerSwitchMotion,
+                inkSwitchMotion = vm.inkSwitchMotion,
                 layoutStyle = vm.playerLayoutStyle,
                 coverWallUseRealCover = vm.coverWallUseRealCover,
                 motionFeel = vm.motionFeel,
@@ -1528,6 +1565,7 @@ private fun Shell(vm: SonanceViewModel, playerState: PlayerUiState) {
                 onGlowTransitionChange = remember(vm) { { tr -> vm.changeGlowTransition(tr) } },
                 onGlowFadeMsChange = remember(vm) { { ms -> vm.changeGlowFadeMs(ms) } },
                 onSwitchMotionChange = remember(vm) { { sm -> vm.changePlayerSwitchMotion(sm) } },
+                onInkSwitchMotionChange = remember(vm) { { im -> vm.changeInkSwitchMotion(im) } },
                 onLayoutStyleChange = remember(vm) { { ls -> vm.changePlayerLayoutStyle(ls) } },
                 onCoverWallUseRealCoverChange = remember(vm) { { v -> vm.changeCoverWallUseRealCover(v) } },
                 vinylMode = vm.vinylMode,
@@ -1767,8 +1805,8 @@ private fun CompactLayout(
             Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                // 沉浸模式下不画实底：让根部的封面玻璃背景透出来
-                .then(if (!skin.immersive) Modifier.background(skin.bg) else Modifier)
+                // 沉浸模式或宣纸主题下不画实底：让根部的画卷背景透出来
+                .then(if (!skin.immersive && !skin.inkTheme) Modifier.background(skin.bg) else Modifier)
                 .navigationBarsPadding()
         ) {
             Column(Modifier.fillMaxSize()) {
@@ -1792,18 +1830,21 @@ private fun CompactLayout(
                     vm.selectTab(LibraryTab.SETTINGS)
                     onCloseDetail()
                 },
-                // 不给返回键，用户只能再点一次 ▤ 才能回曲库，等于走进死胡同
+                // 只要当前页签已在顶栏分段器内（如 全部/最近/文件夹/艺术家/专辑/收藏/歌单），
+                // 左上角始终保留品牌图标不显示返回箭头；仅钻进二级详情或未放进顶栏的独立页才显示返回键。
                 onBack = when {
                     detail != null -> { { onCloseDetail() } }
+                    vm.tab in vm.pagerTabs -> {
+                        if (vm.tab == LibraryTab.PLAYLISTS && vm.activeUserPlaylistId != null) {
+                            { vm.closeUserPlaylist() }
+                        } else {
+                            null
+                        }
+                    }
                     vm.tab == LibraryTab.ALBUMS || vm.tab == LibraryTab.ARTISTS ||
                         vm.tab == LibraryTab.FOLDERS || vm.tab == LibraryTab.ONLINE ||
                         vm.tab == LibraryTab.STATS ->
                         { { vm.selectTab(LibraryTab.SONGS) } }
-                    // 歌单已是曲库 Pager 的第四页：列表态和其它三页一样不给返回键，
-                    // 只有钻进某个歌单详情时才出现「返回」（收回详情，回到歌单列表）
-                    vm.tab == LibraryTab.PLAYLISTS && vm.activeUserPlaylistId != null -> {
-                        { vm.closeUserPlaylist() }
-                    }
                     else -> null
                 },
                 actions = {
@@ -1817,9 +1858,9 @@ private fun CompactLayout(
                         vm.tab == LibraryTab.PLAYLISTS ||
                         vm.tab == LibraryTab.STATS
                     val onlineIcon = when {
-                        inOnline -> SonanceIcons.Close
-                        refreshOnly -> SonanceIcons.Refresh
-                        else -> SonanceIcons.Cloud
+                        inOnline -> if (skin.inkTheme) com.sonance.player.ui.icon.InkIcons.InkClose else SonanceIcons.Close
+                        refreshOnly -> if (skin.inkTheme) com.sonance.player.ui.icon.InkIcons.RefreshFlow else SonanceIcons.Refresh
+                        else -> if (skin.inkTheme) com.sonance.player.ui.icon.InkIcons.CloudMist else SonanceIcons.Cloud
                     }
                     val onlineLabel = when {
                         inOnline -> "关闭在线音乐"
@@ -1851,7 +1892,7 @@ private fun CompactLayout(
                             // ① 视图切换（设置里可隐藏）
                             if (vm.showViewIcon) {
                                 IconAction(
-                                    icon = SonanceIcons.Layers,
+                                    icon = if (skin.inkTheme) com.sonance.player.ui.icon.InkIcons.ScrollLayers else SonanceIcons.Layers,
                                     contentDescription = "切换视图",
                                     onClick = { showViewSheet = true },
                                     iconSize = 19.dp,
@@ -1871,7 +1912,11 @@ private fun CompactLayout(
                         }
                         // ③ 设置：三图标模式下固定保留在最右
                         IconAction(
-                            icon = if (inSettings) SonanceIcons.Close else SonanceIcons.Settings,
+                            icon = if (inSettings) {
+                                if (skin.inkTheme) com.sonance.player.ui.icon.InkIcons.InkClose else SonanceIcons.Close
+                            } else {
+                                if (skin.inkTheme) com.sonance.player.ui.icon.InkIcons.LotusSettings else SonanceIcons.Settings
+                            },
                             contentDescription = if (inSettings) "关闭设置" else "皮肤与设置",
                             onClick = onSettingsClick,
                             iconSize = 19.dp,
@@ -1882,7 +1927,7 @@ private fun CompactLayout(
                         var menuOpen by remember { mutableStateOf(false) }
                         Box {
                             IconAction(
-                                icon = SonanceIcons.MoreVertical,
+                                icon = if (skin.inkTheme) com.sonance.player.ui.icon.InkIcons.InkMore else SonanceIcons.MoreVertical,
                                 contentDescription = "更多",
                                 onClick = { menuOpen = true },
                                 iconSize = 19.dp,

@@ -170,6 +170,7 @@ import com.sonance.player.data.GlowTransition
 import com.sonance.player.data.HiResQuality
 import com.sonance.player.data.MotionFeel
 import com.sonance.player.data.OnlineCover
+import com.sonance.player.data.InkSwitchMotion
 import com.sonance.player.data.PlayerLayoutStyle
 import com.sonance.player.data.PlayerSwitchMotion
 import com.sonance.player.desktoplyrics.DesktopLyricsManager
@@ -327,7 +328,9 @@ fun FullPlayer(
     glowFadeMs: Int = Prefs.DEFAULT_GLOW_FADE_MS,
     /** 点击上一曲 / 下一曲按钮的切歌动效 */
     switchMotion: PlayerSwitchMotion = PlayerSwitchMotion.POWERAMP_SLIDE,
-    /** 普通播放主界面样式（经典样式 / 封面墙样式） */
+    /** 「宣纸诗画」主题专属切歌动效 */
+    inkSwitchMotion: InkSwitchMotion = InkSwitchMotion.SCROLL_MIST,
+    /** 普通播放主界面样式（经典样式 / 封面墙样式 / 宣纸诗画） */
     layoutStyle: PlayerLayoutStyle = PlayerLayoutStyle.CLASSIC,
     /** 封面墙样式是否用歌曲真实封面替换程序艺术替代封面 */
     coverWallUseRealCover: Boolean = false,
@@ -341,6 +344,8 @@ fun FullPlayer(
     onGlowFadeMsChange: (Int) -> Unit = {},
     /** 右上角菜单切换「切歌动效」 */
     onSwitchMotionChange: (PlayerSwitchMotion) -> Unit = {},
+    /** 右上角菜单切换「宣纸诗画」专属切歌动效 */
+    onInkSwitchMotionChange: (InkSwitchMotion) -> Unit = {},
     /** 右上角菜单切换「播放页样式」 */
     onLayoutStyleChange: (PlayerLayoutStyle) -> Unit = {},
     /** 切换「封面墙样式」下的真实/替代封面 */
@@ -645,7 +650,7 @@ fun FullPlayer(
                 }
             }
         }
-        if (layoutStyle == PlayerLayoutStyle.COVER_WALL) return@LaunchedEffect
+        if (layoutStyle == PlayerLayoutStyle.COVER_WALL || layoutStyle == PlayerLayoutStyle.INK_SCROLL) return@LaunchedEffect
         snapshotFlow {
             candidates.map { s -> resolveGlowColors(s, skin) }
         }.first { colorLists ->
@@ -786,10 +791,14 @@ fun FullPlayer(
                 pendingButtonSwitch = null
                 activeSwitch = sw
                 audioDispatchJob?.cancel()
-                val baseMs = if (layoutStyle == PlayerLayoutStyle.COVER_WALL) {
-                    420L
-                } else {
-                    when (switchMotion) {
+                val baseMs = when (layoutStyle) {
+                    PlayerLayoutStyle.COVER_WALL -> 420L
+                    PlayerLayoutStyle.INK_SCROLL -> when (inkSwitchMotion) {
+                        InkSwitchMotion.SCROLL_MIST -> 490L
+                        InkSwitchMotion.PAPER_PEEL -> 440L
+                        InkSwitchMotion.CLOUD_WASH -> 530L
+                    }
+                    else -> when (switchMotion) {
                         PlayerSwitchMotion.POWERAMP_SLIDE -> 400L
                         PlayerSwitchMotion.DEPTH_SLIDE -> 420L
                         PlayerSwitchMotion.TILT_3D -> 440L
@@ -928,7 +937,7 @@ fun FullPlayer(
         }
     }
     LaunchedEffect(curGlowColors, glowMode, glowBakeStrength, layoutStyle) {
-        if (layoutStyle == PlayerLayoutStyle.COVER_WALL || curGlowColors.isEmpty()) return@LaunchedEffect
+        if (layoutStyle == PlayerLayoutStyle.COVER_WALL || layoutStyle == PlayerLayoutStyle.INK_SCROLL || curGlowColors.isEmpty()) return@LaunchedEffect
         if (peekCachedGlowFrame(curGlowColors, glowMode, glowBakeStrength) == null) {
             withContext(Dispatchers.Default) {
                 cachedGlowFrame(curGlowColors, glowMode, glowBakeStrength)
@@ -950,21 +959,39 @@ fun FullPlayer(
             }
             Api35FrameRateHelper.setFrameContentVelocity(hostView, vel)
         }
-        val animMs = if (layoutStyle == PlayerLayoutStyle.COVER_WALL) {
-            val wallBase = when (sw.trigger) {
-                SwitchTrigger.AUTO_ADVANCE -> 560
-                SwitchTrigger.QUEUE_PICK -> 380
-                SwitchTrigger.MANUAL_STEP -> 480
+        val animMs = when (layoutStyle) {
+            PlayerLayoutStyle.COVER_WALL -> {
+                val wallBase = when (sw.trigger) {
+                    SwitchTrigger.AUTO_ADVANCE -> 560
+                    SwitchTrigger.QUEUE_PICK -> 380
+                    SwitchTrigger.MANUAL_STEP -> 480
+                }
+                val scaledWall = scaleMotionDuration(wallBase, motionFeel)
+                if (isRapid) (scaledWall * 0.64f).toInt().coerceAtLeast(160) else scaledWall
             }
-            val scaledWall = scaleMotionDuration(wallBase, motionFeel)
-            if (isRapid) (scaledWall * 0.64f).toInt().coerceAtLeast(160) else scaledWall
-        } else {
-            resolveSwitchDurationMs(sw.trigger, switchMotion, motionFeel, isRapid)
+            PlayerLayoutStyle.INK_SCROLL -> {
+                val inkBase = when (sw.trigger) {
+                    SwitchTrigger.AUTO_ADVANCE -> 560
+                    SwitchTrigger.QUEUE_PICK -> 420
+                    SwitchTrigger.MANUAL_STEP -> when (inkSwitchMotion) {
+                        InkSwitchMotion.SCROLL_MIST -> 500
+                        InkSwitchMotion.PAPER_PEEL -> 450
+                        InkSwitchMotion.CLOUD_WASH -> 540
+                    }
+                }
+                val scaledInk = scaleMotionDuration(inkBase, motionFeel)
+                if (isRapid) (scaledInk * 0.62f).toInt().coerceAtLeast(160) else scaledInk
+            }
+            else -> resolveSwitchDurationMs(sw.trigger, switchMotion, motionFeel, isRapid)
         }
-        val easing = if (layoutStyle == PlayerLayoutStyle.COVER_WALL) {
-            CubicBezierEasing(0.22f, 0.72f, 0.24f, 1f)
-        } else {
-            when (sw.trigger) {
+        val easing = when (layoutStyle) {
+            PlayerLayoutStyle.COVER_WALL -> CubicBezierEasing(0.22f, 0.72f, 0.24f, 1f)
+            PlayerLayoutStyle.INK_SCROLL -> when (inkSwitchMotion) {
+                InkSwitchMotion.SCROLL_MIST -> CubicBezierEasing(0.22f, 0.76f, 0.24f, 1f)
+                InkSwitchMotion.PAPER_PEEL -> CubicBezierEasing(0.20f, 0.84f, 0.26f, 1f)
+                InkSwitchMotion.CLOUD_WASH -> CubicBezierEasing(0.25f, 0.68f, 0.28f, 1f)
+            }
+            else -> when (sw.trigger) {
                 SwitchTrigger.AUTO_ADVANCE -> CubicBezierEasing(0.22f, 0.61f, 0.36f, 1f)
                 SwitchTrigger.QUEUE_PICK -> CubicBezierEasing(0.20f, 0.88f, 0.26f, 1f)
                 SwitchTrigger.MANUAL_STEP -> CubicBezierEasing(0.24f, 0.84f, 0.28f, 1f)
@@ -983,7 +1010,7 @@ fun FullPlayer(
     }
 
     LaunchedEffect(activeSwitchRef?.seq, curGlowColors, glowMode, glowBakeStrength, skin.id, layoutStyle) {
-        if (layoutStyle == PlayerLayoutStyle.COVER_WALL) return@LaunchedEffect
+        if (layoutStyle == PlayerLayoutStyle.COVER_WALL || layoutStyle == PlayerLayoutStyle.INK_SCROLL) return@LaunchedEffect
         val sw = activeSwitchRef ?: return@LaunchedEffect
         val fromColors = resolveGlowColors(sw.fromSong, skin)
         val toColors = curGlowColors
@@ -1289,9 +1316,10 @@ fun FullPlayer(
         label = "coverWallBgColor"
     )
     val isCoverWallDarkBg = layoutStyle == PlayerLayoutStyle.COVER_WALL && customPlayerImage == null
+    val isInkScrollLayout = layoutStyle == PlayerLayoutStyle.INK_SCROLL && customPlayerImage == null
     val hasCustomBg = customPlayerImage != null
     val customBgDimPct = customPlayerBgDimPct
-    val playerUiSkin = remember(skin, hasCustomBg, customBgDimPct, isCoverWallDarkBg, stableWallColor) {
+    val playerUiSkin = remember(skin, hasCustomBg, customBgDimPct, isCoverWallDarkBg, isInkScrollLayout, prefs.lyricsInkPaper, stableWallColor) {
         if (hasCustomBg) {
             val dimAlpha = customBgDimPct / 100f
             val rep = Color(
@@ -1308,6 +1336,41 @@ fun FullPlayer(
                 accentDim = ensureReadable(skin.accentDim, rep, 2.8f, true),
                 onAccent = ensureReadable(skin.onAccent, accent, 4.5f, false)
             )
+        } else if (isInkScrollLayout) {
+            val inkNight = when (prefs.lyricsInkPaper) {
+                com.sonance.player.data.InkPaperTheme.FOLLOW_SKIN -> !skin.isLight
+                com.sonance.player.data.InkPaperTheme.DAY_XUAN -> false
+                com.sonance.player.data.InkPaperTheme.NIGHT_INDIGO -> true
+            }
+            if (!inkNight) {
+                skin.copy(
+                    isLight = true,
+                    bg = Color(0xFFF3EBDD),
+                    surface = Color(0xFFFCF8F0),
+                    surface2 = Color(0xFFEFE6D6),
+                    surface3 = Color(0xFFE5DAC6),
+                    border = Color(0x244A3A2A),
+                    text = Color(0xFF1A1511),
+                    textDim = Color(0xFF5A4E42),
+                    textMuted = Color(0xFF8C7E6E),
+                    accent = Color(0xFF486E6A),
+                    onAccent = Color(0xFFFBF6EC)
+                )
+            } else {
+                skin.copy(
+                    isLight = false,
+                    bg = Color(0xFF0E1822),
+                    surface = Color(0xFF14212E),
+                    surface2 = Color(0xFF182735),
+                    surface3 = Color(0xFF203344),
+                    border = Color(0x29E6C284),
+                    text = Color(0xFFF7E9C7),
+                    textDim = Color(0xFFBFA982),
+                    textMuted = Color(0xFF7D725E),
+                    accent = Color(0xFFDFB26B),
+                    onAccent = Color(0xFF121A22)
+                )
+            }
         } else if (isCoverWallDarkBg) {
             val coverWallBackdrop = Color(0xFF0A0A0F)
             val accent = ensureReadable(stableWallColor, coverWallBackdrop, 3.4f, true)
@@ -1333,7 +1396,7 @@ fun FullPlayer(
             .fillMaxSize()
             .then(
                 if (customPlayerImage == null) {
-                    Modifier.background(if (isCoverWallDarkBg) Color(0xFF050507) else skin.bg)
+                    Modifier.background(if (isCoverWallDarkBg) Color(0xFF050507) else playerUiSkin.bg)
                 } else Modifier
             )
             // 记下自己在 root 里的位置，用来把封面的 root 坐标换算成本页坐标
@@ -1358,6 +1421,64 @@ fun FullPlayer(
                             colors = listOf(glowColor.copy(alpha = 0.28f), Color.Transparent),
                             center = Offset(size.width * 0.5f, size.height * 0.24f),
                             radius = maxOf(size.width, size.height) * 0.62f
+                        )
+                    )
+                    return@drawBehind
+                }
+                if (isInkScrollLayout) {
+                    val inkNight = !playerUiSkin.isLight
+                    drawRect(
+                        Brush.radialGradient(
+                            colorStops = if (!inkNight) {
+                                arrayOf(
+                                    0.0f to Color(0xFFFCF8F0),
+                                    0.58f to Color(0xFFF2EADC),
+                                    1.0f to Color(0xFFE5DAC6)
+                                )
+                            } else {
+                                arrayOf(
+                                    0.0f to Color(0xFF182734),
+                                    0.58f to Color(0xFF0E1822),
+                                    1.0f to Color(0xFF080F16)
+                                )
+                            },
+                            center = Offset(size.width * 0.78f, size.height * 0.12f),
+                            radius = maxOf(size.width, size.height) * 1.05f
+                        )
+                    )
+                    val fiberColor = if (inkNight) {
+                        Color(0xFFD8C49E).copy(alpha = 0.020f)
+                    } else {
+                        Color(0xFF826E52).copy(alpha = 0.030f)
+                    }
+                    val stepY = 5.dp.toPx()
+                    var fy = 0f
+                    while (fy < size.height) {
+                        drawLine(fiberColor, Offset(0f, fy), Offset(size.width, fy), strokeWidth = 0.6.dp.toPx())
+                        fy += stepY
+                    }
+                    // 天头浅岚：在整屏最顶部（贯穿状态栏与顶栏）铺一缕无边界矿物浅岚，
+                    // 与底部远山上下气韵呼应，平衡上半屏视觉重量且绝不产生割裂横线。
+                    val mistTint = if (inkNight) Color(0xFF3E6476) else Color(0xFF8B998E)
+                    drawRect(
+                        Brush.verticalGradient(
+                            colorStops = arrayOf(
+                                0.00f to mistTint.copy(alpha = if (inkNight) 0.24f else 0.11f),
+                                0.15f to mistTint.copy(alpha = if (inkNight) 0.10f else 0.05f),
+                                0.34f to Color.Transparent
+                            ),
+                            startY = 0f,
+                            endY = size.height * 0.34f
+                        )
+                    )
+                    drawRect(
+                        Brush.radialGradient(
+                            colors = listOf(
+                                (if (inkNight) Color(0xFF6B8A7E) else Color(0xFFA69882)).copy(alpha = if (inkNight) 0.13f else 0.065f),
+                                Color.Transparent
+                            ),
+                            center = Offset(size.width * 0.26f, size.height * 0.06f),
+                            radius = size.width * 0.85f
                         )
                     )
                     return@drawBehind
@@ -1588,9 +1709,24 @@ fun FullPlayer(
             // 用 Box 叠一层，而不是把标题塞进 Row 的中间格：
             // 左侧只有 1 个图标、右侧胶囊有 2 个，塞进 Row 的话指示器会在**剩余空间**里居中，
             // 结果偏左。这里让律动指示器独立居中于整条栏。
-            val pillBg = skin.text.copy(alpha = 0.08f)
-            val pillBorder = skin.text.copy(alpha = 0.11f)
-            val iconTint = skin.text.copy(alpha = 0.88f)
+            val pillBg = if (isInkScrollLayout) {
+                if (!playerUiSkin.isLight) Color(0xFF152432).copy(alpha = 0.72f)
+                else Color(0xFFFCF8F0).copy(alpha = 0.76f)
+            } else {
+                skin.text.copy(alpha = 0.08f)
+            }
+            val pillBorder = if (isInkScrollLayout) {
+                if (!playerUiSkin.isLight) Color(0xFFEBDDC6).copy(alpha = 0.16f)
+                else Color(0xFF4A3A2A).copy(alpha = 0.16f)
+            } else {
+                skin.text.copy(alpha = 0.11f)
+            }
+            val iconTint = if (isInkScrollLayout) {
+                if (!playerUiSkin.isLight) Color(0xFFEAE0CC).copy(alpha = 0.90f)
+                else Color(0xFF3A3128).copy(alpha = 0.88f)
+            } else {
+                skin.text.copy(alpha = 0.88f)
+            }
             val topBackAction: () -> Unit = {
                 when {
                     layer != PlayerLayer.COVER -> goToLayer(PlayerLayer.COVER)
@@ -1667,7 +1803,7 @@ fun FullPlayer(
                         contentAlignment = Alignment.Center
                     ) {
                         androidx.compose.material3.Icon(
-                            imageVector = SonanceIcons.ChevronDown,
+                            imageVector = if (isInkScrollLayout) com.sonance.player.ui.icon.InkIcons.InkCollapse else SonanceIcons.ChevronDown,
                             contentDescription = if (layer == PlayerLayer.COVER && !lyricsExpanded) "收起" else "返回封面",
                             tint = iconTint,
                             modifier = Modifier
@@ -1694,7 +1830,7 @@ fun FullPlayer(
                             contentAlignment = Alignment.Center
                         ) {
                             androidx.compose.material3.Icon(
-                                imageVector = SonanceIcons.VinylDisc,
+                                imageVector = if (isInkScrollLayout) com.sonance.player.ui.icon.InkIcons.InkDisc else SonanceIcons.VinylDisc,
                                 contentDescription = "黑胶模式",
                                 tint = iconTint,
                                 modifier = Modifier.size(17.dp)
@@ -1717,7 +1853,7 @@ fun FullPlayer(
                             contentAlignment = Alignment.Center
                         ) {
                             androidx.compose.material3.Icon(
-                                imageVector = SonanceIcons.MoreVertical,
+                                imageVector = if (isInkScrollLayout) com.sonance.player.ui.icon.InkIcons.InkMore else SonanceIcons.MoreVertical,
                                 contentDescription = "更多",
                                 tint = if (sleepTimerActive || dlnaActive) skin.accent else iconTint,
                                 modifier = Modifier.size(17.dp)
@@ -1851,7 +1987,60 @@ fun FullPlayer(
                     Box(Modifier.fillMaxSize().clipToBounds()) {
                     val downloadBusy = isDownloadBusy(song)
                     val downloaded = isDownloaded(song)
-                    if (layoutStyle == PlayerLayoutStyle.COVER_WALL) {
+                    if (layoutStyle == PlayerLayoutStyle.INK_SCROLL) {
+                        InkScrollPlayerPage(
+                            song = song,
+                            isFavorite = isSongFavorite?.invoke(song) ?: (song.id in favorites),
+                            showDownloadButton = !song.isLocal && !song.isDlna && (downloadBusy || !downloaded),
+                            isDownloading = downloadBusy,
+                            isDownloaded = downloaded,
+                            onDownload = { onDownloadSong(song) },
+                            positionMsProvider = if (songMatchesState) positionMsProvider else ZERO_POSITION_PROVIDER,
+                            durationMs = if (songMatchesState && state.durationMs > 0) state.durationMs else song.durationMs,
+                            isPlaying = isCurrent && (if (activeSwitch != null) true else state.isPlaying) && !coveredByVinyl,
+                            controlsPlaying = if (isCurrent && activeSwitch != null) true else pagerPlayButtonActive(isCurrent, state),
+                            playMode = if (isCurrent) PlayMode.of(state.shuffle, state.repeat) else PlayMode.REPEAT_ALL,
+                            onToggleFavorite = { onToggleFavorite(song.id) },
+                            onCyclePlayMode = onCyclePlayMode,
+                            onPrev = {
+                                pendingSwipeTarget = -1
+                                triggerButtonSwitch(-1, onPrev)
+                            },
+                            onPlayPause = onPlayPause,
+                            onNext = {
+                                pendingSwipeTarget = -1
+                                triggerButtonSwitch(1, onNext)
+                            },
+                            onSeek = onSeek,
+                            onOpenQueue = onOpenQueue,
+                            onOpenLyrics = { goToLayer(PlayerLayer.LYRICS) },
+                            onOpenCover = onOpenCover,
+                            onOpenArtist = onOpenArtist,
+                            prefs = prefs,
+                            streamQuality = if (songMatchesState) streamQuality else null,
+                            hiResBadgeEnabled = hiResBadgeEnabled,
+                            hiResBadgeSize = hiResBadgeSize,
+                            inkSwitchMotion = inkSwitchMotion,
+                            activeSwitch = if (isCurrent) activeSwitch else null,
+                            switchProgress = { activeSwitch?.progress?.value ?: 1f },
+                            prevKickPx = { prevKick.value },
+                            nextKickPx = { nextKick.value },
+                            playButtonPaletteProvider = buttonPaletteProvider,
+                            onCoverBounds = { rect ->
+                                if (isCurrent &&
+                                    !externalDesync &&
+                                    !pagerLockActive &&
+                                    page == pagerState.currentPage &&
+                                    pagerState.settledPage == page &&
+                                    !pagerState.isScrollInProgress &&
+                                    rect.width > 1f &&
+                                    rect.height > 1f
+                                ) {
+                                    coverBounds = rect.translate(-rootTopLeft.x, -rootTopLeft.y)
+                                }
+                            }
+                        )
+                    } else if (layoutStyle == PlayerLayoutStyle.COVER_WALL) {
                         CoverWallPlayerPage(
                             song = song,
                             isFavorite = isSongFavorite?.invoke(song) ?: (song.id in favorites),
@@ -2097,11 +2286,13 @@ fun FullPlayer(
             dlnaActive = dlnaActive,
             switchMotion = switchMotion,
             onSwitchMotionChange = onSwitchMotionChange,
+            inkSwitchMotion = inkSwitchMotion,
+            onInkSwitchMotionChange = onInkSwitchMotionChange,
             layoutStyle = layoutStyle,
             onLayoutStyleChange = onLayoutStyleChange,
             coverWallUseRealCover = coverWallUseRealCover,
             onCoverWallUseRealCoverChange = onCoverWallUseRealCoverChange,
-            showEqualizerEntry = prefs.playerHideVolumeBar || layoutStyle == PlayerLayoutStyle.COVER_WALL,
+            showEqualizerEntry = prefs.playerHideVolumeBar || layoutStyle == PlayerLayoutStyle.COVER_WALL || layoutStyle == PlayerLayoutStyle.INK_SCROLL,
             onOpenEqualizer = {
                 showTopMoreSheet = false
                 onOpenEqualizer()
@@ -3064,6 +3255,8 @@ private fun PlayerMoreActionsSheet(
     dlnaActive: Boolean,
     switchMotion: PlayerSwitchMotion,
     onSwitchMotionChange: (PlayerSwitchMotion) -> Unit,
+    inkSwitchMotion: InkSwitchMotion,
+    onInkSwitchMotionChange: (InkSwitchMotion) -> Unit,
     layoutStyle: PlayerLayoutStyle,
     onLayoutStyleChange: (PlayerLayoutStyle) -> Unit,
     coverWallUseRealCover: Boolean,
@@ -3551,6 +3744,84 @@ private fun PlayerMoreActionsSheet(
                     }
                 }
             }
+            } else if (layoutStyle == PlayerLayoutStyle.INK_SCROLL) {
+                Spacer(Modifier.height(10.dp))
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(skin.surface2)
+                        .padding(horizontal = 16.dp, vertical = 14.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .background(skin.surface3),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            androidx.compose.material3.Icon(
+                                imageVector = SonanceIcons.Waveform,
+                                contentDescription = null,
+                                tint = skin.accent,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Spacer(Modifier.width(14.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                text = "宣纸诗画 · 切歌动效",
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = FontWeight.Medium,
+                                color = skin.text
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = inkSwitchMotion.hint,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = skin.textMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        InkSwitchMotion.entries.forEach { option ->
+                            val selected = option == inkSwitchMotion
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(38.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (selected) skin.accentGlow else skin.surface3)
+                                    .border(
+                                        width = 1.dp,
+                                        color = if (selected) skin.accent else Color.Transparent,
+                                        shape = RoundedCornerShape(10.dp)
+                                    )
+                                    .clickable {
+                                        hapticTick(context)
+                                        onInkSwitchMotionChange(option)
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = option.label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                    color = if (selected) skin.accent else skin.textDim,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
             }
 
             Spacer(Modifier.height(10.dp))

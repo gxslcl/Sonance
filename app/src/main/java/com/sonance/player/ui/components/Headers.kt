@@ -86,6 +86,18 @@ private val HeaderFieldShape = RoundedCornerShape(16.dp)
  * 80% 不透明 surface 那种死黑板。两个控件共用一个函数，保证完全一致。
  */
 private fun Modifier.headerGlass(skin: Skin, shape: Shape): Modifier {
+    if (skin.inkTheme) {
+        val paperBase = if (skin.isLight) Color(0xFFFCF8F0).copy(alpha = 0.74f)
+        else Color(0xFF13202C).copy(alpha = 0.72f)
+        val paperTop = if (skin.isLight) Color(0xFFFFFCF6).copy(alpha = 0.42f)
+        else Color(0xFF203344).copy(alpha = 0.34f)
+        val paperBot = if (skin.isLight) Color(0xFFEFE6D6).copy(alpha = 0.28f)
+        else Color(0xFF0C151E).copy(alpha = 0.24f)
+        return this
+            .clip(shape)
+            .background(paperBase)
+            .background(Brush.verticalGradient(listOf(paperTop, paperBot)))
+    }
     // 亮色皮肤不能沿用「文字色提亮」：那套渐变本质是把深色文字色叠在 20% 黑上，
     // 深色主题里是提亮，亮色主题里就成了一块脏灰 —— 跟米白页面完全不搭。
     // 浅色改用白色系玻璃（58% 底 + 82%→46% 竖向渐变），压住背后封面斑纹的同时

@@ -140,10 +140,15 @@ class Prefs(context: Context) {
         get() = PlayButtonColorMode.fromId(sp.getString(KEY_PLAY_BTN_COLOR_MODE, null))
         set(v) = sp.edit().putString(KEY_PLAY_BTN_COLOR_MODE, v.id).apply()
 
-    /** 播放/暂停按钮形态：水滴流动形态或经典正圆普通按钮，默认水滴按钮。 */
+    /** 播放主界面播放/暂停按钮形态：水滴流动形态或经典正圆普通按钮，默认水滴按钮。 */
     var playBtnShape: PlayButtonShape
         get() = PlayButtonShape.fromId(sp.getString(KEY_PLAY_BTN_SHAPE, null))
         set(v) = sp.edit().putString(KEY_PLAY_BTN_SHAPE, v.id).apply()
+
+    /** 悬浮卡片 / 底部迷你播放器播放按钮形态：可与播放主界面分别设置（未单独设置时继承主界面形态）。 */
+    var miniPlayBtnShape: PlayButtonShape
+        get() = sp.getString(KEY_MINI_PLAY_BTN_SHAPE, null)?.let(PlayButtonShape::fromId) ?: playBtnShape
+        set(v) = sp.edit().putString(KEY_MINI_PLAY_BTN_SHAPE, v.id).apply()
 
     fun registerChangeListener(listener: android.content.SharedPreferences.OnSharedPreferenceChangeListener) {
         sp.registerOnSharedPreferenceChangeListener(listener)
@@ -567,6 +572,29 @@ class Prefs(context: Context) {
     var lyricsInkPaper: InkPaperTheme
         get() = InkPaperTheme.fromId(sp.getString(KEY_LYRICS_INK_PAPER, null))
         set(v) = sp.edit().putString(KEY_LYRICS_INK_PAPER, v.id).apply()
+
+    /** 「宣纸诗画」播放主界面是否显示封面与歌名之间的润墨歌词 */
+    var inkPlayerShowLyrics: Boolean
+        get() = sp.getBoolean(KEY_INK_PLAYER_SHOW_LYRICS, true)
+        set(v) = sp.edit().putBoolean(KEY_INK_PLAYER_SHOW_LYRICS, v).apply()
+
+    /** 「宣纸诗画」播放主界面专属切歌动效（展卷墨雾 / 翻笺轻揭 / 云岚化景） */
+    var inkSwitchMotion: InkSwitchMotion
+        get() = InkSwitchMotion.fromId(sp.getString(KEY_INK_SWITCH_MOTION, null))
+        set(v) = sp.edit().putString(KEY_INK_SWITCH_MOTION, v.id).apply()
+
+    /** 应用级屏幕常亮（不锁屏），默认关闭。 */
+    var keepScreenOn: Boolean
+        get() = sp.getBoolean(KEY_APP_KEEP_SCREEN_ON, false)
+        set(v) = sp.edit().putBoolean(KEY_APP_KEEP_SCREEN_ON, v).apply()
+
+    /** 播放主界面封面下方内嵌歌词字号（12–24 sp，独立于全屏歌词字号） */
+    var playerCoverLyricFontSizeSp: Int
+        get() = sp.getInt(KEY_PLAYER_COVER_LYRIC_FONT, DEFAULT_PLAYER_COVER_LYRIC_FONT)
+            .coerceIn(MIN_PLAYER_COVER_LYRIC_FONT, MAX_PLAYER_COVER_LYRIC_FONT)
+        set(v) = sp.edit()
+            .putInt(KEY_PLAYER_COVER_LYRIC_FONT, v.coerceIn(MIN_PLAYER_COVER_LYRIC_FONT, MAX_PLAYER_COVER_LYRIC_FONT))
+            .apply()
 
     /**
      * 歌词页底部播放控制显不显示（三个按钮或悬浮播放器）。
@@ -1927,6 +1955,7 @@ class Prefs(context: Context) {
         private const val KEY_PLAY_TOAST = "play_toast_enabled"
         private const val KEY_PLAY_BTN_COLOR_MODE = "play_btn_color_mode"
         private const val KEY_PLAY_BTN_SHAPE = "play_btn_shape"
+        private const val KEY_MINI_PLAY_BTN_SHAPE = "mini_play_btn_shape"
         private const val KEY_PLAY_BTN_ICON_STYLE = "play_btn_icon_style"
         private const val KEY_PLAY_BTN_ICON_SCALE = "play_btn_icon_scale"
         private const val KEY_SKIN = "skin_id"
@@ -2022,6 +2051,16 @@ class Prefs(context: Context) {
         private const val KEY_LYRICS_STYLE = "lyrics_style"
         private const val KEY_LYRICS_INK_VARIANT = "lyrics_ink_variant"
         private const val KEY_LYRICS_INK_PAPER = "lyrics_ink_paper"
+        private const val KEY_INK_PLAYER_SHOW_LYRICS = "ink_player_show_lyrics"
+        private const val KEY_INK_SWITCH_MOTION = "ink_switch_motion"
+        private const val KEY_APP_KEEP_SCREEN_ON = "app_keep_screen_on"
+        private const val KEY_PLAYER_COVER_LYRIC_FONT = "player_cover_lyric_font_sp"
+
+        const val MIN_PLAYER_COVER_LYRIC_FONT = 12
+        const val MAX_PLAYER_COVER_LYRIC_FONT = 24
+        const val DEFAULT_PLAYER_COVER_LYRIC_FONT = 17
+
+        fun isPlayerCoverLyricFontKey(key: String?): Boolean = key == KEY_PLAYER_COVER_LYRIC_FONT
         private const val KEY_LYRICS_PLAYBAR = "lyrics_playbar"
         private const val KEY_LYRICS_PLAYBAR_STYLE = "lyrics_playbar_style"
         private const val KEY_LYRICS_OFFSETS = "lyrics_offsets"
@@ -2157,6 +2196,7 @@ class Prefs(context: Context) {
 
         fun isPlayButtonPrefKey(key: String?): Boolean = key == KEY_PLAY_BTN_GLOW ||
             key == KEY_PLAY_BTN_SHAPE ||
+            key == KEY_MINI_PLAY_BTN_SHAPE ||
             key == KEY_PLAY_BTN_ICON_STYLE ||
             key == KEY_PLAY_BTN_ICON_SCALE ||
             key == KEY_PLAY_BTN_HAPTICS

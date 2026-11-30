@@ -74,7 +74,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.sonance.player.data.ArtworkLoader
+import com.sonance.player.data.InkLyricVariant
+import com.sonance.player.data.InkPaperTheme
 import com.sonance.player.data.OnlineCover
+import kotlinx.coroutines.withContext
 import com.sonance.player.data.Prefs
 import com.sonance.player.data.Song
 import com.sonance.player.data.formatDuration
@@ -96,7 +99,16 @@ import com.sonance.player.playback.VizPhysics
 import kotlin.math.roundToInt
 
 /** 可视化样式 */
-enum class VizStyle(val label: String) { BARS("直立柱"), MIRROR("镜像柱"), WAVE("波形") }
+enum class VizStyle(val label: String) {
+    BARS("直立柱"),
+    MIRROR("镜像柱"),
+    WAVE("波形"),
+    INK_MOUNTAIN("水墨山峦"),
+    INK_GUQIN("古琴墨丝"),
+    INK_BAMBOO("青绿墨韵");
+
+    val isInkStyle: Boolean get() = this == INK_MOUNTAIN || this == INK_GUQIN || this == INK_BAMBOO
+}
 
 /**
  * 律动柱配色。
@@ -182,14 +194,40 @@ fun VisualizerOverlay(
     // 背景用的封面：**整页铺开**要用大一点的图（缩略图放大再糊会全是色块）
     val context = LocalContext.current
     var art by remember(song.id) { mutableStateOf<ImageBitmap?>(null) }
+    var artBands by remember(song.id) { mutableStateOf<List<Color>?>(null) }
     LaunchedEffect(song.albumId, song.id, song.title, song.artist) {
-        art = ArtworkLoader.load(
+        val loaded = ArtworkLoader.load(
             context = context,
             albumId = song.albumId,
             sizePx = 320,
             sourceUri = song.uri,
             coverKey = OnlineCover.keyOf(song.title, song.artist)
         ) ?: ArtworkLoader.online(song.id)
+        art = loaded
+        artBands = if (loaded == null) null else withContext(Dispatchers.Default) {
+            artBandColors(loaded)
+        }
+    }
+
+    val inkPalette = remember(style, prefs.lyricsInkPaper, skin, artBands) {
+        if (style.isInkStyle) {
+            resolveInkPoemPalette(prefs.lyricsInkPaper, skin, artBands, InkLyricVariant.SCROLL)
+        } else null
+    }
+    val effectiveSkin = remember(skin, inkPalette) {
+        val p = inkPalette ?: return@remember skin
+        skin.copy(
+            isLight = !p.isNight,
+            bg = p.paperMid,
+            surface = p.paperTop,
+            surface2 = p.paperBottom,
+            border = p.inkBorder,
+            text = p.inkCurrent,
+            textDim = p.inkSub,
+            textMuted = p.inkUnsung,
+            accent = p.accentLine,
+            accentDim = p.washMid
+        )
     }
 
     // ===== 物理手感参数（全部可在设置面板里调，见 VizPhysics）=====
@@ -217,21 +255,36 @@ fun VisualizerOverlay(
         onDispose { viz.stop() }
     }
 
+    androidx.compose.runtime.CompositionLocalProvider(LocalSkin provides effectiveSkin) {
     Box(
         modifier
             .fillMaxSize()
-            .background(Brush.verticalGradient(listOf(skin.bg, skin.surface, skin.bg)))
+            .background(Brush.verticalGradient(listOf(effectiveSkin.bg, effectiveSkin.surface, effectiveSkin.bg)))
     ) {
-        // ===== 背景玻璃（可在设置面板里调，默认「标准」）=====
-        GlassBackdrop(
-            art = art,
-            style = glassStyle,
-            blurDp = glassBlur,
-            visibility = glassVisibility,
-            modifier = Modifier
-                .matchParentSize()
-                .clipToBounds()
-        )
+        // ===== 背景层：水墨声韵走活纸宣纸画卷 + 偶发飞鸟/流星彩蛋；其余走玻璃背景 =====
+        if (inkPalette != null) {
+            InkShellBackdrop(
+                isNight = inkPalette.isNight,
+                isPlaying = isPlaying,
+                modifier = Modifier.matchParentSize()
+            )
+            InkAmbientEasterEgg(
+                isNight = inkPalette.isNight,
+                isPlaying = isPlaying,
+                accentColor = inkPalette.accentLine,
+                modifier = Modifier.matchParentSize()
+            )
+        } else {
+            GlassBackdrop(
+                art = art,
+                style = glassStyle,
+                blurDp = glassBlur,
+                visibility = glassVisibility,
+                modifier = Modifier
+                    .matchParentSize()
+                    .clipToBounds()
+            )
+        }
 
         // ===== 可视化主体 =====
         VisualizerCanvas(
@@ -250,35 +303,102 @@ fun VisualizerOverlay(
             peakHoldTicks = peakHoldTicks,
             showPeak = showPeak,
             emaAlpha = emaAlpha,
-            color = barColor,
-            colorDim = barColorDim,
+            color = inkPalette?.accentLine ?: barColor,
+            colorDim = inkPalette?.washMid ?: barColorDim,
+            inkPalette = inkPalette,
             modifier = Modifier.fillMaxSize()
         )
 
-        // ===== 底部压暗 =====
+        // ===== 底部压暗（水墨模式用极轻纸色托底，保留远山层次）=====
         Box(
             Modifier
                 .fillMaxWidth()
-                .height(300.dp)
+                .height(if (inkPalette != null) 210.dp else 300.dp)
                 .align(Alignment.BottomCenter)
                 .background(
                     Brush.verticalGradient(
-                        listOf(Color.Transparent, skin.bg.copy(alpha = 0.55f), skin.bg)
+                        if (inkPalette != null) {
+                            listOf(Color.Transparent, inkPalette.paperBottom.copy(alpha = 0.62f), inkPalette.paperBottom.copy(alpha = 0.92f))
+                        } else {
+                            listOf(Color.Transparent, effectiveSkin.bg.copy(alpha = 0.55f), effectiveSkin.bg)
+                        }
                     )
                 )
         )
         // ===== 顶部压暗 =====
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .height(150.dp)
-                .align(Alignment.TopCenter)
-                .background(
-                    Brush.verticalGradient(
-                        listOf(skin.bg.copy(alpha = 0.88f), Color.Transparent)
+        if (inkPalette == null) {
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(150.dp)
+                    .align(Alignment.TopCenter)
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(effectiveSkin.bg.copy(alpha = 0.88f), Color.Transparent)
+                        )
                     )
-                )
-        )
+            )
+        }
+
+        // ===== 顶部居中区：水墨声韵三态切换胶囊 + 频谱降级提示垂直排布，彻底杜绝重叠 =====
+        if (inkPalette != null || !live) {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .padding(top = 52.dp, start = 16.dp, end = 16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (inkPalette != null) {
+                    Row(
+                        modifier = Modifier
+                            .graphicsLayer { alpha = if (chromeDimmed) 0.18f else 1f }
+                            .clip(RoundedCornerShape(99.dp))
+                            .background(inkPalette.paperTop.copy(alpha = 0.78f))
+                            .border(0.8.dp, inkPalette.inkBorder, RoundedCornerShape(99.dp))
+                            .padding(horizontal = 4.dp, vertical = 3.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        listOf(VizStyle.INK_MOUNTAIN, VizStyle.INK_GUQIN, VizStyle.INK_BAMBOO).forEach { mode ->
+                            val on = mode == style
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(99.dp))
+                                    .background(if (on) inkPalette.accentLine.copy(alpha = 0.16f) else Color.Transparent)
+                                    .border(
+                                        width = if (on) 0.8.dp else 0.dp,
+                                        color = if (on) inkPalette.accentLine.copy(alpha = 0.65f) else Color.Transparent,
+                                        shape = RoundedCornerShape(99.dp)
+                                    )
+                                    .clickable {
+                                        style = mode
+                                        prefs.vizStyle = mode.ordinal
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                            ) {
+                                Text(
+                                    text = mode.label,
+                                    fontFamily = androidx.compose.ui.text.font.FontFamily.Serif,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (on) inkPalette.accentLine else inkPalette.inkSub
+                                )
+                            }
+                        }
+                    }
+                }
+                // 拿不到真实频谱时如实告知，紧接胶囊下方居中排布，永不与胶囊重叠
+                if (!live) {
+                    Text(
+                        text = "未取到实时频谱（设备/权限受限）· 已回退动画",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = inkPalette?.inkSub?.copy(alpha = 0.76f) ?: skin.textMuted,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            }
+        }
 
         // ===== 右上角：与全屏歌词一致的外观图标 =====
         //
@@ -294,25 +414,11 @@ fun VisualizerOverlay(
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconAction(
-                icon = SonanceIcons.Layers,
+                icon = if (inkPalette != null || skin.inkTheme) com.sonance.player.ui.icon.InkIcons.InkVizTune else SonanceIcons.Layers,
                 contentDescription = "律动柱设置",
                 onClick = { settingsOpen = true },
                 iconSize = 19.dp,
-                tint = if (settingsOpen) skin.accent else skin.textDim
-            )
-        }
-
-        // 拿不到真实频谱时如实告知，不假装
-        if (!live) {
-            Text(
-                "未取到实时频谱（设备/权限受限）· 已回退动画",
-                style = MaterialTheme.typography.labelSmall,
-                color = skin.textMuted,
-                textAlign = TextAlign.Center,
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .statusBarsPadding()
-                    .padding(top = 54.dp)
+                tint = if (settingsOpen) (inkPalette?.accentLine ?: effectiveSkin.accent) else (inkPalette?.topChromeTint ?: effectiveSkin.textDim)
             )
         }
 
@@ -380,8 +486,9 @@ fun VisualizerOverlay(
             )
         }
 
-        // ===== 设置面板 =====
+        // ===== 设置面板（保持原主题皮肤，确保弹窗卡片不透明清晰）=====
         if (settingsOpen) {
+            androidx.compose.runtime.CompositionLocalProvider(LocalSkin provides skin) {
             VizSettingsPanel(
                 style = style,
                 barCount = barCount,
@@ -470,7 +577,9 @@ fun VisualizerOverlay(
                 },
                 onDismiss = { settingsOpen = false }
             )
+            }
         }
+    }
     }
 }
 
@@ -615,6 +724,7 @@ private fun VisualizerCanvas(
     emaAlpha: Float,
     color: Color,
     colorDim: Color,
+    inkPalette: InkPoemPalette? = null,
     modifier: Modifier = Modifier
 ) {
     /**
@@ -830,6 +940,20 @@ private fun VisualizerCanvas(
             val waveLine = Path()
             val waveFill = Path()
 
+            // ---- 水墨声韵复用 Path / Stroke（零逐帧分配）----
+            val inkPathA = Path()
+            val inkPathB = Path()
+            val inkRidgeStroke = Stroke(width = 1.4.dp.toPx(), cap = StrokeCap.Round)
+            val guqinMainStroke = Stroke(width = 2.0.dp.toPx(), cap = StrokeCap.Round)
+            val guqinThinStroke = Stroke(width = 1.15.dp.toPx(), cap = StrokeCap.Round)
+            val fallbackInkNight = color.red * 0.299f + color.green * 0.587f + color.blue * 0.114f > 0.55f
+            val inkAccent = inkPalette?.accentLine ?: color
+            val inkWashFar = inkPalette?.washFar ?: colorDim.copy(alpha = 0.65f)
+            val inkWashMid = inkPalette?.washMid ?: colorDim
+            val inkWashNear = inkPalette?.washNear ?: color
+            val inkSeal = inkPalette?.sealRed ?: Color(0xFFB53A30)
+            val inkIsNight = inkPalette?.isNight ?: fallbackInkNight
+
             onDrawBehind {
                 // ★ 无条件读帧时钟：这是画布每帧失效的唯一保证，不要挪进任何分支
                 val tick = frameTick.longValue
@@ -844,7 +968,7 @@ private fun VisualizerCanvas(
                 val peakPos = if (showPeak) physics.peak else null
 
                 val phase = if (live) {
-                    0f
+                    (tick % FALLBACK_PERIOD_NS) / FALLBACK_PERIOD_NS.toFloat() * TWO_PI
                 } else {
                     (tick % FALLBACK_PERIOD_NS) / FALLBACK_PERIOD_NS.toFloat() * TWO_PI
                 }
@@ -853,6 +977,45 @@ private fun VisualizerCanvas(
                     VizStyle.WAVE -> drawWave(
                         display, phase, live, isPlaying, w, waveCy, waveMax,
                         waveLine, waveFill, waveStroke, color, colorDim
+                    )
+
+                    VizStyle.INK_MOUNTAIN -> drawInkMountainSpectrum(
+                        levels = display,
+                        phase = phase,
+                        w = w,
+                        h = h,
+                        fillPath = inkPathA,
+                        ridgePath = inkPathB,
+                        ridgeStroke = inkRidgeStroke,
+                        washFar = inkWashFar,
+                        washMid = inkWashMid,
+                        washNear = inkWashNear,
+                        accent = inkAccent,
+                        isNight = inkIsNight
+                    )
+
+                    VizStyle.INK_GUQIN -> drawInkGuqinStrings(
+                        levels = display,
+                        phase = phase,
+                        w = w,
+                        h = h,
+                        linePath = inkPathA,
+                        mainStroke = guqinMainStroke,
+                        thinStroke = guqinThinStroke,
+                        accent = inkAccent,
+                        seal = inkSeal,
+                        isNight = inkIsNight
+                    )
+
+                    VizStyle.INK_BAMBOO -> drawInkBambooBars(
+                        levels = display,
+                        peaks = peakPos,
+                        w = w,
+                        h = h,
+                        accent = inkAccent,
+                        mid = inkWashMid,
+                        seal = inkSeal,
+                        isNight = inkIsNight
                     )
 
                     else -> {
@@ -988,6 +1151,194 @@ private fun DrawScope.drawWave(
 
     drawPath(fill, colorDim.copy(alpha = 0.20f))
     drawPath(line, color, style = stroke)
+}
+
+/**
+ * 水墨声韵 · 形态 A「水墨山峦谱」：
+ * 用真实 PCM 频谱的高/中/低频段实时推动三层半透明水墨山峰，配合细流光山脊，像活起来的《千里江山图》。
+ */
+private fun DrawScope.drawInkMountainSpectrum(
+    levels: FloatArray,
+    phase: Float,
+    w: Float,
+    h: Float,
+    fillPath: Path,
+    ridgePath: Path,
+    ridgeStroke: Stroke,
+    washFar: Color,
+    washMid: Color,
+    washNear: Color,
+    accent: Color,
+    isNight: Boolean
+) {
+    val n = levels.size.coerceAtLeast(1)
+    val pts = 18
+    val stepX = w / pts
+
+    val bases = floatArrayOf(h * 0.56f, h * 0.65f, h * 0.74f)
+    val maxHeights = floatArrayOf(h * 0.22f, h * 0.26f, h * 0.22f)
+    val binOffsets = intArrayOf(n / 2, n / 4, 0)
+    val alphas = if (isNight) floatArrayOf(0.42f, 0.60f, 0.84f) else floatArrayOf(0.26f, 0.42f, 0.66f)
+    val colors = arrayOf(washFar, washMid, washNear)
+
+    for (layer in 0..2) {
+        val base = bases[layer]
+        val maxH = maxHeights[layer]
+        val offset = binOffsets[layer]
+        val col = colors[layer]
+
+        ridgePath.reset()
+        var prevX = 0f
+        var prevY = base
+        for (i in 0..pts) {
+            val x = i * stepX
+            val bin = (i * n / (pts + 1) + offset) % n
+            val amp = levels[bin].coerceIn(0f, 1f)
+            val env = sin((i.toFloat() / pts) * PI.toFloat())
+            val wave = sin(i * 0.65f + phase * (1.2f - layer * 0.25f)) * 7f
+            val y = base - amp * maxH * (0.26f + 0.74f * env) + wave
+            if (i == 0) {
+                ridgePath.moveTo(x, y)
+            } else {
+                val mx = (prevX + x) * 0.5f
+                val my = (prevY + y) * 0.5f
+                ridgePath.quadraticTo(prevX, prevY, mx, my)
+            }
+            prevX = x
+            prevY = y
+        }
+        ridgePath.lineTo(w, prevY)
+
+        fillPath.reset()
+        fillPath.addPath(ridgePath)
+        fillPath.lineTo(w, h)
+        fillPath.lineTo(0f, h)
+        fillPath.close()
+
+        drawPath(
+            path = fillPath,
+            brush = Brush.verticalGradient(
+                colors = listOf(col.copy(alpha = alphas[layer]), Color.Transparent),
+                startY = (base - maxH).coerceAtLeast(0f),
+                endY = h
+            )
+        )
+        drawPath(
+            path = ridgePath,
+            color = accent.copy(alpha = if (layer == 2) 0.52f else 0.22f),
+            style = ridgeStroke
+        )
+    }
+}
+
+/**
+ * 水墨声韵 · 形态 B「古琴墨丝波」：
+ * 中段横贯 7 根纤细墨色/泥金琴弦，各频段实时拨动震颤成驻波，配古琴弦徽圆点。
+ */
+private fun DrawScope.drawInkGuqinStrings(
+    levels: FloatArray,
+    phase: Float,
+    w: Float,
+    h: Float,
+    linePath: Path,
+    mainStroke: Stroke,
+    thinStroke: Stroke,
+    accent: Color,
+    seal: Color,
+    isNight: Boolean
+) {
+    val n = levels.size.coerceAtLeast(1)
+    val stringCount = 7
+    val baseInk = if (isNight) Color(0xFFF0E0BC) else Color(0xFF26201A)
+    val topY = h * 0.27f
+    val spanY = h * 0.38f
+    val segs = 40
+    val dx = w / segs
+
+    for (s in 0 until stringCount) {
+        val cy = topY + spanY * (s.toFloat() / (stringCount - 1))
+        val bin = ((s + 0.5f) * n / stringCount).toInt().coerceIn(0, n - 1)
+        val energy = levels[bin].coerceIn(0f, 1f)
+        val maxAmp = (12.dp.toPx() + 34.dp.toPx() * energy)
+        val harmonics = 2f + (s % 3)
+
+        linePath.reset()
+        for (i in 0..segs) {
+            val u = i.toFloat() / segs
+            val x = i * dx
+            val env = sin(u * PI.toFloat())
+            val dy = sin(u * PI.toFloat() * harmonics + phase * (3.2f + s * 0.45f)) * maxAmp * env * env
+            if (i == 0) linePath.moveTo(x, cy + dy) else linePath.lineTo(x, cy + dy)
+        }
+
+        val isCenter = s == 3
+        val strokeColor = if (isCenter) accent else baseInk.copy(alpha = if (isNight) 0.48f else 0.36f)
+        drawPath(
+            path = linePath,
+            color = strokeColor.copy(alpha = (0.42f + energy * 0.58f).coerceIn(0f, 1f)),
+            style = if (isCenter) mainStroke else thinStroke
+        )
+        // 古琴弦徽（小圆徽位）
+        drawCircle(
+            color = (if (isCenter) seal else accent).copy(alpha = 0.68f),
+            radius = 2.4.dp.toPx(),
+            center = Offset(w * (0.18f + s * 0.105f), cy)
+        )
+    }
+}
+
+/**
+ * 水墨声韵 · 形态 C「青绿墨韵柱」：
+ * 经典柱状律动节奏 + 国画竖笔渐淡墨韵 + 柱顶朱砂/泥金缓落峰值小墨珠。
+ */
+private fun DrawScope.drawInkBambooBars(
+    levels: FloatArray,
+    peaks: FloatArray?,
+    w: Float,
+    h: Float,
+    accent: Color,
+    mid: Color,
+    seal: Color,
+    isNight: Boolean
+) {
+    val n = levels.size.coerceAtLeast(1)
+    val padX = 20.dp.toPx()
+    val usableW = (w - padX * 2f).coerceAtLeast(1f)
+    val slot = usableW / n
+    val barW = (slot * 0.46f).coerceIn(3.dp.toPx(), 10.dp.toPx())
+    val baseY = h * 0.72f
+    val maxH = h * 0.40f
+    val corner = barW * 0.5f
+    val dotR = (barW * 0.42f).coerceIn(1.8.dp.toPx(), 3.2.dp.toPx())
+    val barAlpha = if (isNight) 0.88f else 0.80f
+
+    val brush = Brush.verticalGradient(
+        colors = listOf(accent.copy(alpha = barAlpha), mid.copy(alpha = barAlpha * 0.72f), Color.Transparent),
+        startY = baseY - maxH,
+        endY = baseY
+    )
+
+    for (i in 0 until n) {
+        val amp = levels[i].coerceIn(0f, 1f)
+        val bh = (maxH * amp).coerceAtLeast(3.dp.toPx())
+        val x = padX + i * slot + (slot - barW) * 0.5f
+        drawRoundRect(
+            brush = brush,
+            topLeft = Offset(x, baseY - bh),
+            size = Size(barW, bh),
+            cornerRadius = CornerRadius(corner, corner)
+        )
+        if (peaks != null) {
+            val ph = maxH * peaks[i].coerceIn(0f, 1f)
+            if (ph > 6.dp.toPx()) {
+                drawCircle(
+                    color = (if (amp > 0.70f) seal else accent).copy(alpha = 0.90f),
+                    radius = dotR,
+                    center = Offset(x + barW * 0.5f, baseY - ph - 6.dp.toPx())
+                )
+            }
+        }
+    }
 }
 
 /* ============================================================

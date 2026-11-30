@@ -109,6 +109,7 @@ import com.sonance.player.data.MotionFeel
 import com.sonance.player.data.OnlineDownloader
 import com.sonance.player.data.OnlineMode
 import com.sonance.player.data.PageTransitionStyle
+import com.sonance.player.data.InkSwitchMotion
 import com.sonance.player.data.PlayerLayoutStyle
 import com.sonance.player.data.PlayerSheetStyle
 import com.sonance.player.data.lx.LxQuality
@@ -241,7 +242,7 @@ private val SETTINGS_MODULES = listOf(
         "播放页视觉 播放页样式 封面墙样式 经典样式 真实封面 替代封面 艺术封面 封面颜色晕染 晕染 晕染强度 浓度 方向 换歌晕染过渡 渐变时长 黑碟播放器 黑胶模式 黑胶机械音效 " +
             "机械音效 炒豆 音效音量 Hi-Res 小金标 金标 金标大小 隐藏音量条 音量条 视觉"),
     SettingsModule("control", SettingsCategory.PLAYER_UI, "播放按钮与触感",
-        "播放按钮 形状 颜色 图标样式 图标大小 光晕 震动反馈 触感 随机 续播 队列 单曲循环 列表循环 播放模式"),
+        "播放按钮 形状 水滴 水滴按钮 普通按钮 播放主界面 悬浮卡片 迷你播放条 颜色 图标样式 图标大小 光晕 震动反馈 触感 随机 续播 队列 单曲循环 列表循环 播放模式"),
     SettingsModule("mini", SettingsCategory.PLAYER_UI, "底部迷你播放条",
         "底部播放条 迷你播放条 播放条 悬浮 贴底 液态玻璃 纯色 极简 进度 圆环进度 长条进度 环形 数字时间进度 " +
             "显示时间 高度 封面大小 离底部 圆角 顶部圆角 底部圆角 封面圆角 左右边距 独立圆角 左滑 右滑 滑动切歌 整卡滑动 槽内滑动 不透明度 音量"),
@@ -252,7 +253,7 @@ private val SETTINGS_MODULES = listOf(
     SettingsModule("output", SettingsCategory.AUDIO_PLAYBACK, "音频输出与衔接",
         "USB独占 USB 独占输出 bit-perfect DAC 采样率 输出格式 实时输出 无缝播放 淡入淡出 淡化时长 播放提示 同时播放 混音 音频焦点 不暂停 视频"),
     SettingsModule("behavior", SettingsCategory.AUDIO_PLAYBACK, "启动、定时与手势",
-        "启动 打开应用 直接进入播放 播放界面 冷启动 默认播放页 自动播放 打开后自动播放 启动自动播放 蓝牙自动播放 连接蓝牙 断开蓝牙 蓝牙暂停 睡眠定时 定时器 播完当前 定时停止 " +
+        "启动 打开应用 直接进入播放 播放界面 冷启动 默认播放页 自动播放 打开后自动播放 启动自动播放 蓝牙自动播放 连接蓝牙 断开蓝牙 蓝牙暂停 常亮 屏幕常亮 不锁屏 息屏 保持点亮 睡眠定时 定时器 播完当前 定时停止 " +
             "摇一摇切歌 摇一摇 息屏摇一摇 防口袋误触"),
     SettingsModule("dlna", SettingsCategory.AUDIO_PLAYBACK, "D-LAN 无线投屏与共享",
         "DLNA D-LAN 无线投屏 投屏 共享 蓝牙 NAS 局域网 音箱 电视"),
@@ -2460,6 +2461,7 @@ private fun PlaybackBehaviorSection(vm: SonanceViewModel) {
         append(if (vm.openPlayerOnLaunch) "启动直进播放页" else "启动进曲库")
         if (vm.autoPlayOnLaunch) append(" · 启动自播")
         if (vm.bluetoothAutoPlay) append(" · 蓝牙自播")
+        if (vm.keepScreenOn) append(" · 屏幕常亮")
         append(timerLabel?.let { " · 定时 $it" } ?: " · 定时关")
         append(if (vm.shakeNextEnabled) " · 摇一摇开" else " · 摇一摇关")
     }
@@ -2486,6 +2488,12 @@ private fun PlaybackBehaviorSection(vm: SonanceViewModel) {
             subtitle = "连接蓝牙耳机或车载蓝牙后自动开始播放，断开蓝牙音频连接时自动暂停",
             checked = vm.bluetoothAutoPlay,
             onCheckedChange = vm::changeBluetoothAutoPlay
+        )
+        SettingsSwitchRow(
+            title = "屏幕常亮（不锁屏）",
+            subtitle = "开启后停留在应用期间屏幕始终保持点亮不自动熄屏，默认关闭",
+            checked = vm.keepScreenOn,
+            onCheckedChange = vm::changeKeepScreenOn
         )
 
         Spacer(Modifier.height(14.dp))
@@ -2631,7 +2639,12 @@ private fun PlayControlSettingsSection(vm: SonanceViewModel) {
         2 -> "极简"
         else -> "经典"
     }
-    val summary = "${vm.playBtnColorMode.label}配色 · ${vm.playBtnShape.label} · ${styleName}图标 (${vm.playBtnIconScale}%)" +
+    val shapeSummary = if (vm.playBtnShape == vm.miniPlayBtnShape) {
+        vm.playBtnShape.label
+    } else {
+        "主界面${vm.playBtnShape.label} / 悬浮卡${vm.miniPlayBtnShape.label}"
+    }
+    val summary = "${vm.playBtnColorMode.label}配色 · $shapeSummary · ${styleName}图标 (${vm.playBtnIconScale}%)" +
         if (vm.playBtnHaptics) " · 震动开启" else ""
 
     SettingsSectionCard(
@@ -2679,7 +2692,7 @@ private fun PlayControlSettingsSection(vm: SonanceViewModel) {
         }
         Spacer(Modifier.height(12.dp))
 
-        Text("按钮形态", style = MaterialTheme.typography.titleSmall, color = skin.text)
+        Text("播放主界面 · 按钮形态", style = MaterialTheme.typography.titleSmall, color = skin.text)
         Spacer(Modifier.height(8.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             PlayButtonShape.entries.forEach { shape ->
@@ -2706,8 +2719,37 @@ private fun PlayControlSettingsSection(vm: SonanceViewModel) {
                 }
             }
         }
+        Spacer(Modifier.height(12.dp))
+
+        Text("悬浮卡片播放器 · 按钮形态", style = MaterialTheme.typography.titleSmall, color = skin.text)
+        Spacer(Modifier.height(8.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            PlayButtonShape.entries.forEach { shape ->
+                val selected = shape == vm.miniPlayBtnShape
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (selected) skin.accentGlow else skin.surface2)
+                        .border(
+                            if (selected) 1.dp else 0.dp,
+                            if (selected) skin.accent else Color.Transparent,
+                            RoundedCornerShape(10.dp)
+                        )
+                        .clickable { vm.changeMiniPlayBtnShape(shape) }
+                        .padding(vertical = 11.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        shape.label,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (selected) skin.accent else skin.textMuted
+                    )
+                }
+            }
+        }
         Text(
-            "「水滴按钮」播放时按流体水滴轮廓持续蠕动，光晕同步随轮廓柔光变化；「普通按钮」保持稳定正圆。",
+            "播放主界面与底部悬浮卡片播放器可分别选择「水滴按钮」（流体水滴持续律动）或「普通按钮」（稳定正圆）。",
             style = MaterialTheme.typography.labelSmall,
             color = skin.textDim,
             modifier = Modifier.padding(top = 6.dp, bottom = 12.dp)
@@ -2863,6 +2905,41 @@ private fun PlayerVisualsSettingsSection(vm: SonanceViewModel) {
             style = MaterialTheme.typography.labelSmall,
             color = skin.textDim
         )
+        if (vm.playerLayoutStyle == PlayerLayoutStyle.INK_SCROLL) {
+            Spacer(Modifier.height(12.dp))
+            SettingsGroupLabel("宣纸诗画 · 专属切歌动效")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                InkSwitchMotion.entries.forEach { motion ->
+                    val selected = motion == vm.inkSwitchMotion
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (selected) skin.accentGlow else skin.surface2)
+                            .border(
+                                width = if (selected) 1.dp else 0.dp,
+                                color = if (selected) skin.accent else Color.Transparent,
+                                shape = RoundedCornerShape(10.dp)
+                            )
+                            .clickable { vm.changeInkSwitchMotion(motion) }
+                            .padding(vertical = 10.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = motion.label,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (selected) skin.accent else skin.textDim
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = vm.inkSwitchMotion.hint,
+                style = MaterialTheme.typography.labelSmall,
+                color = skin.textDim
+            )
+        }
         Spacer(Modifier.height(8.dp))
         SettingsSwitchRow(
             title = "封面墙使用真实封面",
@@ -2877,6 +2954,49 @@ private fun PlayerVisualsSettingsSection(vm: SonanceViewModel) {
             checked = vm.playerHideVolumeBar,
             onCheckedChange = vm::changePlayerHideVolumeBar
         )
+        Spacer(Modifier.height(10.dp))
+        // ---- 播放页封面下方歌词字号 ----
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    "封面下歌词字号",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = skin.text
+                )
+                Text(
+                    "${vm.playerCoverLyricFontSizeSp} sp（${Prefs.MIN_PLAYER_COVER_LYRIC_FONT}–${Prefs.MAX_PLAYER_COVER_LYRIC_FONT}，独立于全屏歌词）",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = skin.textMuted
+                )
+            }
+            Text("A", style = MaterialTheme.typography.labelSmall, color = skin.textMuted)
+            SonanceSlider(
+                value = (vm.playerCoverLyricFontSizeSp - Prefs.MIN_PLAYER_COVER_LYRIC_FONT).toFloat() /
+                    (Prefs.MAX_PLAYER_COVER_LYRIC_FONT - Prefs.MIN_PLAYER_COVER_LYRIC_FONT).toFloat(),
+                onValueChange = { f ->
+                    val v = Prefs.MIN_PLAYER_COVER_LYRIC_FONT +
+                        kotlin.math.round(f * (Prefs.MAX_PLAYER_COVER_LYRIC_FONT - Prefs.MIN_PLAYER_COVER_LYRIC_FONT)).toInt()
+                    vm.changePlayerCoverLyricFontSize(v)
+                },
+                modifier = Modifier
+                    .weight(1f)
+                    .height(28.dp),
+                trackHeight = 3.dp,
+                thumbSize = 12.dp,
+                alwaysShowThumb = true
+            )
+            Text(
+                "A",
+                style = MaterialTheme.typography.titleSmall,
+                color = skin.textMuted
+            )
+        }
         Spacer(Modifier.height(14.dp))
         CustomBackdropCard(
             title = "自定义播放主界面背景图片",

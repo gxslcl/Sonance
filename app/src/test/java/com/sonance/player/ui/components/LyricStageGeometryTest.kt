@@ -165,4 +165,32 @@ class LyricStageGeometryTest {
         assertEquals(listOf<Long?>(null), lyricNextTimes(listOf(1000L)))
         assertTrue(lyricNextTimes(emptyList()).isEmpty())
     }
+
+    @Test
+    fun `ink switch motion enum round-trips and falls back safely`() {
+        assertEquals(3, com.sonance.player.data.InkSwitchMotion.entries.size)
+        for (m in com.sonance.player.data.InkSwitchMotion.entries) {
+            assertEquals(m, com.sonance.player.data.InkSwitchMotion.fromId(m.id))
+        }
+        assertEquals(
+            com.sonance.player.data.InkSwitchMotion.SCROLL_MIST,
+            com.sonance.player.data.InkSwitchMotion.fromId("unknown_motion")
+        )
+        assertEquals(
+            com.sonance.player.data.InkSwitchMotion.SCROLL_MIST,
+            com.sonance.player.data.InkSwitchMotion.fromId(null)
+        )
+    }
+
+    @Test
+    fun `online audio quality classifier separates Hi-Res, SQ, HQ, standard, and trial`() {
+        assertEquals(AudioQualityTier.HI_RES, classifyOnlineQualityBadge("Hi-Res")?.tier)
+        assertEquals(AudioQualityTier.HI_RES, classifyOnlineQualityBadge("臻品母带")?.tier)
+        assertEquals(AudioQualityTier.SQ, classifyOnlineQualityBadge("无损")?.tier)
+        assertEquals(AudioQualityTier.SQ, classifyOnlineQualityBadge("FLAC")?.tier)
+        assertEquals(AudioQualityTier.HQ, classifyOnlineQualityBadge("320k")?.tier)
+        assertEquals(AudioQualityTier.STANDARD, classifyOnlineQualityBadge("128k")?.tier)
+        assertEquals(AudioQualityTier.TRIAL, classifyOnlineQualityBadge("试听")?.tier)
+        assertEquals(null, classifyOnlineQualityBadge("  "))
+    }
 }

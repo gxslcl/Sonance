@@ -49,6 +49,12 @@ data class Skin(
      * （模糊 40 / 透出 100，见 SonanceRoot.Shell），文字颜色按封面明暗逐歌自适应。
      */
     val immersive: Boolean = false,
+    /**
+     * 宣纸国风旗舰主题（生宣素笺 / 磁青洒金）：
+     * 启用全屏宣纸纤维 / 夜间洒金底纹、墨丝分割线、书签长笺迷你条，并在选肤时自动成套联动
+     * 宣纸诗画播放页、宣纸诗笺歌词页与水墨声韵律动柱。
+     */
+    val inkTheme: Boolean = false,
 ) {
     /**
      * 依据种子取一组稳定的占位渐变。
@@ -687,13 +693,51 @@ object Skins {
         immersive = true
     )
 
+    /** 32 · 生宣素笺 —— 全套宣纸国风（日间）*/
+    val InkXuan = Skin(
+        id = "ink_xuan",
+        name = "生宣素笺",
+        tagline = "宣纸国风全套 · 日间素纸",
+        isLight = true,
+        bg = c(0xFFF3EBDD), surface = c(0xEBFCF8F0), surface2 = c(0xFFEFE6D6), surface3 = c(0xFFE5DAC6),
+        border = c(0x244A3A2A), border2 = c(0x384A3A2A),
+        text = c(0xFF1A1511), textDim = c(0xFF5A4E42), textMuted = c(0xFF8C7E6E),
+        accent = c(0xFF486E6A), accentDim = c(0xFF33524F), onAccent = c(0xFFFBF6EC),
+        accentGlow = c(0x1F486E6A), danger = c(0xFFB53A30),
+        gradients = listOf(
+            listOf(c(0xFFE9DFCE), c(0xFFDCD0BC)),
+            listOf(c(0xFFE2E6DE), c(0xFFD0D9D2)),
+            listOf(c(0xFFEDE2D4), c(0xFFDECBB7)),
+        ),
+        inkTheme = true
+    )
+
+    /** 33 · 磁青洒金 —— 全套宣纸国风（夜间）*/
+    val InkIndigo = Skin(
+        id = "ink_indigo",
+        name = "磁青洒金",
+        tagline = "宣纸国风全套 · 夜间洒金",
+        isLight = false,
+        bg = c(0xFF0E1822), surface = c(0xE014212E), surface2 = c(0xFF182735), surface3 = c(0xFF203344),
+        border = c(0x29E6C284), border2 = c(0x40E6C284),
+        text = c(0xFFF7E9C7), textDim = c(0xFFBFA982), textMuted = c(0xFF7D725E),
+        accent = c(0xFFDFB26B), accentDim = c(0xFFB88C49), onAccent = c(0xFF121A22),
+        accentGlow = c(0x26DFB26B), danger = c(0xFFC94C42),
+        gradients = listOf(
+            listOf(c(0xFF1A2D3D), c(0xFF0D1721)),
+            listOf(c(0xFF203340), c(0xFF101C26)),
+            listOf(c(0xFF26303D), c(0xFF121822)),
+        ),
+        inkTheme = true
+    )
+
     val all: List<Skin> = listOf(
         // ---- 深色 ----
-        MidnightAmber, Graphite, Ocean, NeonViolet, Forest, Crimson,
+        MidnightAmber, InkIndigo, Graphite, Ocean, NeonViolet, Forest, Crimson,
         NeonLime, CyberMagenta, ElectricCyan, SunsetBlaze, LiquidGlass, Immersive,
         TitianRed, LimeGreen, MarrsGreen, KleinBlue, ChineseRed,
         // ---- 浅色 ----
-        Ivory, Sakura, Mint, Mist, Cloud, Lavender, Coral, Clay,
+        Ivory, InkXuan, Sakura, Mint, Mist, Cloud, Lavender, Coral, Clay,
         Tropical, SkyLemon, FrostedGlass,
         // ---- 浅色沉浸（封面铺底）----
         XuanPaper, PorcelainBlue, GlazeRed
@@ -714,6 +758,8 @@ fun Color.solidSurface(): Color = copy(alpha = 1f)
 /** 统一轻玻璃卡片底色：沉浸皮肤采用柔和半透明雾，非沉浸皮肤沿用 surface 保持分层。
  *  深色沉浸用低透白雾（提亮）；浅色沉浸底本来就亮，白雾要浓到六成以上才显出卡片层次。 */
 fun Skin.glassCardBg(highlighted: Boolean = false): Color = when {
+    inkTheme && isLight -> Color(0xFFFCF8F0).copy(alpha = if (highlighted) 0.94f else 0.84f)
+    inkTheme -> Color(0xFF14212E).copy(alpha = if (highlighted) 0.90f else 0.78f)
     immersive && isLight -> Color.White.copy(alpha = if (highlighted) 0.78f else 0.62f)
     immersive -> Color.White.copy(alpha = if (highlighted) 0.125f else 0.085f)
     else -> surface
@@ -723,6 +769,7 @@ fun Skin.glassCardBg(highlighted: Boolean = false): Color = when {
  *  浅色沉浸上白边隐形，发丝边改淡墨。 */
 fun Skin.glassCardBorder(highlighted: Boolean = false): Color = when {
     highlighted -> accent.copy(alpha = if (immersive) 0.44f else 0.36f)
+    inkTheme -> border
     immersive && isLight -> Color.Black.copy(alpha = 0.10f)
     immersive -> Color.White.copy(alpha = 0.085f)
     isLight -> border.copy(alpha = 0.45f)
@@ -731,6 +778,8 @@ fun Skin.glassCardBorder(highlighted: Boolean = false): Color = when {
 
 /** 次级胶囊 / 图标底座底色：与主页、设置页、统计页共用。 */
 fun Skin.softPillBg(): Color = when {
+    inkTheme && isLight -> Color(0xFFFCF8F0).copy(alpha = 0.86f)
+    inkTheme -> Color(0xFF182735).copy(alpha = 0.82f)
     immersive && isLight -> Color.White.copy(alpha = 0.66f)
     immersive -> Color.White.copy(alpha = 0.10f)
     else -> surface2

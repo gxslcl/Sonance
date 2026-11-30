@@ -1,6 +1,23 @@
 package com.sonance.player.ui.components
 
+import android.content.ContentValues
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas as AndroidCanvas
 import android.graphics.Color as AndroidColor
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.Path as AndroidPath
+import android.graphics.RadialGradient
+import android.graphics.RectF
+import android.graphics.Shader
+import android.graphics.Typeface
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import android.text.Layout
+import android.text.StaticLayout
+import android.text.TextPaint
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.animation.core.CubicBezierEasing
@@ -8,10 +25,12 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -36,6 +55,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.FloatState
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
@@ -70,6 +90,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.translate
@@ -260,10 +281,10 @@ internal fun InkPoemBackdrop(
     parallaxNudge: Float = 0f,
     modifier: Modifier = Modifier
 ) {
-    val motion = rememberInkMotion(isPlaying)
+    val motion = rememberInkMotion(isPlaying = isPlaying, fps = 22)
     val flecks = remember {
         val rng = Random(20260404)
-        List(54) {
+        List(44) {
             GoldFleck(
                 x = rng.nextFloat(),
                 y = rng.nextFloat(),
@@ -276,7 +297,7 @@ internal fun InkPoemBackdrop(
     }
 
     Box(modifier.fillMaxSize()) {
-        // 1) 宣纸 / 磁青底色 + 纤维肌理 + 夜间洒金箔
+        // 1A) 静态宣纸 / 磁青底色与横纵纤维（0fps：完全不读取动画状态，避免每帧重画 270+ 条细线耗电）
         Canvas(Modifier.fillMaxSize().clearAndSetSemantics { }) {
             drawRect(
                 brush = Brush.radialGradient(
@@ -289,27 +310,28 @@ internal fun InkPoemBackdrop(
                     radius = maxOf(size.width, size.height) * 1.05f
                 )
             )
-            // 细微宣纸横纵纤维肌理
             val fiberColor = if (palette.isNight) {
                 Color(0xFFD8C49E).copy(alpha = 0.022f)
             } else {
                 Color(0xFF826E52).copy(alpha = 0.032f)
             }
-            val stepY = 5.dp.toPx()
+            val stepY = 6.dp.toPx()
             var y = 0f
             while (y < size.height) {
                 drawLine(fiberColor, Offset(0f, y), Offset(size.width, y), strokeWidth = 0.6.dp.toPx())
                 y += stepY
             }
-            val stepX = 8.dp.toPx()
+            val stepX = 10.dp.toPx()
             var x = 0f
             while (x < size.width) {
                 drawLine(fiberColor.copy(alpha = fiberColor.alpha * 0.7f), Offset(x, 0f), Offset(x, size.height), strokeWidth = 0.6.dp.toPx())
                 x += stepX
             }
+        }
 
-            // 夜间磁青纸细碎洒金箔微闪
-            if (palette.isNight) {
+        // 1B) 夜间磁青纸细碎洒金微闪（独立于静态纸底，仅夜间组合，22fps 节流）
+        if (palette.isNight) {
+            Canvas(Modifier.fillMaxSize().clearAndSetSemantics { }) {
                 val t = motion.floatValue
                 for (f in flecks) {
                     val alpha = 0.14f + 0.30f * (0.5f + 0.5f * sin(t * f.speed + f.phase))
@@ -360,6 +382,14 @@ internal fun InkPoemBackdrop(
                     .border(1.dp, palette.inkBorder, RoundedCornerShape(22.dp))
             )
         }
+
+        // 4) 偶发氛围彩蛋（日间飞鸟掠山 / 夜间暗金流星）
+        InkAmbientEasterEgg(
+            isNight = palette.isNight,
+            isPlaying = isPlaying,
+            accentColor = palette.accentLine,
+            modifier = Modifier.fillMaxSize()
+        )
     }
 }
 
@@ -370,40 +400,43 @@ private fun InkWaveMountainsFooter(
     motion: FloatState,
     modifier: Modifier = Modifier
 ) {
+    // 预分配复用 Path，彻底消除每帧 GC 抖动
+    val wavePaths = remember { List(3) { Path() } }
     Canvas(modifier.clearAndSetSemantics { }) {
         val w = size.width
         val h = size.height
         val t = motion.floatValue
-        val specs = listOf(
-            Triple(palette.washFar, if (palette.isNight) 0.42f else 0.22f, floatArrayOf(h * 0.44f, 18.dp.toPx(), 0.0085f, 0.20f)),
-            Triple(palette.washMid, if (palette.isNight) 0.54f else 0.30f, floatArrayOf(h * 0.60f, 14.dp.toPx(), 0.0115f, -0.16f)),
-            Triple(palette.washNear, if (palette.isNight) 0.70f else 0.40f, floatArrayOf(h * 0.76f, 11.dp.toPx(), 0.0145f, 0.12f))
-        )
-        specs.forEachIndexed { idx, (color, alpha, p) ->
-            val base = p[0]
-            val amp = p[1]
-            val freq = p[2]
-            val speed = p[3]
+        val colors = arrayOf(palette.washFar, palette.washMid, palette.washNear)
+        val alphas = if (palette.isNight) floatArrayOf(0.42f, 0.54f, 0.70f) else floatArrayOf(0.22f, 0.30f, 0.40f)
+        val bases = floatArrayOf(h * 0.44f, h * 0.60f, h * 0.76f)
+        val amps = floatArrayOf(18.dp.toPx(), 14.dp.toPx(), 11.dp.toPx())
+        val freqs = floatArrayOf(0.0085f, 0.0115f, 0.0145f)
+        val speeds = floatArrayOf(0.20f, -0.16f, 0.12f)
+        val step = (w / 38f).coerceAtLeast(10f)
+        for (idx in 0..2) {
+            val base = bases[idx]
+            val amp = amps[idx]
+            val freq = freqs[idx]
+            val speed = speeds[idx]
             val breathe = 1f + 0.16f * sin(t * 1.15f + idx)
-            val path = Path().apply {
-                moveTo(0f, h)
-                var x = 0f
-                val step = (w / 48f).coerceAtLeast(8f)
-                while (x <= w + step) {
-                    val clampedX = x.coerceAtMost(w)
-                    val y = base -
-                        sin(clampedX * freq + t * speed + idx * 1.7f) * amp * breathe -
-                        cos(clampedX * freq * 0.55f - t * speed * 0.5f) * (amp * 0.48f)
-                    lineTo(clampedX, y)
-                    x += step
-                }
-                lineTo(w, h)
-                close()
+            val path = wavePaths[idx]
+            path.reset()
+            path.moveTo(0f, h)
+            var x = 0f
+            while (x <= w + step) {
+                val clampedX = x.coerceAtMost(w)
+                val y = base -
+                    sin(clampedX * freq + t * speed + idx * 1.7f) * amp * breathe -
+                    cos(clampedX * freq * 0.55f - t * speed * 0.5f) * (amp * 0.48f)
+                path.lineTo(clampedX, y)
+                x += step
             }
+            path.lineTo(w, h)
+            path.close()
             drawPath(
                 path = path,
                 brush = Brush.verticalGradient(
-                    colors = listOf(color.copy(alpha = alpha), Color.Transparent),
+                    colors = listOf(colors[idx].copy(alpha = alphas[idx]), Color.Transparent),
                     startY = (base - amp * 1.5f).coerceAtLeast(0f),
                     endY = h
                 )
@@ -603,12 +636,14 @@ private fun FeatheredInkCover(
     }
 }
 
-/** 朱砂「清音」落款小印：点击轻震并触发收藏/复制当前诗句回调。 */
+/** 朱砂「清音」落款小印：短按复制当前诗句，长按生成高清竖版「一纸诗笺」水墨明信片存入相册。 */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun VermilionSeal(
     stamped: Boolean,
     palette: InkPoemPalette,
     onClick: () -> Unit,
+    onLongClick: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val rotation by animateFloatAsState(if (stamped) -7f else 0f, tween(220), label = "sealRot")
@@ -624,10 +659,11 @@ private fun VermilionSeal(
             .clip(RoundedCornerShape(4.dp))
             .background(if (stamped) palette.sealRed else Color.Transparent)
             .border(1.2.dp, palette.sealRed, RoundedCornerShape(4.dp))
-            .clickable(
+            .combinedClickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
-                onClick = onClick
+                onClick = onClick,
+                onLongClick = onLongClick
             ),
         contentAlignment = Alignment.Center
     ) {
@@ -652,7 +688,8 @@ private fun InkPoemHeader(
     palette: InkPoemPalette,
     stamped: Boolean,
     isLandscape: Boolean,
-    onSealClick: () -> Unit
+    onSealClick: () -> Unit,
+    onSealLongClick: () -> Unit = {}
 ) {
     if (isLandscape) {
         // 横屏模式保持紧凑单行诗笺题眉，给歌词区留足高度
@@ -683,14 +720,14 @@ private fun InkPoemHeader(
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            VermilionSeal(stamped, palette, onSealClick)
+            VermilionSeal(stamped, palette, onSealClick, onSealLongClick)
         }
         return
     }
 
     when (variant) {
         InkLyricVariant.SCROLL -> {
-            // 4-A 长卷疏朗：左上竖排曲名题跋 + 右上水墨羽化圆窗封面与朱砂印
+            // 4-A 长卷疏朗：左上竖排曲名题跋 + 右上圆角封面与朱砂印
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -725,6 +762,7 @@ private fun InkPoemHeader(
                         stamped = stamped,
                         palette = palette,
                         onClick = onSealClick,
+                        onLongClick = onSealLongClick,
                         modifier = Modifier.align(Alignment.BottomEnd)
                     )
                 }
@@ -756,7 +794,7 @@ private fun InkPoemHeader(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false)
                     )
-                    VermilionSeal(stamped, palette, onSealClick)
+                    VermilionSeal(stamped, palette, onSealClick, onSealLongClick)
                 }
                 Text(
                     text = song.artist,
@@ -771,7 +809,7 @@ private fun InkPoemHeader(
         }
 
         InkLyricVariant.LANDSCAPE -> {
-            // 4-C 青绿叠翠：紧凑雅致左上月窗题眉，把最大净空留给云岚之上的歌词与底部墨山
+            // 4-C 青绿叠翠：紧凑雅致左上题眉，把最大净空留给云岚之上的歌词与底部墨山
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -801,7 +839,7 @@ private fun InkPoemHeader(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                VermilionSeal(stamped, palette, onSealClick)
+                VermilionSeal(stamped, palette, onSealClick, onSealLongClick)
             }
         }
     }
@@ -872,6 +910,7 @@ internal fun InkPoemSyncedLyrics(
     fontSizeSp: Int,
     onSeek: (Long) -> Unit,
     onStampLine: (String) -> Unit,
+    onExportPostcard: (lyricText: String, translation: String?) -> Unit = { _, _ -> },
     onParallaxNudgeChange: (Float) -> Unit = {},
     scrollHaptic: Boolean = true,
     modifier: Modifier = Modifier
@@ -971,6 +1010,15 @@ internal fun InkPoemSyncedLyrics(
                         hapticTick(context)
                         val curLine = lines.getOrNull(effectiveCurrent.coerceAtLeast(0))?.text?.takeIf { it.isNotBlank() }
                         if (curLine != null) onStampLine(curLine)
+                    },
+                    onSealLongClick = {
+                        stamped = true
+                        hapticTick(context)
+                        val cur = lines.getOrNull(effectiveCurrent.coerceAtLeast(0))
+                        val lyricText = cur?.text?.takeIf { it.isNotBlank() }
+                            ?: lines.firstOrNull { it.text.isNotBlank() }?.text
+                            ?: song.title
+                        onExportPostcard(lyricText, cur?.translation)
                     }
                 )
 
@@ -1249,7 +1297,7 @@ internal fun InkPoemSyncedLyrics(
  * - 普通 LRC 按本句进度平滑逐字渗墨，快慢歌自适应。
  */
 @Composable
-private fun InkBrushLineText(
+internal fun InkBrushLineText(
     line: LyricLine,
     nextMs: Long?,
     durationMs: Long,
@@ -1395,9 +1443,11 @@ internal fun InkPoemPlainLyrics(
     palette: InkPoemPalette,
     fontSizeSp: Int,
     onStampLine: (String) -> Unit,
+    onExportPostcard: (lyricText: String, translation: String?) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     var stamped by remember(song.id) { mutableStateOf(false) }
+    val context = LocalContext.current
     val isCentered = variant == InkLyricVariant.AXIS
     val fontScale = (fontSizeSp / 18f).coerceIn(0.78f, 1.45f)
     BoxWithConstraints(modifier.fillMaxSize()) {
@@ -1412,7 +1462,14 @@ internal fun InkPoemPlainLyrics(
                 isLandscape = isLandscape,
                 onSealClick = {
                     stamped = !stamped
+                    hapticTick(context)
                     lines.firstOrNull { it.isNotBlank() }?.let(onStampLine)
+                },
+                onSealLongClick = {
+                    stamped = true
+                    hapticTick(context)
+                    val first = lines.firstOrNull { it.isNotBlank() } ?: song.title
+                    onExportPostcard(first, null)
                 }
             )
             LazyColumn(
@@ -1509,18 +1566,552 @@ internal fun InkPoemEmptyLyrics(
     }
 }
 
-/** 独立动画时钟：播放时柔和推进，暂停时原地静止不回弹。 */
+/**
+ * 列表主界面专用的低功耗宣纸 / 磁青洒金背景：
+ * - 静态宣纸底色与纤维独立分层（0fps 零重绘），彻底消除发热耗电；
+ * - 顶部天头浅岚与底部淡远山随当前曲目封面色做一次性 480ms 温和矿物色过渡，过渡完毕即归 0fps 静止；
+ * - 夜间洒金仅以 12fps 超低频柔闪且随前后台生命周期自动休眠，释放系统 LTPO 省电。
+ */
 @Composable
-private fun rememberInkMotion(isPlaying: Boolean): FloatState {
-    val time = remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(isPlaying) {
-        if (!isPlaying) return@LaunchedEffect
-        var prev = withFrameNanos { it }
+fun InkShellBackdrop(
+    isNight: Boolean,
+    isPlaying: Boolean,
+    accentSeed: Color? = null,
+    modifier: Modifier = Modifier
+) {
+    val defaultMist = if (isNight) Color(0xFF3E6476) else Color(0xFF7D938B)
+    val defaultFar = if (isNight) Color(0xFF2B4A58) else Color(0xFF8A9E96)
+    val defaultNear = if (isNight) Color(0xFF1D3542) else Color(0xFF6B8179)
+
+    val targetMist = remember(isNight, accentSeed) {
+        if (accentSeed == null) defaultMist
+        else lerp(defaultMist, accentSeed, if (isNight) 0.28f else 0.24f)
+    }
+    val targetFar = remember(isNight, accentSeed) {
+        if (accentSeed == null) defaultFar
+        else lerp(defaultFar, accentSeed, if (isNight) 0.26f else 0.22f)
+    }
+    val targetNear = remember(isNight, accentSeed) {
+        if (accentSeed == null) defaultNear
+        else lerp(defaultNear, accentSeed, if (isNight) 0.24f else 0.20f)
+    }
+
+    val colorSpec = remember { tween<Color>(480, easing = androidx.compose.animation.core.FastOutSlowInEasing) }
+    val animMist by androidx.compose.animation.animateColorAsState(targetMist, colorSpec, label = "shellInkMist")
+    val animFar by androidx.compose.animation.animateColorAsState(targetFar, colorSpec, label = "shellInkFar")
+    val animNear by androidx.compose.animation.animateColorAsState(targetNear, colorSpec, label = "shellInkNear")
+    val mtnPaths = remember { List(2) { Path() } }
+
+    Box(modifier.fillMaxSize()) {
+        // 1) 静态宣纸底色与横纵纤维（0fps 零重绘）
+        Canvas(Modifier.fillMaxSize().clearAndSetSemantics { }) {
+            drawRect(
+                brush = Brush.radialGradient(
+                    colorStops = if (!isNight) {
+                        arrayOf(
+                            0.0f to Color(0xFFFCF8F0),
+                            0.56f to Color(0xFFF3EBDD),
+                            1.0f to Color(0xFFE7DCC8)
+                        )
+                    } else {
+                        arrayOf(
+                            0.0f to Color(0xFF182734),
+                            0.56f to Color(0xFF0E1822),
+                            1.0f to Color(0xFF080F16)
+                        )
+                    },
+                    center = Offset(size.width * 0.78f, size.height * 0.12f),
+                    radius = maxOf(size.width, size.height) * 1.05f
+                )
+            )
+            val fiberColor = if (isNight) {
+                Color(0xFFD8C49E).copy(alpha = 0.020f)
+            } else {
+                Color(0xFF826E52).copy(alpha = 0.030f)
+            }
+            val stepY = 6.dp.toPx()
+            var y = 0f
+            while (y < size.height) {
+                drawLine(fiberColor, Offset(0f, y), Offset(size.width, y), strokeWidth = 0.6.dp.toPx())
+                y += stepY
+            }
+            val stepX = 10.dp.toPx()
+            var x = 0f
+            while (x < size.width) {
+                drawLine(fiberColor.copy(alpha = fiberColor.alpha * 0.65f), Offset(x, 0f), Offset(x, size.height), strokeWidth = 0.6.dp.toPx())
+                x += stepX
+            }
+        }
+
+        // 2) 天头浅岚 + 底部淡远山（仅切歌 480ms 矿物色渐染时重绘，其余时间 0fps 零耗电）
+        Canvas(Modifier.fillMaxSize().clearAndSetSemantics { }) {
+            drawRect(
+                brush = Brush.verticalGradient(
+                    colorStops = arrayOf(
+                        0.00f to animMist.copy(alpha = if (isNight) 0.24f else 0.11f),
+                        0.12f to animMist.copy(alpha = if (isNight) 0.10f else 0.045f),
+                        0.26f to Color.Transparent
+                    ),
+                    startY = 0f,
+                    endY = size.height * 0.26f
+                )
+            )
+            val mtnH = (size.height * 0.15f).coerceIn(88.dp.toPx(), 132.dp.toPx())
+            val mtnTop = size.height - mtnH
+            val w = size.width
+            val cols = arrayOf(animFar, animNear)
+            val alphas = if (isNight) floatArrayOf(0.22f, 0.30f) else floatArrayOf(0.10f, 0.15f)
+            val bases = floatArrayOf(mtnTop + mtnH * 0.36f, mtnTop + mtnH * 0.66f)
+            val amps = floatArrayOf(11.dp.toPx(), 8.dp.toPx())
+            val freqs = floatArrayOf(0.0085f, 0.012f)
+            val step = (w / 32f).coerceAtLeast(12f)
+            for (idx in 0..1) {
+                val path = mtnPaths[idx]
+                path.reset()
+                path.moveTo(0f, size.height)
+                var mx = 0f
+                while (mx <= w + step) {
+                    val cx = mx.coerceAtMost(w)
+                    val py = bases[idx] -
+                        sin(cx * freqs[idx] + idx * 1.9f) * amps[idx] -
+                        cos(cx * freqs[idx] * 0.5f) * (amps[idx] * 0.42f)
+                    path.lineTo(cx, py)
+                    mx += step
+                }
+                path.lineTo(w, size.height)
+                path.close()
+                drawPath(
+                    path = path,
+                    brush = Brush.verticalGradient(
+                        colors = listOf(cols[idx].copy(alpha = alphas[idx]), Color.Transparent),
+                        startY = (bases[idx] - amps[idx] * 1.4f).coerceAtLeast(0f),
+                        endY = size.height
+                    )
+                )
+            }
+        }
+
+        // 3) 夜间细碎洒金微闪（仅夜间组合，超低频 12fps，日间零开销）
+        if (isNight) {
+            val fleckMotion = rememberInkMotion(isPlaying = isPlaying, fps = 12)
+            val flecks = remember {
+                val rng = Random(20260505)
+                List(34) {
+                    GoldFleck(
+                        x = rng.nextFloat(),
+                        y = rng.nextFloat(),
+                        sizeDp = 0.9f + rng.nextFloat() * 1.7f,
+                        phase = rng.nextFloat() * (PI.toFloat() * 2f),
+                        speed = 0.6f + rng.nextFloat() * 1.2f,
+                        rotationDeg = rng.nextFloat() * 180f
+                    )
+                }
+            }
+            Canvas(Modifier.fillMaxSize().clearAndSetSemantics { }) {
+                val t = fleckMotion.floatValue
+                for (f in flecks) {
+                    val alpha = 0.10f + 0.24f * (0.5f + 0.5f * sin(t * f.speed + f.phase))
+                    val px = f.x * size.width
+                    val py = f.y * size.height
+                    val s = f.sizeDp.dp.toPx()
+                    rotate(f.rotationDeg, pivot = Offset(px, py)) {
+                        drawRect(
+                            color = Color(0xFFEEC67A).copy(alpha = alpha),
+                            topLeft = Offset(px - s * 0.5f, py - s * 0.4f),
+                            size = Size(s, s * 0.8f)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 偶发氛围彩蛋（按需唤醒零空转）：
+ * - 等待期深度 delay 休眠、不进入绘制（0 CPU/GPU）；
+ * - 仅在掠过窗口内短暂唤醒绘制：日间水墨飞燕（7.5s）/ 夜间暗金流星（1.9s）。
+ */
+@Composable
+internal fun InkAmbientEasterEgg(
+    isNight: Boolean,
+    isPlaying: Boolean,
+    accentColor: Color,
+    modifier: Modifier = Modifier
+) {
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    var isResumed by remember {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED))
+    }
+    DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, _ ->
+            isResumed = lifecycleOwner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val progress = remember { mutableFloatStateOf(-1f) }
+    val flapPhase = remember { mutableFloatStateOf(0f) }
+
+    LaunchedEffect(isPlaying, isNight, isResumed) {
+        progress.floatValue = -1f
+        if (!isPlaying || !isResumed) return@LaunchedEffect
+        val durationSec = if (!isNight) 7.5f else 1.9f
+        // 首轮稍早出现（14s），之后每 32s 深度休眠一次
+        var waitMs = 14_000L
         while (true) {
-            val now = withFrameNanos { it }
-            time.floatValue = (time.floatValue + ((now - prev) / 1_000_000_000f).coerceIn(0f, 0.08f)) % 600f
-            prev = now
+            delay(waitMs)
+            waitMs = 32_000L
+            var elapsed = 0f
+            var prev = withFrameNanos { it }
+            var lastEmitNs = prev
+            progress.floatValue = 0f
+            while (elapsed < durationSec) {
+                val now = withFrameNanos { it }
+                if (now - lastEmitNs < 33_000_000L) continue // ~30fps 足够顺滑
+                val dt = ((now - prev) / 1_000_000_000f).coerceIn(0f, 0.1f)
+                prev = now
+                lastEmitNs = now
+                elapsed += dt
+                progress.floatValue = (elapsed / durationSec).coerceIn(0f, 1f)
+                flapPhase.floatValue = elapsed
+            }
+            progress.floatValue = -1f
+        }
+    }
+
+    // 休眠期完全不挂载 Canvas，真正 0 重绘
+    if (progress.floatValue < 0f) return
+
+    val birdPath = remember { Path() }
+    Canvas(modifier.fillMaxSize().clearAndSetSemantics { }) {
+        val p = progress.floatValue
+        if (p < 0f || p > 1f) return@Canvas
+        val fade = sin(p * PI.toFloat()).coerceIn(0f, 1f)
+        if (!isNight) {
+            val ink = Color(0xFF2B241E).copy(alpha = 0.34f * fade)
+            val baseX = -30.dp.toPx() + (size.width + 90.dp.toPx()) * p
+            val baseY = size.height * 0.22f - size.height * 0.06f * p + sin(p * PI.toFloat() * 2f) * 8.dp.toPx()
+            val stroke = Stroke(width = 1.3.dp.toPx(), cap = StrokeCap.Round)
+            val dxArr = floatArrayOf(0f, -22.dp.toPx(), -42.dp.toPx())
+            val dyArr = floatArrayOf(0f, 10.dp.toPx(), -6.dp.toPx())
+            val scArr = floatArrayOf(1.0f, 0.78f, 0.66f)
+            val phase = flapPhase.floatValue
+            for (idx in 0..2) {
+                val sc = scArr[idx]
+                val cx = baseX + dxArr[idx]
+                val cy = baseY + dyArr[idx]
+                val span = 8.5.dp.toPx() * sc
+                val flap = sin(phase * 5.8f + idx * 1.1f) * 3.2.dp.toPx() * sc
+                birdPath.reset()
+                birdPath.moveTo(cx - span, cy - flap)
+                birdPath.quadraticTo(cx - span * 0.45f, cy - 3.5.dp.toPx() * sc, cx, cy)
+                birdPath.quadraticTo(cx + span * 0.45f, cy - 3.5.dp.toPx() * sc, cx + span, cy - flap)
+                drawPath(birdPath, color = ink, style = stroke)
+            }
+        } else {
+            val headX = size.width * (0.15f + 0.68f * p)
+            val headY = size.height * (0.13f + 0.14f * p)
+            val tailLen = 58.dp.toPx()
+            val tailX = headX - tailLen * 0.92f
+            val tailY = headY - tailLen * 0.36f
+            drawLine(
+                brush = Brush.linearGradient(
+                    colors = listOf(Color.Transparent, accentColor.copy(alpha = 0.72f * fade)),
+                    start = Offset(tailX, tailY),
+                    end = Offset(headX, headY)
+                ),
+                start = Offset(tailX, tailY),
+                end = Offset(headX, headY),
+                strokeWidth = 1.4.dp.toPx(),
+                cap = StrokeCap.Round
+            )
+            drawCircle(
+                color = Color(0xFFFFF4D6).copy(alpha = 0.85f * fade),
+                radius = 1.8.dp.toPx(),
+                center = Offset(headX, headY)
+            )
+        }
+    }
+}
+
+/**
+ * 惯性节流动画时钟（风停入画 + 低功耗生命周期感知）：
+ * - 按目标帧率 [fps]（默认 22fps，约 45ms/帧）步进，释放系统 LTPO 动态刷新率、显著降低发热；
+ * - 绑定前后台生命周期：锁屏或退后台立刻 0fps 休眠；
+ * - 暂停时在约 0.8 秒内带着惯性缓缓归于静止。
+ */
+@Composable
+internal fun rememberInkMotion(isPlaying: Boolean, fps: Int = 22): FloatState {
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    var isResumed by remember {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED))
+    }
+    DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, _ ->
+            isResumed = lifecycleOwner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val time = remember { mutableFloatStateOf(0f) }
+    val velocity = remember { mutableFloatStateOf(if (isPlaying) 1f else 0f) }
+    val stepMs = (1000L / fps.coerceIn(8, 60)).coerceAtLeast(16L)
+
+    LaunchedEffect(isPlaying, isResumed, stepMs) {
+        if (!isResumed) return@LaunchedEffect
+        var prevMs = android.os.SystemClock.uptimeMillis()
+        while (true) {
+            delay(stepMs)
+            val nowMs = android.os.SystemClock.uptimeMillis()
+            val dt = ((nowMs - prevMs) / 1000f).coerceIn(0f, 0.12f)
+            prevMs = nowMs
+            val targetV = if (isPlaying) 1f else 0f
+            val rate = if (isPlaying) 2.2f else 1.35f
+            val v = velocity.floatValue + (targetV - velocity.floatValue) * (dt * rate).coerceAtMost(1f)
+            velocity.floatValue = if (!isPlaying && v < 0.01f) 0f else v
+            if (velocity.floatValue > 0f) {
+                time.floatValue = (time.floatValue + dt * velocity.floatValue) % 600f
+            } else if (!isPlaying) {
+                break
+            }
         }
     }
     return time
+}
+
+/**
+ * 「一纸诗笺」水墨歌词明信片彩蛋：
+ * 离屏渲染 1080×1920 高清生宣 / 磁青洒金竖版明信片（含装裱封面、乌丝栏内框、当前诗句与译文、
+ * 曲名歌手、时辰微意、朱砂「清音」落款与底部活水远山），写入系统相册 Pictures/Sonance。
+ */
+internal fun saveInkLyricPostcard(
+    context: Context,
+    song: Song,
+    art: ImageBitmap?,
+    lyricText: String,
+    translation: String?,
+    palette: InkPoemPalette
+): Boolean {
+    val w = 1080
+    val h = 1920
+    val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+    val c = AndroidCanvas(bmp)
+
+    // 1. 宣纸 / 磁青底色
+    val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        shader = RadialGradient(
+            w * 0.78f, h * 0.14f, h * 1.05f,
+            intArrayOf(palette.paperTop.toArgb(), palette.paperMid.toArgb(), palette.paperBottom.toArgb()),
+            floatArrayOf(0f, 0.58f, 1f),
+            Shader.TileMode.CLAMP
+        )
+    }
+    c.drawRect(0f, 0f, w.toFloat(), h.toFloat(), bgPaint)
+
+    // 纸纤维 + 夜间洒金箔
+    val grainPaint = Paint().apply {
+        color = if (palette.isNight) 0x0AD8C49E else 0x0E826E52
+        strokeWidth = 1.2f
+    }
+    var gy = 0f
+    while (gy < h) {
+        c.drawLine(0f, gy, w.toFloat(), gy, grainPaint)
+        gy += 14f
+    }
+    if (palette.isNight) {
+        val rng = Random(song.id xor lyricText.hashCode().toLong())
+        val goldPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x5CEEC67A }
+        repeat(64) {
+            val gx = rng.nextFloat() * w
+            val gy2 = rng.nextFloat() * h
+            val gs = 2.5f + rng.nextFloat() * 5.5f
+            c.save()
+            c.rotate(rng.nextFloat() * 180f, gx, gy2)
+            c.drawRect(gx - gs / 2f, gy2 - gs * 0.4f, gx + gs / 2f, gy2 + gs * 0.4f, goldPaint)
+            c.restore()
+        }
+    }
+
+    // 2. 底部三层水墨远山
+    val mtnColors = listOf(palette.washFar, palette.washMid, palette.washNear)
+    val mtnAlphas = if (palette.isNight) floatArrayOf(0.38f, 0.50f, 0.65f) else floatArrayOf(0.20f, 0.28f, 0.38f)
+    val mtnBases = floatArrayOf(h * 0.80f, h * 0.855f, h * 0.905f)
+    mtnColors.forEachIndexed { idx, col ->
+        val p = AndroidPath().apply {
+            moveTo(0f, h.toFloat())
+            var x = 0f
+            while (x <= w + 24f) {
+                val cx = x.coerceAtMost(w.toFloat())
+                val y = mtnBases[idx] - sin(cx * (0.0042f + idx * 0.0014f) + idx * 1.8f) * (44f - idx * 9f)
+                lineTo(cx, y)
+                x += 24f
+            }
+            lineTo(w.toFloat(), h.toFloat())
+            close()
+        }
+        val mp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(
+                0f, mtnBases[idx] - 70f, 0f, h.toFloat(),
+                col.copy(alpha = mtnAlphas[idx]).toArgb(),
+                AndroidColor.TRANSPARENT,
+                Shader.TileMode.CLAMP
+            )
+        }
+        c.drawPath(p, mp)
+    }
+
+    // 3. 乌丝栏极细装帧框
+    val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 2.4f
+        color = palette.inkBorder.toArgb()
+    }
+    c.drawRoundRect(RectF(64f, 84f, w - 64f, h - 84f), 42f, 42f, borderPaint)
+
+    // 4. 装裱圆角封面画芯
+    val coverSize = 520f
+    val coverLeft = (w - coverSize) / 2f
+    val coverTop = 220f
+    val matRect = RectF(coverLeft - 18f, coverTop - 18f, coverLeft + coverSize + 18f, coverTop + coverSize + 18f)
+    val matPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = if (palette.isNight) 0xD814212E.toInt() else 0xEAFCF8F0.toInt()
+        setShadowLayer(36f, 0f, 18f, if (palette.isNight) 0x80000000.toInt() else 0x383E3022)
+    }
+    c.drawRoundRect(matRect, 44f, 44f, matPaint)
+    c.drawRoundRect(matRect, 44f, 44f, borderPaint)
+
+    val artRect = RectF(coverLeft, coverTop, coverLeft + coverSize, coverTop + coverSize)
+    val clipPath = AndroidPath().apply { addRoundRect(artRect, 32f, 32f, AndroidPath.Direction.CW) }
+    c.save()
+    c.clipPath(clipPath)
+    val androidArt = art?.asAndroidBitmap()
+    if (androidArt != null && !androidArt.isRecycled) {
+        val scale = maxOf(coverSize / androidArt.width.coerceAtLeast(1), coverSize / androidArt.height.coerceAtLeast(1))
+        val dw = androidArt.width * scale
+        val dh = androidArt.height * scale
+        val dst = RectF(
+            coverLeft + (coverSize - dw) / 2f,
+            coverTop + (coverSize - dh) / 2f,
+            coverLeft + (coverSize + dw) / 2f,
+            coverTop + (coverSize + dh) / 2f
+        )
+        c.drawBitmap(androidArt, null, dst, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+    } else {
+        val phBg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = if (palette.isNight) 0xFF1A2C3B.toInt() else 0xFFDCD3C2.toInt()
+        }
+        c.drawRect(artRect, phBg)
+        val moon = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = palette.accentLine.copy(alpha = 0.42f).toArgb() }
+        c.drawCircle(coverLeft + coverSize * 0.58f, coverTop + coverSize * 0.42f, coverSize * 0.2f, moon)
+    }
+    c.restore()
+
+    // 5. 核心诗句与译文（自动换行居中）
+    val maxTextW = w - 220
+    val mainPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = palette.inkCurrent.toArgb()
+        textSize = if (lyricText.length >= 16) 54f else 64f
+        typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
+        letterSpacing = 0.08f
+    }
+    val mainLayout = StaticLayout.Builder.obtain(lyricText, 0, lyricText.length, mainPaint, maxTextW)
+        .setAlignment(Layout.Alignment.ALIGN_CENTER)
+        .setLineSpacing(18f, 1f)
+        .build()
+    val lyricTop = 890f
+    c.save()
+    c.translate((w - maxTextW) / 2f, lyricTop)
+    mainLayout.draw(c)
+    c.restore()
+
+    var cursorY = lyricTop + mainLayout.height + 34f
+    if (!translation.isNullOrBlank()) {
+        val transPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = palette.inkSub.toArgb()
+            textSize = 32f
+            typeface = Typeface.SERIF
+        }
+        val transLayout = StaticLayout.Builder.obtain(translation, 0, translation.length, transPaint, maxTextW)
+            .setAlignment(Layout.Alignment.ALIGN_CENTER)
+            .setLineSpacing(10f, 1f)
+            .build()
+        c.save()
+        c.translate((w - maxTextW) / 2f, cursorY)
+        transLayout.draw(c)
+        c.restore()
+        cursorY += transLayout.height + 44f
+    }
+
+    // 短横饰线
+    val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = palette.accentLine.toArgb()
+        strokeWidth = 3f
+    }
+    c.drawLine(w / 2f - 42f, cursorY, w / 2f + 42f, cursorY, linePaint)
+
+    // 6. 底部题跋：曲名 · 歌手 + 时辰落款 + 朱砂「清音」印
+    val metaPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = palette.inkSub.toArgb()
+        textSize = 34f
+        typeface = Typeface.SERIF
+        textAlign = Paint.Align.CENTER
+    }
+    val trackMeta = "《${song.title}》 · ${song.artist}"
+    c.drawText(trackMeta.take(36), w / 2f, h - 280f, metaPaint)
+
+    val footPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = palette.inkSubDim.toArgb()
+        textSize = 26f
+        typeface = Typeface.SERIF
+        textAlign = Paint.Align.CENTER
+    }
+    val timeLabel = com.sonance.player.data.poeticTimeOfDayLabel()
+    c.drawText("$timeLabel · 山水有清音", w / 2f, h - 220f, footPaint)
+
+    // 朱砂方印
+    val sealRect = RectF(w - 190f, h - 280f, w - 122f, h - 212f)
+    val sealFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = palette.sealRed.toArgb() }
+    c.save()
+    c.rotate(-6f, sealRect.centerX(), sealRect.centerY())
+    c.drawRoundRect(sealRect, 10f, 10f, sealFill)
+    val sealText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFFFBF6EC.toInt()
+        textSize = 24f
+        typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
+        textAlign = Paint.Align.CENTER
+    }
+    c.drawText("清音", sealRect.centerX(), sealRect.centerY() + 9f, sealText)
+    c.restore()
+
+    // 写入系统相册 Pictures/Sonance
+    return try {
+        val safeName = song.title.replace(Regex("[\\\\/:*?\"<>|]"), "_").take(24)
+        val fileName = "诗笺_${safeName}_${System.currentTimeMillis() % 10000}.png"
+        val values = ContentValues().apply {
+            put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
+            put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/Sonance")
+                put(MediaStore.Images.Media.IS_PENDING, 1)
+            }
+        }
+        val resolver = context.contentResolver
+        val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return false
+        resolver.openOutputStream(uri)?.use { out ->
+            bmp.compress(Bitmap.CompressFormat.PNG, 96, out)
+        } ?: return false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            values.clear()
+            values.put(MediaStore.Images.Media.IS_PENDING, 0)
+            resolver.update(uri, values, null, null)
+        }
+        true
+    } catch (_: Throwable) {
+        false
+    } finally {
+        bmp.recycle()
+    }
 }

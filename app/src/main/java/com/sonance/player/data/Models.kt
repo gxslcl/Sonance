@@ -262,15 +262,41 @@ enum class PlayerSwitchMotion(val id: String, val label: String, val hint: Strin
 }
 
 /**
+ * 「宣纸诗画」主题专属切歌动效（仅在宣纸诗画播放主界面生效，契合纸、墨、卷、岚的东方书画气韵）。
+ */
+enum class InkSwitchMotion(val id: String, val label: String, val hint: String) {
+    SCROLL_MIST("scroll_mist", "展卷墨雾", "外框稳重微呼吸，画芯以宽柔水墨雾边揭幕换画"),
+    PAPER_PEEL("paper_peel", "翻笺轻揭", "旧画轻掀微倾飘落，底层新画如宣纸画册般温润浮升"),
+    CLOUD_WASH("cloud_wash", "云岚化景", "画框纹丝不动，薄岚斜掠过画心，新画润墨显影");
+
+    companion object {
+        fun fromId(id: String?): InkSwitchMotion =
+            entries.firstOrNull { it.id == id } ?: SCROLL_MIST
+    }
+}
+
+/**
  * 普通播放主界面布局样式：经典样式 vs 封面墙样式。
  */
 enum class PlayerLayoutStyle(val id: String, val label: String, val hint: String) {
     CLASSIC("classic", "经典样式", "大封面居中 · 完整三行歌名与底部音量条"),
-    COVER_WALL("cover_wall", "封面墙样式", "黑胶封套封面 · 常驻滚动歌词 · 极简通透播控");
+    COVER_WALL("cover_wall", "封面墙样式", "黑胶封套封面 · 常驻滚动歌词 · 极简通透播控"),
+    INK_SCROLL("ink_scroll", "宣纸诗画", "装裱圆角画芯 · 活水远山 · 琴弦游丝进度与润墨歌词");
 
     companion object {
         fun fromId(id: String?): PlayerLayoutStyle =
             entries.firstOrNull { it.id == id } ?: CLASSIC
+    }
+}
+
+/** 时辰微意落款（按当前自然时间返回两字诗意提示）。 */
+fun poeticTimeOfDayLabel(): String {
+    val hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
+    return when (hour) {
+        in 5..8 -> "晨露"
+        in 9..16 -> "清昼"
+        in 17..19 -> "暮霞"
+        else -> "夜阑"
     }
 }
 

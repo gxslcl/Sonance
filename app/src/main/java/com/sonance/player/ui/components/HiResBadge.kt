@@ -15,11 +15,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import java.util.Locale
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -42,6 +44,256 @@ import com.sonance.player.data.Song
 import com.sonance.player.data.formatSize
 import com.sonance.player.ui.theme.HiResBadgeSize
 import com.sonance.player.ui.theme.LocalSkin
+
+/**
+ * 封面右下角音质分级档位（同时覆盖在线流与本地/已下载音频文件）。
+ */
+enum class AudioQualityTier {
+    HI_RES,
+    SQ,
+    HQ,
+    STANDARD,
+    TRIAL
+}
+
+/** 音质徽章展示信息：[tier] 决定专属视觉样式，[subLabel] 为徽章副标，[detailLabel] 为题跋落款完整文案。 */
+@Immutable
+data class AudioQualityBadgeInfo(
+    val tier: AudioQualityTier,
+    val primaryLabel: String,
+    val subLabel: String,
+    val detailLabel: String
+)
+
+/** 在线音质标签分类纯函数（供 UI 与单测共用）。 */
+internal fun classifyOnlineQualityBadge(label: String?): AudioQualityBadgeInfo? {
+    val clean = label?.trim().orEmpty()
+    if (clean.isEmpty()) return null
+    val raw = clean.lowercase(Locale.ROOT)
+    return when {
+        raw.contains("试听") -> AudioQualityBadgeInfo(
+            tier = AudioQualityTier.TRIAL,
+            primaryLabel = "试听",
+            subLabel = "PREVIEW",
+            detailLabel = "试听"
+        )
+        raw.contains("hi-res") || raw.contains("hires") || raw.contains("母带") ||
+            raw.contains("臻品") || raw.contains("master") || raw.contains("dsd") ||
+            raw.contains("24bit") || raw.contains("96khz") || raw.contains("192khz") -> AudioQualityBadgeInfo(
+            tier = AudioQualityTier.HI_RES,
+            primaryLabel = "Hi·Res",
+            subLabel = "AUDIO",
+            detailLabel = clean
+        )
+        raw.contains("无损") || raw.contains("flac") || raw.contains("sq") ||
+            raw.contains("lossless") || raw.contains("alac") || raw.contains("wav") -> AudioQualityBadgeInfo(
+            tier = AudioQualityTier.SQ,
+            primaryLabel = "SQ",
+            subLabel = if (raw.contains("flac")) "FLAC" else "无损",
+            detailLabel = if (clean == "SQ") "SQ 无损" else clean
+        )
+        raw.contains("320") || raw.contains("hq") || raw.contains("极高") ||
+            raw.contains("高品") || raw.contains("256") -> AudioQualityBadgeInfo(
+            tier = AudioQualityTier.HQ,
+            primaryLabel = "HQ",
+            subLabel = when {
+                raw.contains("320") -> "320K"
+                raw.contains("256") -> "256K"
+                else -> "极高"
+            },
+            detailLabel = clean
+        )
+        else -> {
+            val shortTag = when {
+                raw.contains("192") -> "192K"
+                raw.contains("128") -> "128K"
+                else -> clean.take(6).uppercase(Locale.ROOT)
+            }
+            AudioQualityBadgeInfo(
+                tier = AudioQualityTier.STANDARD,
+                primaryLabel = shortTag,
+                subLabel = "标准",
+                detailLabel = clean
+            )
+        }
+    }
+}
+
+/** 本地 / 已下载音频技术规格分类纯函数（供 UI 与单测共用）。 */
+internal fun classifyLocalQualityBadge(song: Song, spec: AudioTechSpec?): AudioQualityBadgeInfo {
+    val ext = HiResQuality.extractExtension(song.displayName)
+    val fmt = (spec?.formatLabel?.takeIf { it.isNotBlank() && it != "未知" }
+        ?: HiResQuality.inferFormatLabel(song.displayName, spec?.mimeType)).ifBlank { "AUDIO" }
+    val isDsd = ext == "dsf" || ext == "dff" || fmt.equals("DSD", ignoreCase = true)
+    val isLossless = spec?.isLossless ?: HiResQuality.isLosslessExtension(song.displayName)
+    val sr = spec?.sampleRateHz ?: 0
+    val bd = spec?.bitDepth ?: 0
+    val kbps = when {
+        spec != null && spec.bitrateBps > 0 -> (spec.bitrateBps + 500) / 1000
+        song.durationMs >= 5_000L && song.sizeBytes > 0L -> ((song.sizeBytes * 8L) / song.durationMs).toInt()
+        else -> 0
+    }
+    return when {
+        isDsd || (isLossless && (sr >= 88_200 || bd >= 24)) || sr >= 88_200 -> AudioQualityBadgeInfo(
+            tier = AudioQualityTier.HI_RES,
+            primaryLabel = "Hi·Res",
+            subLabel = "AUDIO",
+            detailLabel = spec?.summarySpecText() ?: "Hi-Res $fmt"
+        )
+        isLossless -> AudioQualityBadgeInfo(
+            tier = AudioQualityTier.SQ,
+            primaryLabel = "SQ",
+            subLabel = fmt.take(4),
+            detailLabel = spec?.summarySpecText() ?: "SQ $fmt"
+        )
+        kbps >= 250 -> AudioQualityBadgeInfo(
+            tier = AudioQualityTier.HQ,
+            primaryLabel = "HQ",
+            subLabel = if (kbps >= 300) "320K" else "${kbps}K",
+            detailLabel = if (kbps > 0) "${kbps}k $fmt" else "HQ $fmt"
+        )
+        else -> AudioQualityBadgeInfo(
+            tier = AudioQualityTier.STANDARD,
+            primaryLabel = if (kbps in 64..249) "${kbps}K" else fmt.take(4),
+            subLabel = fmt.take(4),
+            detailLabel = if (kbps > 0) "${kbps}k $fmt" else fmt
+        )
+    }
+}
+
+/**
+ * 统一解析当前曲目的音质分级徽章（在线播放与本地/已下载文件均生效）。
+ * - 在线流优先读真实流音质标签；若已下载到本地文件（`isLocal` 或 `content://` / `file://` URI）
+ *   则异步探测真实音频轨头并缓存，下载成功后绝不消失。
+ */
+@Composable
+fun rememberAudioQualityBadge(song: Song, streamQuality: String?): AudioQualityBadgeInfo? {
+    val context = LocalContext.current
+    val isLocalUri = song.isLocal || song.uri.scheme == "content" || song.uri.scheme == "file"
+
+    if (!song.isLocal) {
+        val onlineLabel = streamQuality ?: remember(song.source, song.remoteId) {
+            song.remoteId?.let { rid -> OnlineSources.byId(song.source)?.streamQualityLabel(rid) }
+        }
+        val onlineBadge = remember(onlineLabel) { classifyOnlineQualityBadge(onlineLabel) }
+        if (onlineBadge != null) return onlineBadge
+        if (!isLocalUri) return null
+    }
+
+    var spec by remember(song.id, song.sizeBytes, song.uri) {
+        mutableStateOf<AudioTechSpec?>(HiResQuality.peekAudioTechSpec(song))
+    }
+    LaunchedEffect(song.id, song.sizeBytes, song.uri) {
+        if (spec == null) {
+            spec = HiResQuality.probeAudioTechSpec(context, song)
+        }
+    }
+    return remember(song.id, song.displayName, song.sizeBytes, song.durationMs, spec) {
+        classifyLocalQualityBadge(song, spec)
+    }
+}
+
+/**
+ * 分级音质徽章组件：
+ * - [AudioQualityTier.HI_RES] → 经典黑金 JAS「Hi·Res AUDIO」小金标；
+ * - [AudioQualityTier.SQ] → 墨翠鎏金「SQ · FLAC / 无损」无损印章；
+ * - [AudioQualityTier.HQ] → 青黛银边「HQ · 320K」高品质印章；
+ * - [AudioQualityTier.STANDARD] / [AudioQualityTier.TRIAL] → 素墨微印（128K / 192K / MP3 / 试听）。
+ * 统一受设置中的「小金标尺寸」（[badgeSize]）等比缩放控制。
+ */
+@Composable
+fun TieredAudioQualityBadge(
+    info: AudioQualityBadgeInfo,
+    badgeSize: HiResBadgeSize = HiResBadgeSize.MEDIUM,
+    modifier: Modifier = Modifier
+) {
+    if (info.tier == AudioQualityTier.HI_RES) {
+        HiResGoldBadge(badgeSize = badgeSize, modifier = modifier)
+        return
+    }
+    val fontScale = LocalDensity.current.fontScale.coerceAtLeast(0.8f)
+    val scale = badgeSize.badgeDp / 24f
+    val sealShape = RoundedCornerShape((3.5f * scale).dp)
+
+    val (bgTop, bgBot, borderCol, primaryCol, subCol) = when (info.tier) {
+        AudioQualityTier.SQ -> listOf(
+            Color(0xFF1A2A24),
+            Color(0xFF0E1714),
+            Color(0xFFE8C06A).copy(alpha = 0.80f),
+            Color(0xFFF6D68A),
+            Color(0xFFC3DFD3)
+        )
+        AudioQualityTier.HQ -> listOf(
+            Color(0xFF182430),
+            Color(0xFF0E161E),
+            Color(0xFF8AB8B2).copy(alpha = 0.78f),
+            Color(0xFFE2F2EF),
+            Color(0xFF9AC5BF)
+        )
+        AudioQualityTier.TRIAL -> listOf(
+            Color(0xFF2B1C1A),
+            Color(0xFF1A1110),
+            Color(0xFFD98778).copy(alpha = 0.72f),
+            Color(0xFFF6C8BE),
+            Color(0xFFD69F94)
+        )
+        else -> listOf(
+            Color(0xFF22201D),
+            Color(0xFF141311),
+            Color(0xFFCFC3B0).copy(alpha = 0.52f),
+            Color(0xFFE6DDD0),
+            Color(0xFFB5AA9A)
+        )
+    }
+
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape((4.5f * scale).dp))
+            .background(Color(0xFF100B0F).copy(alpha = 0.42f))
+            .padding((2f * scale).dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .size((24f * scale).dp)
+                .clip(sealShape)
+                .background(Brush.verticalGradient(listOf(bgTop, bgBot)))
+                .border((0.8f * scale).dp, borderCol, sealShape)
+                .padding(horizontal = (1.5f * scale).dp, vertical = (1.5f * scale).dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Text(
+                text = info.primaryLabel,
+                color = primaryCol,
+                fontSize = (if (info.primaryLabel.length <= 2) 8.4f else 6.2f).let { (it * scale / fontScale).sp },
+                lineHeight = (8.8f * scale / fontScale).sp,
+                fontWeight = FontWeight.ExtraBold,
+                fontFamily = FontFamily.SansSerif,
+                letterSpacing = (-0.2f * scale).sp,
+                maxLines = 1,
+                softWrap = false
+            )
+            Box(
+                modifier = Modifier
+                    .padding(vertical = (1.1f * scale).dp)
+                    .fillMaxWidth(0.72f)
+                    .size(height = (0.6f * scale).dp, width = (16f * scale).dp)
+                    .background(borderCol.copy(alpha = 0.55f))
+            )
+            Text(
+                text = info.subLabel,
+                color = subCol,
+                fontSize = (4.6f * scale / fontScale).sp,
+                lineHeight = (5.0f * scale / fontScale).sp,
+                fontWeight = FontWeight.Bold,
+                fontFamily = FontFamily.SansSerif,
+                letterSpacing = (0.2f * scale).sp,
+                maxLines = 1,
+                softWrap = false
+            )
+        }
+    }
+}
 
 /**
  * 解析当前歌是否应该在封面上点亮「Hi-Res AUDIO」小金标。

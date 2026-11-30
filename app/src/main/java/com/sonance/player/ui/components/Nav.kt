@@ -36,6 +36,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.sonance.player.data.LibraryTab
 import com.sonance.player.ui.icon.SonanceIcons
 import com.sonance.player.ui.isCompactLandscapePhone
@@ -503,6 +504,11 @@ fun AppTopBar(
                         else AppIcons.byId(AppIcons.DEFAULT_ID).bgColor
                     )
                     .then(
+                        if (skin.inkTheme) {
+                            Modifier.border(0.8.dp, skin.border, RoundedCornerShape(8.dp))
+                        } else Modifier
+                    )
+                    .then(
                         if (titleDoubleTap != null) {
                             Modifier.clickable(onClick = titleDoubleTap)
                         } else {
@@ -546,7 +552,12 @@ fun AppTopBar(
                 if (showTitle) {
                     Text(
                         text = title,
-                        style = if (dense) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge,
+                        style = (if (dense) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge).let { st ->
+                            if (skin.inkTheme) st.copy(
+                                fontFamily = androidx.compose.ui.text.font.FontFamily.Serif,
+                                letterSpacing = 1.sp
+                            ) else st
+                        },
                         fontWeight = FontWeight.Bold,
                         color = skin.text,
                         maxLines = 1,
@@ -579,7 +590,12 @@ fun AppTopBar(
                 if (title.isNotBlank()) {
                     Text(
                         text = title,
-                        style = if (dense) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge,
+                        style = (if (dense) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge).let { st ->
+                            if (skin.inkTheme) st.copy(
+                                fontFamily = androidx.compose.ui.text.font.FontFamily.Serif,
+                                letterSpacing = 1.sp
+                            ) else st
+                        },
                         fontWeight = FontWeight.Bold,
                         color = skin.text,
                         maxLines = 1,

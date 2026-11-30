@@ -41,8 +41,10 @@ import com.sonance.player.data.GlowTransition
 import com.sonance.player.data.InkLyricVariant
 import com.sonance.player.data.InkPaperTheme
 import com.sonance.player.data.LyricStyle
+import com.sonance.player.data.poeticTimeOfDayLabel
 import com.sonance.player.data.MotionFeel
 import com.sonance.player.data.PageTransitionStyle
+import com.sonance.player.data.InkSwitchMotion
 import com.sonance.player.data.PlayerLayoutStyle
 import com.sonance.player.data.PlayerSheetStyle
 import com.sonance.player.data.PlayerSwitchMotion
@@ -2571,6 +2573,36 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
         prefs.lyricsFontSizeSp = lyricsFontSizeSp
     }
 
+    /** 播放主界面封面下方内嵌歌词字号（独立于全屏歌词字号） */
+    var playerCoverLyricFontSizeSp by mutableIntStateOf(prefs.playerCoverLyricFontSizeSp)
+        private set
+
+    fun changePlayerCoverLyricFontSize(value: Int) {
+        playerCoverLyricFontSizeSp = value.coerceIn(
+            Prefs.MIN_PLAYER_COVER_LYRIC_FONT,
+            Prefs.MAX_PLAYER_COVER_LYRIC_FONT
+        )
+        prefs.playerCoverLyricFontSizeSp = playerCoverLyricFontSizeSp
+    }
+
+    /** 「宣纸诗画」播放主界面专属切歌动效 */
+    var inkSwitchMotion by mutableStateOf(prefs.inkSwitchMotion)
+        private set
+
+    fun changeInkSwitchMotion(value: InkSwitchMotion) {
+        inkSwitchMotion = value
+        prefs.inkSwitchMotion = value
+    }
+
+    /** 全局屏幕常亮（不锁屏），默认关闭 */
+    var keepScreenOn by mutableStateOf(prefs.keepScreenOn)
+        private set
+
+    fun changeKeepScreenOn(value: Boolean) {
+        keepScreenOn = value
+        prefs.keepScreenOn = value
+    }
+
     // ===== 歌词页背景玻璃 =====
 
     var glassStyle by mutableStateOf(GlassStyle.of(prefs.glassStyle))
@@ -2929,13 +2961,22 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
         prefs.playBtnColorMode = value
     }
 
-    /** 播放/暂停按钮形态（水滴按钮 vs 普通按钮） */
+    /** 播放主界面播放/暂停按钮形态（水滴按钮 vs 普通按钮） */
     var playBtnShape by mutableStateOf(prefs.playBtnShape)
         private set
 
     fun changePlayBtnShape(value: PlayButtonShape) {
         playBtnShape = value
         prefs.playBtnShape = value
+    }
+
+    /** 悬浮卡片 / 底部迷你播放器播放按钮形态（可与播放主界面独立设置） */
+    var miniPlayBtnShape by mutableStateOf(prefs.miniPlayBtnShape)
+        private set
+
+    fun changeMiniPlayBtnShape(value: PlayButtonShape) {
+        miniPlayBtnShape = value
+        prefs.miniPlayBtnShape = value
     }
 
     /** 图标样式：0=经典 1=液态 2=极简（与 Prefs.playBtnIconStyle 对应） */
@@ -4498,6 +4539,21 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
             miniPlayerStyle = MiniPlayerStyle.FLOAT
             prefs.miniPlayerStyle = MiniPlayerStyle.FLOAT.ordinal
         }
+        // 宣纸国风旗舰主题（生宣素笺 / 磁青洒金）：一键联动全套播放页、诗笺歌词、水墨律动与书签悬浮条
+        if (value.inkTheme) {
+            playerLayoutStyle = PlayerLayoutStyle.INK_SCROLL
+            prefs.playerLayoutStyle = PlayerLayoutStyle.INK_SCROLL.id
+            lyricsStyle = LyricStyle.INK_SCROLL
+            prefs.lyricsStyle = LyricStyle.INK_SCROLL
+            lyricsInkPaper = InkPaperTheme.FOLLOW_SKIN
+            prefs.lyricsInkPaper = InkPaperTheme.FOLLOW_SKIN
+            miniPlayerStyle = MiniPlayerStyle.FLOAT
+            prefs.miniPlayerStyle = MiniPlayerStyle.FLOAT.ordinal
+            val curViz = com.sonance.player.ui.components.VizStyle.entries.getOrNull(prefs.vizStyle)
+            if (curViz == null || !curViz.isInkStyle) {
+                prefs.vizStyle = com.sonance.player.ui.components.VizStyle.INK_MOUNTAIN.ordinal
+            }
+        }
         // 桌面小组件也跟着换色。它在**另一个进程上下文**里渲染，
         // 不会自己感知到皮肤变了，必须应用侧把颜色写过去并请求重画。
         val app = getApplication<Application>()
@@ -4511,8 +4567,11 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
         )
         if (announce) {
             showToast(
-                if (value.glass != null) "已切换皮肤 · ${value.name}（含玻璃背景）"
-                else "已切换皮肤 · ${value.name}"
+                when {
+                    value.inkTheme -> "${poeticTimeOfDayLabel()} · 已切换宣纸国风「${value.name}」"
+                    value.glass != null -> "已切换皮肤 · ${value.name}（含玻璃背景）"
+                    else -> "已切换皮肤 · ${value.name}"
+                }
             )
         }
     }

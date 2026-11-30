@@ -41,6 +41,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.sonance.player.data.Album
 import com.sonance.player.data.Artist
 import com.sonance.player.data.MusicFolder
@@ -132,18 +133,27 @@ fun SongRow(
     }
 
     val thumb = (if (compact) 38.dp else 44.dp) * coverScale
+    val targetRowBg = when {
+        selected -> skin.accent.copy(alpha = 0.14f)
+        isCurrent -> skin.accentGlow
+        else -> Color.Transparent
+    }
+    val rowBg by androidx.compose.animation.animateColorAsState(
+        targetValue = targetRowBg,
+        animationSpec = androidx.compose.animation.core.tween(240, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+        label = "songRowBg"
+    )
+    val titleColor by androidx.compose.animation.animateColorAsState(
+        targetValue = if (isCurrent) skin.accent else skin.text,
+        animationSpec = androidx.compose.animation.core.tween(240, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+        label = "songRowTitle"
+    )
 
     Row(
         modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(8.dp))
-            .background(
-                when {
-                    selected -> skin.accent.copy(alpha = 0.14f)
-                    isCurrent -> skin.accentGlow
-                    else -> Color.Transparent
-                }
-            )
+            .background(rowBg)
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = if (!selectionMode) longPressActions else null
@@ -151,6 +161,27 @@ fun SongRow(
             .padding(horizontal = if (compact) 8.dp else 10.dp, vertical = if (compact) 8.dp else 9.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        // 宣纸国风主题：正在播放的曲目左侧柔滑浮现一道 2.5dp 青绿/泥金竖笔标
+        androidx.compose.animation.AnimatedVisibility(
+            visible = skin.inkTheme && isCurrent,
+            enter = androidx.compose.animation.expandHorizontally(
+                androidx.compose.animation.core.tween(220, easing = androidx.compose.animation.core.FastOutSlowInEasing)
+            ) + androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(220)),
+            exit = androidx.compose.animation.shrinkHorizontally(
+                androidx.compose.animation.core.tween(180, easing = androidx.compose.animation.core.FastOutSlowInEasing)
+            ) + androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(180))
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier
+                        .width(2.5.dp)
+                        .height(if (compact) 20.dp else 24.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(skin.accent)
+                )
+                Spacer(Modifier.width(7.dp))
+            }
+        }
         if (showIndex) {
             val numStr = (index + 1).toString()
             val indexWidth = when {
@@ -181,12 +212,25 @@ fun SongRow(
             Spacer(Modifier.width(8.dp))
         }
 
+        val thumbCorner = (if (compact) 6.dp else 7.dp) * coverScale
+        val inkSealRed = if (skin.isLight) Color(0xFFB83B2C) else Color(0xFFDE5C4C)
+        val thumbBorderColor by androidx.compose.animation.animateColorAsState(
+            targetValue = if (skin.inkTheme && isCurrent) skin.accent.copy(alpha = 0.62f) else skin.border,
+            animationSpec = androidx.compose.animation.core.tween(240),
+            label = "songThumbBorder"
+        )
         CoverArt(
             albumId = song.albumId,
             seed = song.album + song.artist,
-            modifier = Modifier.size(thumb),
+            modifier = Modifier
+                .size(thumb)
+                .then(
+                    if (skin.inkTheme) {
+                        Modifier.border(if (isCurrent) 1.dp else 0.5.dp, thumbBorderColor, RoundedCornerShape(thumbCorner))
+                    } else Modifier
+                ),
             // 圆角跟着封面等比走：2 倍大还挂 6dp 小圆角会显得很方
-            cornerRadius = (if (compact) 6.dp else 7.dp) * coverScale,
+            cornerRadius = thumbCorner,
             // 解码尺寸也要跟着放大，否则 2 倍下拿到的是一张被拉糊的 200px 小图
             sizePx = (200 * coverScale).toInt(),
             sourceUri = song.uri,
@@ -197,14 +241,41 @@ fun SongRow(
         Spacer(Modifier.width(12.dp))
 
         Column(Modifier.weight(1f)) {
-            Text(
-                text = song.title,
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Medium,
-                color = if (isCurrent) skin.accent else skin.text,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = skin.inkTheme && isCurrent,
+                    enter = androidx.compose.animation.expandHorizontally(
+                        androidx.compose.animation.core.tween(220, easing = androidx.compose.animation.core.FastOutSlowInEasing)
+                    ) + androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(220)),
+                    exit = androidx.compose.animation.shrinkHorizontally(
+                        androidx.compose.animation.core.tween(180, easing = androidx.compose.animation.core.FastOutSlowInEasing)
+                    ) + androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(180))
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            Modifier
+                                .size(5.dp)
+                                .clip(androidx.compose.foundation.shape.CircleShape)
+                                .background(inkSealRed)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                    }
+                }
+                Text(
+                    text = song.title,
+                    style = MaterialTheme.typography.titleSmall.let { st ->
+                        if (skin.inkTheme) st.copy(
+                            fontFamily = androidx.compose.ui.text.font.FontFamily.Serif,
+                            letterSpacing = 0.4.sp
+                        ) else st
+                    },
+                    fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Medium,
+                    color = titleColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+            }
             Spacer(Modifier.height(2.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
@@ -250,13 +321,20 @@ fun SongRow(
             }
         } else {
             // 收藏心形常驻：未收藏空心 / 已收藏实心。
-            // 它是对"收藏"这个高频动作的唯一常驻入口，也让行尾保持对称。
+            // 宣纸主题下用鲜明朱砂红标记已收藏，未收藏呈淡墨灰，扫一眼即可秒辨。
+            val favRed = if (skin.isLight) Color(0xFFB83B2C) else Color(0xFFDE5C4C)
+            val heartTint = when {
+                skin.inkTheme && isFavorite -> favRed
+                skin.inkTheme -> skin.textMuted.copy(alpha = 0.45f)
+                isFavorite -> skin.accent
+                else -> skin.textMuted
+            }
             IconAction(
                 icon = if (isFavorite) SonanceIcons.HeartFilled else SonanceIcons.Heart,
                 contentDescription = "收藏",
                 onClick = onToggleFavorite,
                 iconSize = 17.dp,
-                tint = if (isFavorite) skin.accent else skin.textMuted
+                tint = heartTint
             )
         }
 

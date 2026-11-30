@@ -414,13 +414,25 @@ fun SongList(
                     // 细分隔线：**左右各缩 12dp**，不顶到屏幕边 —— 顶满会变成
                     // "表格线"，把列表切成一条条格子，反而更乱。
                     // 最后一行不画，免得列表底部多一条悬空的线。
-                    if (rowStyle == ListRowStyle.DIVIDER && index < songs.lastIndex) {
+                    if ((rowStyle == ListRowStyle.DIVIDER || skin.inkTheme) && index < songs.lastIndex) {
                         Box(
                             Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 12.dp)
+                                .padding(start = if (skin.inkTheme) 62.dp else 12.dp, end = 12.dp)
                                 .height(0.6.dp)
-                                .background(skin.border.copy(alpha = if (dense) 0.5f else 0.65f))
+                                .background(
+                                    if (skin.inkTheme) {
+                                        androidx.compose.ui.graphics.Brush.horizontalGradient(
+                                            0.0f to skin.border,
+                                            0.78f to skin.border,
+                                            1.0f to Color.Transparent
+                                        )
+                                    } else {
+                                        androidx.compose.ui.graphics.SolidColor(
+                                            skin.border.copy(alpha = if (dense) 0.5f else 0.65f)
+                                        )
+                                    }
+                                )
                         )
                     }
                 }
@@ -1957,7 +1969,12 @@ fun LibraryPagerScreen(
         val base = cur - Math.floorMod(cur, n)
         val target = listOf(base + idx - n, base + idx, base + idx + n)
             .minByOrNull { kotlin.math.abs(it - cur) } ?: return@LaunchedEffect
-        if (target != cur) pagerState.animateScrollToPage(target)
+        if (target != cur) {
+            pagerState.animateScrollToPage(
+                page = target,
+                animationSpec = tween(durationMillis = 280, easing = androidx.compose.animation.core.FastOutSlowInEasing)
+            )
+        }
     }
     // 滑动落定 → 回写 tab。用 settledPage 而不是 currentPage：
     // 后者在拖拽过程中就变，会让顶栏标题在手指还没松时就来回跳。
@@ -2789,8 +2806,17 @@ private fun LetterIndexBar(
                 .width(28.dp)
                 .clip(RoundedCornerShape(14.dp))
                 .background(
-                    if (pressed) skin.accent.copy(alpha = 0.14f)
-                    else skin.surface3.copy(alpha = 0.34f)
+                    when {
+                        skin.inkTheme && pressed -> skin.accent.copy(alpha = 0.16f)
+                        skin.inkTheme && skin.isLight -> Color(0xFFFCF8F0).copy(alpha = 0.56f)
+                        skin.inkTheme -> Color(0xFF13202C).copy(alpha = 0.54f)
+                        pressed -> skin.accent.copy(alpha = 0.14f)
+                        else -> skin.surface3.copy(alpha = 0.34f)
+                    }
+                )
+                .then(
+                    if (skin.inkTheme) Modifier.border(0.6.dp, skin.border, RoundedCornerShape(14.dp))
+                    else Modifier
                 )
         ) {
             // 当前字母高亮格常驻显示（拖动时跟手，松手或列表滚动时也始终保留在当前字母上）
@@ -2822,6 +2848,7 @@ private fun LetterIndexBar(
                         Text(
                             text = ch.toString(),
                             fontSize = 10.sp,
+                            fontFamily = if (skin.inkTheme) androidx.compose.ui.text.font.FontFamily.Serif else null,
                             fontWeight = if (lit) FontWeight.Bold else FontWeight.Normal,
                             color = when {
                                 lit -> skin.accent
@@ -2840,6 +2867,17 @@ private fun LetterIndexBar(
         if (indicatorAlpha > 0f) {
             val ch = picked
             if (ch != null) {
+                val sealShape = RoundedCornerShape(if (skin.inkTheme) 12.dp else 18.dp)
+                val sealBg = when {
+                    skin.inkTheme && skin.isLight -> Color(0xFFB83B2C).copy(alpha = 0.94f)
+                    skin.inkTheme -> Color(0xFF1D3442).copy(alpha = 0.95f)
+                    else -> skin.accent.copy(alpha = 0.95f)
+                }
+                val sealFg = when {
+                    skin.inkTheme && skin.isLight -> Color(0xFFFCF7EE)
+                    skin.inkTheme -> Color(0xFFE7C27E)
+                    else -> skin.onAccent
+                }
                 Box(
                     Modifier
                         .align(Alignment.TopStart)
@@ -2851,8 +2889,12 @@ private fun LetterIndexBar(
                         }
                         .size(60.dp)
                         .graphicsLayer { alpha = indicatorAlpha }
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(skin.accent.copy(alpha = 0.95f))
+                        .clip(sealShape)
+                        .background(sealBg)
+                        .then(
+                            if (skin.inkTheme) Modifier.border(1.dp, sealFg.copy(alpha = 0.45f), sealShape)
+                            else Modifier
+                        )
                         .padding(4.dp),
                     contentAlignment = Alignment.Center
                 ) {
@@ -2860,14 +2902,15 @@ private fun LetterIndexBar(
                         Text(
                             text = ch.toString(),
                             fontSize = 24.sp,
+                            fontFamily = if (skin.inkTheme) androidx.compose.ui.text.font.FontFamily.Serif else null,
                             fontWeight = FontWeight.SemiBold,
-                            color = skin.onAccent,
+                            color = sealFg,
                             maxLines = 1
                         )
                         Text(
                             text = "${sections.counts[ch] ?: 0} 首",
                             fontSize = 9.sp,
-                            color = skin.onAccent.copy(alpha = 0.85f),
+                            color = sealFg.copy(alpha = 0.85f),
                             maxLines = 1
                         )
                     }
@@ -2886,11 +2929,21 @@ private fun LetterIndexBar(
 @Composable
 private fun RandomListenEntry(onClick: () -> Unit, modifier: Modifier = Modifier) {
     val skin = LocalSkin.current
+    val shape = RoundedCornerShape(if (skin.inkTheme) 12.dp else 16.dp)
     Row(
         modifier = modifier
-            .clip(RoundedCornerShape(16.dp))
-            .background(skin.accent.copy(alpha = if (skin.isLight) 0.10f else 0.16f))
-            .border(1.dp, skin.accent.copy(alpha = 0.35f), RoundedCornerShape(16.dp))
+            .clip(shape)
+            .background(
+                if (skin.inkTheme) {
+                    if (skin.isLight) Color(0xFFFCF8F0).copy(alpha = 0.72f)
+                    else Color(0xFF13202C).copy(alpha = 0.72f)
+                } else skin.accent.copy(alpha = if (skin.isLight) 0.10f else 0.16f)
+            )
+            .border(
+                width = if (skin.inkTheme) 0.9.dp else 1.dp,
+                color = if (skin.inkTheme) skin.accent.copy(alpha = 0.42f) else skin.accent.copy(alpha = 0.35f),
+                shape = shape
+            )
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -2904,7 +2957,9 @@ private fun RandomListenEntry(onClick: () -> Unit, modifier: Modifier = Modifier
         )
         Text(
             text = "封面墙",
-            style = MaterialTheme.typography.labelMedium,
+            style = MaterialTheme.typography.labelMedium.let { st ->
+                if (skin.inkTheme) st.copy(fontFamily = androidx.compose.ui.text.font.FontFamily.Serif) else st
+            },
             fontWeight = FontWeight.SemiBold,
             color = skin.accent,
             maxLines = 1
@@ -2930,12 +2985,22 @@ internal fun LibrarySegmented(
     val chipTops = remember(labels.size) { FloatArray(labels.size) }
     val pillColor = skin.accent.copy(alpha = if (skin.isLight) 0.14f else 0.24f)
 
+    val segBg = if (skin.inkTheme) {
+        if (skin.isLight) Color(0xFFEDE4D4).copy(alpha = 0.78f)
+        else Color(0xFF13202C).copy(alpha = 0.74f)
+    } else skin.surface2
+    val inkDotColor = if (skin.isLight) Color(0xFFB83B2C) else Color(0xFFE7C27E)
+
     Row(
         modifier = modifier
             .clip(RoundedCornerShape(12.dp))
             // 用 surface2 而不是 surface：列表页底色是 bg，surface 和它只差一点点，
             // 深色皮肤下几乎看不出这个控件的边界
-            .background(skin.surface2)
+            .background(segBg)
+            .then(
+                if (skin.inkTheme) Modifier.border(0.7.dp, skin.border, RoundedCornerShape(12.dp))
+                else Modifier
+            )
             .padding(3.dp)
             .drawBehind {
                 if (pagePositionProvider == null || labels.isEmpty()) return@drawBehind
@@ -2962,6 +3027,13 @@ internal fun LibrarySegmented(
                         size = Size(width, h0),
                         cornerRadius = corner
                     )
+                    if (skin.inkTheme) {
+                        drawCircle(
+                            color = inkDotColor.copy(alpha = 0.85f),
+                            radius = 1.6.dp.toPx(),
+                            center = Offset(left + width * 0.5f, y0 + h0 - 2.2.dp.toPx())
+                        )
+                    }
                 } else {
                     // 环绕边界（尾页↔首页）：在两端优雅交叉淡化，避免指示条横穿整个控件闪现
                     drawRoundRect(
@@ -2970,13 +3042,29 @@ internal fun LibrarySegmented(
                         size = Size(w0, h0),
                         cornerRadius = corner
                     )
+                    if (skin.inkTheme) {
+                        drawCircle(
+                            color = inkDotColor.copy(alpha = 0.85f * (1f - frac)),
+                            radius = 1.6.dp.toPx(),
+                            center = Offset(x0 + w0 * 0.5f, y0 + h0 - 2.2.dp.toPx())
+                        )
+                    }
                     if (!x1.isNaN() && w1 > 0f && frac > 0.01f) {
+                        val y1 = chipTops.getOrElse(i1) { y0 }
+                        val h1 = chipHeights.getOrElse(i1) { h0 }
                         drawRoundRect(
                             color = pillColor.copy(alpha = pillColor.alpha * frac),
-                            topLeft = Offset(x1, chipTops.getOrElse(i1) { y0 }),
-                            size = Size(w1, chipHeights.getOrElse(i1) { h0 }),
+                            topLeft = Offset(x1, y1),
+                            size = Size(w1, h1),
                             cornerRadius = corner
                         )
+                        if (skin.inkTheme) {
+                            drawCircle(
+                                color = inkDotColor.copy(alpha = 0.85f * frac),
+                                radius = 1.6.dp.toPx(),
+                                center = Offset(x1 + w1 * 0.5f, y1 + h1 - 2.2.dp.toPx())
+                            )
+                        }
                     }
                 }
             },
@@ -2998,15 +3086,28 @@ internal fun LibrarySegmented(
                     // 跟手滑动时由外层 Row.drawBehind 绘制连续滑行胶囊；未传 provider 时保持原背景
                     .background(if (on && pagePositionProvider == null) pillColor else Color.Transparent)
                     .clickable { onSelect(i) }
-                    .padding(horizontal = chipPadH, vertical = 6.dp)
+                    .padding(horizontal = chipPadH, vertical = 6.dp),
+                contentAlignment = Alignment.Center
             ) {
                 Text(
                     text = label,
-                    style = MaterialTheme.typography.labelMedium,
+                    style = MaterialTheme.typography.labelMedium.let { st ->
+                        if (skin.inkTheme) st.copy(fontFamily = androidx.compose.ui.text.font.FontFamily.Serif) else st
+                    },
                     fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
                     color = if (on) skin.accent else skin.textDim,
                     maxLines = 1
                 )
+                if (skin.inkTheme && on && pagePositionProvider == null) {
+                    Box(
+                        Modifier
+                            .align(Alignment.BottomCenter)
+                            .offset(y = 4.dp)
+                            .size(3.dp)
+                            .clip(androidx.compose.foundation.shape.CircleShape)
+                            .background(inkDotColor.copy(alpha = 0.85f))
+                    )
+                }
             }
         }
     }
