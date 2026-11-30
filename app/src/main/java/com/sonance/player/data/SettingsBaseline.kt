@@ -42,6 +42,14 @@ object SettingsBaseline {
     /** 首次启动播种标记；true = 这台设备按基线出厂 */
     const val FLAG_APPLIED = "settings_baseline_applied"
 
+    /** 已应用的基线修订号；当 assets 基线的 revision >= 2 且大于此值时，新装与覆盖更新都会按新基线重置外观/行为偏好一次 */
+    const val FLAG_APPLIED_REV = "settings_baseline_applied_rev"
+
+    data class Bundle(
+        val revision: Int,
+        val settings: Map<String, Any>
+    )
+
     enum class Type { BOOLEAN, INT, FLOAT, LONG, STRING, STRING_SET }
 
     data class Spec(val key: String, val type: Type)
@@ -54,7 +62,17 @@ object SettingsBaseline {
     val specs: List<Spec> = listOf(
         // ---- 皮肤与主题 ----
         Spec("skin_id", Type.STRING),
+        Spec("skin_follow_system", Type.BOOLEAN),
+        Spec("skin_light_id", Type.STRING),
+        Spec("skin_dark_id", Type.STRING),
         Spec("icon_set", Type.INT),
+        Spec("player_layout_style", Type.STRING),
+        Spec("player_switch_motion", Type.STRING),
+        Spec("ink_switch_motion", Type.STRING),
+        Spec("cover_wall_use_real_cover", Type.BOOLEAN),
+        Spec("hires_badge_enabled", Type.BOOLEAN),
+        Spec("hires_badge_size", Type.INT),
+        Spec("player_hide_volume_bar", Type.BOOLEAN),
         Spec("glow_mode", Type.STRING),
         Spec("glow_strength", Type.FLOAT),
         Spec("glow_transition", Type.STRING),
@@ -70,6 +88,11 @@ object SettingsBaseline {
         Spec("app_icon_id", Type.STRING),
         Spec("top_bar_logo_id", Type.STRING),
         Spec("app_display_name", Type.STRING),
+        Spec("top_bar_icon_mode", Type.STRING),
+        Spec("show_view_icon", Type.BOOLEAN),
+        Spec("show_online_icon", Type.BOOLEAN),
+        Spec("show_play_mode_icon", Type.BOOLEAN),
+        Spec("pager_tab_ids", Type.STRING),
 
         // ---- 列表外观 ----
         Spec("sort_field", Type.STRING),
@@ -94,8 +117,22 @@ object SettingsBaseline {
         Spec("play_btn_glow", Type.BOOLEAN),
         Spec("play_btn_color_mode", Type.STRING),
         Spec("play_btn_shape", Type.STRING),
+        Spec("mini_play_btn_shape", Type.STRING),
         Spec("play_btn_icon_style", Type.INT),
         Spec("play_btn_icon_scale", Type.INT),
+        Spec("app_keep_screen_on", Type.BOOLEAN),
+        Spec("open_player_on_launch", Type.BOOLEAN),
+        Spec("auto_play_on_launch", Type.BOOLEAN),
+        Spec("bluetooth_auto_play", Type.BOOLEAN),
+        Spec("allow_mix_with_others", Type.BOOLEAN),
+        Spec("gapless_enabled", Type.BOOLEAN),
+        Spec("crossfade_enabled", Type.BOOLEAN),
+        Spec("crossfade_sec", Type.INT),
+        Spec("play_toast_enabled", Type.BOOLEAN),
+        Spec("shake_next_enabled", Type.BOOLEAN),
+        Spec("shake_screen_off_enabled", Type.BOOLEAN),
+        Spec("shake_pocket_guard_enabled", Type.BOOLEAN),
+        Spec("shake_sensitivity", Type.INT),
         Spec("eq_enabled", Type.BOOLEAN),
         Spec("eq_preset", Type.STRING),
         Spec("eq_custom_bands", Type.STRING),
@@ -111,11 +148,20 @@ object SettingsBaseline {
         Spec("lyrics_font_sp", Type.INT),
         Spec("lyrics_adapt_mode", Type.STRING),
         Spec("lyrics_style", Type.STRING),
+        Spec("lyrics_ink_variant", Type.STRING),
+        Spec("lyrics_ink_paper", Type.STRING),
+        Spec("ink_player_show_lyrics", Type.BOOLEAN),
+        Spec("player_cover_lyric_font_sp", Type.INT),
+        Spec("cover_lyrics_inline", Type.BOOLEAN),
         Spec("lyrics_playbar", Type.BOOLEAN),
         Spec("lyrics_playbar_style", Type.STRING),
         Spec("lyrics_hide_status_bar", Type.BOOLEAN),
+        Spec("lyrics_scroll_haptic", Type.BOOLEAN),
+        Spec("lyrics_keep_screen_on", Type.BOOLEAN),
         Spec("visualizer_hide_status_bar", Type.BOOLEAN),
         Spec("lock_screen_lyrics", Type.BOOLEAN),
+        Spec("car_bluetooth_lyrics", Type.BOOLEAN),
+        Spec("external_lyrics_enabled", Type.BOOLEAN),
 
         // ---- 封面与背景（玻璃）----
         Spec("glass_style", Type.INT),
@@ -137,12 +183,18 @@ object SettingsBaseline {
         Spec("mini_card_opacity", Type.INT),
         Spec("mini_progress_style", Type.INT),
         Spec("mini_show_time", Type.BOOLEAN),
+        Spec("mini_swipe_style", Type.INT),
         Spec("mini_swipe_left_pct", Type.INT),
         Spec("mini_swipe_right_pct", Type.INT),
         Spec("mini_height_scale", Type.INT),
         Spec("mini_cover_scale", Type.INT),
         Spec("mini_float_bottom_dp", Type.INT),
         Spec("mini_float_corner_dp", Type.INT),
+        Spec("mini_float_corner_independent", Type.BOOLEAN),
+        Spec("mini_float_top_corner_dp", Type.INT),
+        Spec("mini_float_bottom_corner_dp", Type.INT),
+        Spec("mini_cover_corner_dp", Type.INT),
+        Spec("mini_float_side_margin_dp", Type.INT),
 
         // ---- 可视化 ----
         Spec("viz_style", Type.INT),
@@ -153,6 +205,7 @@ object SettingsBaseline {
         Spec("viz_bar_width", Type.FLOAT),
         Spec("viz_show_fps", Type.BOOLEAN),
         Spec("viz_show_lyrics", Type.BOOLEAN),
+        Spec("viz_show_controls", Type.BOOLEAN),
         Spec("viz_attack", Type.FLOAT),
         Spec("viz_decay_damping", Type.FLOAT),
         Spec("viz_gravity", Type.FLOAT),
@@ -183,10 +236,18 @@ object SettingsBaseline {
 
     private val specMap: Map<String, Type> = specs.associate { it.key to it.type }
 
-    /** 读 assets 里的基线；文件不存在/格式损坏一律返回空表（不崩）。 */
-    fun load(context: Context): Map<String, Any> = runCatching {
+    /** 读 assets 里的基线（含修订号）；文件不存在/格式损坏一律返回空表（不崩）。 */
+    fun loadBundle(context: Context): Bundle = runCatching {
         context.assets.open(ASSET_NAME).bufferedReader().use { it.readText() }
-    }.mapCatching { parse(JSONObject(it)) }.getOrDefault(emptyMap())
+    }.mapCatching { parseBundle(JSONObject(it)) }.getOrDefault(Bundle(1, emptyMap()))
+
+    /** 读 assets 里的基线；文件不存在/格式损坏一律返回空表（不崩）。 */
+    fun load(context: Context): Map<String, Any> = loadBundle(context).settings
+
+    internal fun parseBundle(root: JSONObject): Bundle {
+        val revision = root.optInt("revision", 1).coerceAtLeast(1)
+        return Bundle(revision, parse(root))
+    }
 
     private fun parse(root: JSONObject): Map<String, Any> {
         val settings = root.optJSONObject("settings") ?: return emptyMap()
@@ -213,6 +274,50 @@ object SettingsBaseline {
             }
         }
         return out
+    }
+
+    /**
+     * 首次启动播种 / 版本化基线覆盖：
+     * - 当 `bundle.revision >= 2` 且本机尚未应用过该修订号（`FLAG_APPLIED_REV < revision`）时：
+     *   无论是**新下载首次安装**还是**老版本覆盖更新**，都先清除白名单内的旧外观/行为偏好，
+     *   再完整写入基线配置，并记录 `FLAG_APPLIED_REV = revision`（之后用户的自定义改动保持独立，不会每次重启重置）；
+     *   收藏、歌单、扫描路径、歌词偏移、播放队列等非白名单用户数据全程不受任何影响。
+     * - 当 `bundle.revision <= 1` 时，保持旧行为（仅首次安装播种，不覆盖老用户）。
+     */
+    fun seedOrUpgrade(sp: SharedPreferences, bundle: Bundle): Boolean {
+        val baseline = bundle.settings
+        if (baseline.isEmpty()) return sp.getBoolean(FLAG_APPLIED, false)
+
+        if (bundle.revision >= 2) {
+            val appliedRev = sp.getInt(FLAG_APPLIED_REV, 0)
+            if (appliedRev >= bundle.revision) {
+                return sp.getBoolean(FLAG_APPLIED, true)
+            }
+            val ed = sp.edit()
+            // 先移除所有白名单内的外观/行为偏好，确保参考机上保持默认值的项也会同步对齐，
+            // 同时绝不碰收藏/歌单/扫描路径/队列等用户数据。
+            for (spec in specs) {
+                ed.remove(spec.key)
+            }
+            for ((key, value) in baseline) {
+                when (value) {
+                    is Boolean -> ed.putBoolean(key, value)
+                    is Int -> ed.putInt(key, value)
+                    is Float -> ed.putFloat(key, value)
+                    is Long -> ed.putLong(key, value)
+                    is String -> ed.putString(key, value)
+                    is Set<*> -> ed.putStringSet(key, value.map { it.toString() }.toSet())
+                }
+            }
+            ed.putBoolean(FLAG_APPLIED, true)
+            ed.putInt(FLAG_APPLIED_REV, bundle.revision)
+            ed.putBoolean("lyrics_font_bumped", true)
+            ed.putBoolean("glass_cleared", true)
+            ed.commit()
+            return true
+        }
+
+        return seedIfFresh(sp, baseline)
     }
 
     /**

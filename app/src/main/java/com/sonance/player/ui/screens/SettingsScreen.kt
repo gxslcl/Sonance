@@ -262,7 +262,7 @@ private val SETTINGS_MODULES = listOf(
     SettingsModule("lyric", SettingsCategory.LYRICS_COVER, "歌词显示与桌面/锁屏",
         "歌词 歌词字号 字号 字体 字体大小 歌词颜色 玻璃 逐字 卡拉OK 繁体转简体 锁屏歌词 蓝牙车载歌词 原子岛 ColorOS 16 兼容模式 车载 " +
             "状态栏歌词扩展 HyperLyric LyricGetter 歌词获取器 桌面歌词 悬浮歌词 桌面歌词背景 桌面歌词字号 " +
-            "歌词页播放器 播放器样式 歌词适配背景 背景玻璃 文字可读性 对比度 歌词页背景玻璃"),
+            "歌词页播放器 播放器样式 律动柱 律动柱页播放控制 律动柱播放控制 上一曲 下一曲 歌词适配背景 背景玻璃 文字可读性 对比度 歌词页背景玻璃"),
     SettingsModule("lyOnline", SettingsCategory.LYRICS_COVER, "在线歌词与缓存",
         "在线歌词 LrcAPI 歌词服务地址 自动获取 清除歌词缓存 源 优先级"),
     SettingsModule("cover", SettingsCategory.LYRICS_COVER, "封面补全与缓存",
@@ -3642,6 +3642,14 @@ private fun LyricsDisplaySettingsSection(vm: SonanceViewModel) {
                 )
             }
         }
+
+        Spacer(Modifier.height(8.dp))
+        SettingsSwitchRow(
+            title = "律动柱页播放控制",
+            subtitle = "在律动柱页面底部显示上一曲、播放/暂停、下一曲三个控制按钮（与全屏歌词页三按钮同款样式）",
+            checked = vm.vizShowControls,
+            onCheckedChange = { vm.changeVizShowControls(it) }
+        )
 
         // ---- 歌词适配背景 ----
         Spacer(Modifier.height(14.dp))

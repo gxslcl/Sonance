@@ -1469,10 +1469,9 @@ private fun PluckedSilkProgressBar(
     val pluckAnim = remember { Animatable(0f) }
 
     val safeDuration = durationMs.coerceAtLeast(1L)
-    val livePos = positionMsProvider().coerceIn(0L, safeDuration)
-    val shownFrac = if (dragging) dragFrac else (livePos.toFloat() / safeDuration).coerceIn(0f, 1f)
-    val shownMs = if (dragging) (dragFrac * safeDuration).toLong() else livePos
     val beadRadius by animateDpAsState(if (dragging) 6.5.dp else 4.8.dp, tween(160), label = "beadR")
+    val bgPath = remember { Path() }
+    val fgPath = remember { Path() }
 
     fun triggerPluck() {
         scope.launch {
@@ -1514,10 +1513,14 @@ private fun PluckedSilkProgressBar(
                     }
                 }
         ) {
+            // 将 positionMsProvider() 读取完全下沉至 Canvas 绘制期，播放中零重组 + 复用 Path 零 GC
             Canvas(Modifier.fillMaxSize()) {
+                val livePos = positionMsProvider().coerceIn(0L, safeDuration)
+                val shownFrac = if (dragging) dragFrac else (livePos.toFloat() / safeDuration).coerceIn(0f, 1f)
                 val cy = size.height / 2f
                 val w = size.width
-                val beadX = (w * shownFrac).coerceIn(beadRadius.toPx(), w - beadRadius.toPx())
+                val beadR = beadRadius.toPx()
+                val beadX = (w * shownFrac).coerceIn(beadR, (w - beadR).coerceAtLeast(beadR))
                 val pluck = pluckAnim.value
                 // 琴弦微震弯曲（松手瞬间阻尼正弦余震）
                 val bowY = if (pluck > 0.01f) {
@@ -1525,29 +1528,27 @@ private fun PluckedSilkProgressBar(
                 } else 0f
 
                 // 底层素丝轨道
-                val bgPath = Path().apply {
-                    moveTo(0f, cy)
-                    quadraticTo(beadX, cy + bowY, w, cy)
-                }
+                bgPath.reset()
+                bgPath.moveTo(0f, cy)
+                bgPath.quadraticTo(beadX, cy + bowY, w, cy)
                 drawPath(bgPath, color = palette.inkBorder, style = Stroke(width = 1.8.dp.toPx(), cap = StrokeCap.Round))
 
                 // 已播青绿/泥金游丝
-                val fgPath = Path().apply {
-                    moveTo(0f, cy)
-                    quadraticTo(beadX * 0.5f, cy + bowY * 0.65f, beadX, cy + bowY * 0.35f)
-                }
+                fgPath.reset()
+                fgPath.moveTo(0f, cy)
+                fgPath.quadraticTo(beadX * 0.5f, cy + bowY * 0.65f, beadX, cy + bowY * 0.35f)
                 drawPath(fgPath, color = palette.accentLine, style = Stroke(width = 2.1.dp.toPx(), cap = StrokeCap.Round))
 
                 // 墨珠柔光与珠体
                 val beadCenter = Offset(beadX, cy + bowY * 0.35f)
                 drawCircle(
                     color = palette.accentLine.copy(alpha = if (dragging) 0.32f else 0.18f),
-                    radius = beadRadius.toPx() * 2.1f,
+                    radius = beadR * 2.1f,
                     center = beadCenter
                 )
                 drawCircle(
                     color = palette.accentLine,
-                    radius = beadRadius.toPx(),
+                    radius = beadR,
                     center = beadCenter
                 )
             }
@@ -1557,10 +1558,11 @@ private fun PluckedSilkProgressBar(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Text(
-                text = formatDuration(shownMs),
-                fontFamily = FontFamily.Monospace,
-                fontSize = 10.sp,
+            InkElapsedTimeText(
+                dragging = dragging,
+                dragFracProvider = { dragFrac },
+                safeDuration = safeDuration,
+                positionMsProvider = positionMsProvider,
                 color = palette.inkSubDim
             )
             Text(
@@ -1571,6 +1573,33 @@ private fun PluckedSilkProgressBar(
             )
         }
     }
+}
+
+@Composable
+private fun InkElapsedTimeText(
+    dragging: Boolean,
+    dragFracProvider: () -> Float,
+    safeDuration: Long,
+    positionMsProvider: () -> Long,
+    color: Color
+) {
+    // 仅在整秒数变化时触发 Text 重组（1Hz 而非 5Hz）；拖动时通过 State 回调即时跟随
+    val elapsedSec by remember(dragging, safeDuration, positionMsProvider) {
+        derivedStateOf {
+            val ms = if (dragging) {
+                (dragFracProvider() * safeDuration).toLong()
+            } else {
+                positionMsProvider().coerceIn(0L, safeDuration)
+            }
+            ms / 1000L
+        }
+    }
+    Text(
+        text = formatDuration(elapsedSec * 1000L),
+        fontFamily = FontFamily.Monospace,
+        fontSize = 10.sp,
+        color = color
+    )
 }
 
 /** 温润墨玉/泥金主播放钮（带「滴墨同心涟漪」，并支持设置中的「水滴按钮」流动形态）与极简播控栏。 */

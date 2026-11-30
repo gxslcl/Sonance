@@ -168,18 +168,13 @@ internal fun rememberButtonOrbit(isPlaying: Boolean): FloatState {
     LaunchedEffect(isPlaying, lifecycleOwner) {
         if (!isPlaying) return@LaunchedEffect
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            var last = withFrameNanos { it }
-            var accNs = 0L
+            var lastMs = android.os.SystemClock.uptimeMillis()
             while (true) {
-                val now = withFrameNanos { it }
-                val dtNs = (now - last).coerceIn(0L, 80_000_000L)
-                last = now
-                accNs += dtNs
-                if (accNs >= 33_000_000L) {
-                    val dt = accNs / 1_000_000_000f
-                    accNs = 0L
-                    angle.floatValue = (angle.floatValue + dt * 360f / 11f) % 360f
-                }
+                kotlinx.coroutines.delay(33L)
+                val nowMs = android.os.SystemClock.uptimeMillis()
+                val dt = (nowMs - lastMs).coerceIn(0L, 120L) / 1000f
+                lastMs = nowMs
+                angle.floatValue = (angle.floatValue + dt * 360f / 11f) % 360f
             }
         }
     }

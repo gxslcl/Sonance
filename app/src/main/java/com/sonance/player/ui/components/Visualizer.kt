@@ -143,10 +143,17 @@ private const val TWO_PI = (2 * PI).toFloat()
 fun VisualizerOverlay(
     song: Song,
     isPlaying: Boolean,
+    controlsPlaying: Boolean = isPlaying,
     positionMs: Long = 0L,
     durationMs: Long,
     prefs: Prefs,
     modifier: Modifier = Modifier,
+    onPrev: () -> Unit = {},
+    onPlayPause: () -> Unit = {},
+    onNext: () -> Unit = {},
+    /** 律动柱页底部是否显示上一曲 / 播放暂停 / 下一曲三按钮 */
+    showControls: Boolean = prefs.vizShowControls,
+    onShowControlsChange: (Boolean) -> Unit = { prefs.vizShowControls = it },
     /** 律动柱页自己的「隐藏状态栏」开关（**只作用于本页**） */
     hideStatusBar: Boolean = false,
     onHideStatusBarChange: (Boolean) -> Unit = {},
@@ -422,13 +429,18 @@ fun VisualizerOverlay(
             )
         }
 
-        // ===== 歌名 / 歌手 / 专辑 + 进度 =====
+        // ===== 歌名 / 歌手 / 专辑 + 进度 + 可选播控三按钮 =====
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(horizontal = 28.dp, vertical = 26.dp),
+                .padding(
+                    start = 28.dp,
+                    end = 28.dp,
+                    top = 20.dp,
+                    bottom = if (showControls) 14.dp else 26.dp
+                ),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
@@ -450,7 +462,7 @@ fun VisualizerOverlay(
                 text = song.title,
                 style = MaterialTheme.typography.headlineMedium,
                 fontWeight = FontWeight.Bold,
-                color = skin.text,
+                color = effectiveSkin.text,
                 textAlign = TextAlign.Center,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
@@ -459,11 +471,11 @@ fun VisualizerOverlay(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Box(Modifier.size(4.dp).background(skin.accent, CircleShape))
+                Box(Modifier.size(4.dp).background(effectiveSkin.accent, CircleShape))
                 Text(
                     text = song.artist,
                     style = MaterialTheme.typography.titleSmall,
-                    color = skin.textDim,
+                    color = effectiveSkin.textDim,
                     textAlign = TextAlign.Center,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -473,7 +485,7 @@ fun VisualizerOverlay(
                 Text(
                     text = song.album,
                     style = MaterialTheme.typography.bodySmall,
-                    color = skin.textMuted,
+                    color = effectiveSkin.textMuted,
                     textAlign = TextAlign.Center,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -484,6 +496,16 @@ fun VisualizerOverlay(
                 positionMsProvider = positionMsProvider ?: { positionMs },
                 durationMs = durationMs
             )
+            if (showControls) {
+                Spacer(Modifier.height(10.dp))
+                LyricsPlayBar(
+                    isPlaying = controlsPlaying,
+                    onPrev = onPrev,
+                    onPlayPause = onPlayPause,
+                    onNext = onNext,
+                    skin = effectiveSkin
+                )
+            }
         }
 
         // ===== 设置面板（保持原主题皮肤，确保弹窗卡片不透明清晰）=====
@@ -496,6 +518,7 @@ fun VisualizerOverlay(
                 mirror = mirror,
                 showFps = showFps,
                 showLyrics = showLyrics,
+                showControls = showControls,
                 colorIndex = colorIndex,
                 barWidth = barWidth,
                 accentPreview = barColor,
@@ -525,6 +548,7 @@ fun VisualizerOverlay(
                     showLyrics = it
                     prefs.vizShowLyrics = it
                 },
+                onShowControls = onShowControlsChange,
                 onColor = {
                     colorIndex = it
                     prefs.vizColorIndex = it
@@ -1355,6 +1379,8 @@ private fun VizSettingsPanel(
     showFps: Boolean,
     /** 歌名上方是否显示一行当前歌词（律动柱页面里那块留白） */
     showLyrics: Boolean,
+    /** 底部是否显示上一曲 / 播放暂停 / 下一曲三个控制按钮 */
+    showControls: Boolean,
     colorIndex: Int,
     barWidth: Float,
     accentPreview: Color,
@@ -1364,6 +1390,7 @@ private fun VizSettingsPanel(
     onMirror: (Boolean) -> Unit,
     onShowFps: (Boolean) -> Unit,
     onShowLyrics: (Boolean) -> Unit,
+    onShowControls: (Boolean) -> Unit,
     onColor: (Int) -> Unit,
     onBarWidth: (Float) -> Unit,
     attack: Float,
@@ -1757,6 +1784,42 @@ private fun VizSettingsPanel(
                             .size(18.dp)
                             .clip(CircleShape)
                             .background(if (showLyrics) skin.onAccent else skin.textDim)
+                    )
+                }
+            }
+
+            // 底部播放控制三按钮（与全屏歌词页三按钮同款）
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column {
+                    Text(
+                        "显示播放控制",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = skin.textMuted
+                    )
+                    Text(
+                        "底部显示上一曲、播放/暂停、下一曲按钮",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = skin.textDim
+                    )
+                }
+                Box(
+                    Modifier
+                        .size(width = 42.dp, height = 24.dp)
+                        .clip(CircleShape)
+                        .background(if (showControls) skin.accent else skin.surface3)
+                        .clickable { onShowControls(!showControls) },
+                    contentAlignment = if (showControls) Alignment.CenterEnd else Alignment.CenterStart
+                ) {
+                    Box(
+                        Modifier
+                            .padding(horizontal = 3.dp)
+                            .size(18.dp)
+                            .clip(CircleShape)
+                            .background(if (showControls) skin.onAccent else skin.textDim)
                     )
                 }
             }

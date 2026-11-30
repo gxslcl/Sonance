@@ -457,8 +457,11 @@ fun MiniPlayer(
             //     全部换成 `tween` + ease-out 曲线，到位就停。
             //
             // 换歌用一个连续运动完成：滑出 → 换歌 → 从另一侧滑入。
-            // 两段同向、中间那一帧卡片在屏外（看不见），所以没有跳变。
-            var dragX by remember { mutableFloatStateOf(0f) }
+            // dragXState 不在组合期解包，只在 graphicsLayer 绘制阶段读取，左右切歌全程零重组、满帧跟手。
+            val dragXState = remember { mutableFloatStateOf(0f) }
+            val isDragging by remember {
+                androidx.compose.runtime.derivedStateOf { kotlin.math.abs(dragXState.floatValue) > 0.5f }
+            }
             var cardW by remember { mutableFloatStateOf(1f) }
             val scope = rememberCoroutineScope()
             // 正在跑的位移动画。新手势按下时取消它 —— 这就是"可打断"
@@ -496,9 +499,9 @@ fun MiniPlayer(
                         // 位移动画：总是先停掉上一条，保证永远只有一条在跑
                         fun slideTo(target: Float, spec: AnimationSpec<Float>) {
                             animJob[0]?.cancel()
-                            val from = dragX
+                            val from = dragXState.floatValue
                             animJob[0] = scope.launch {
-                                animate(from, target, animationSpec = spec) { v, _ -> dragX = v }
+                                animate(from, target, animationSpec = spec) { v, _ -> dragXState.floatValue = v }
                                 animJob[0] = null
                             }
                         }
@@ -518,35 +521,36 @@ fun MiniPlayer(
                                     when (axis) {
                                         1 -> {
                                             val w = cardW
-                                            val pct = if (dragX < 0) leftPctNow.value else rightPctNow.value
+                                            val curX = dragXState.floatValue
+                                            val pct = if (curX < 0) leftPctNow.value else rightPctNow.value
                                             val threshold = w * pct / 100f
                                             val dir = when {
-                                                dragX <= -threshold -> -1
-                                                dragX >= threshold -> 1
+                                                curX <= -threshold -> -1
+                                                curX >= threshold -> 1
                                                 else -> 0
                                             }
                                             if (dir == 0) {
                                                 slideTo(0f, tween(140, easing = FastOutSlowInEasing))
                                             } else {
                                                 animJob[0]?.cancel()
-                                                val outFrom = dragX
+                                                val outFrom = curX
                                                 val out = scope.launch {
                                                     animate(
                                                         outFrom, dir * w * 1.2f,
                                                         animationSpec = tween(100, easing = FastOutLinearInEasing)
-                                                    ) { v, _ -> dragX = v }
+                                                    ) { v, _ -> dragXState.floatValue = v }
                                                 }
                                                 animJob[0] = out
                                                 scope.launch {
                                                     out.join()
                                                     if (out.isCancelled) return@launch
                                                     if (dir < 0) nextNow.value() else prevNow.value()
-                                                    dragX = -dir * w * 1.2f
+                                                    dragXState.floatValue = -dir * w * 1.2f
                                                     val inJob = scope.launch {
                                                         animate(
                                                             -dir * w * 1.2f, 0f,
                                                             animationSpec = tween(170, easing = FastOutSlowInEasing)
-                                                        ) { v, _ -> dragX = v }
+                                                        ) { v, _ -> dragXState.floatValue = v }
                                                     }
                                                     animJob[0] = inJob
                                                 }
@@ -569,7 +573,7 @@ fun MiniPlayer(
                                             axis = 1
                                             animJob[0]?.cancel()
                                             animJob[0] = null
-                                            dragX = (dragX + dx).coerceIn(-cardW * 1.2f, cardW * 1.2f)
+                                            dragXState.floatValue = (dragXState.floatValue + dx).coerceIn(-cardW * 1.2f, cardW * 1.2f)
                                             c.consume()
                                         }
                                         swipeUpNow.value && dy < -slop && abs(dy) > abs(dx) -> {
@@ -582,7 +586,7 @@ fun MiniPlayer(
                                     }
                                 } else if (axis == 1) {
                                     c.consume()
-                                    dragX = (dragX + delta.x).coerceIn(-cardW * 1.2f, cardW * 1.2f)
+                                    dragXState.floatValue = (dragXState.floatValue + delta.x).coerceIn(-cardW * 1.2f, cardW * 1.2f)
                                 } else {
                                     c.consume()
                                     onExpandDeltaNow.value(delta.y)
@@ -591,13 +595,13 @@ fun MiniPlayer(
                         }
                     }
             ) {
-                val isDragging = kotlin.math.abs(dragX) > 0.5f
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .graphicsLayer {
-                            translationX = dragX
-                            val ratio = (kotlin.math.abs(dragX) / cardW).coerceIn(0f, 1.2f)
+                            val curDragX = dragXState.floatValue
+                            translationX = curDragX
+                            val ratio = (kotlin.math.abs(curDragX) / cardW).coerceIn(0f, 1.2f)
                             // 位移越大越淡：槽内模式下更快渐隐融入底座，整卡模式下适度淡出保持卡片完整实体感
                             alpha = if (isSlot) {
                                 (1f - ratio * 1.05f).coerceIn(0f, 1f)
@@ -605,7 +609,7 @@ fun MiniPlayer(
                                 1f - (ratio * 0.72f).coerceIn(0f, 0.72f)
                             }
                             // 滑动产生半透明离屏层时必须按圆角裁剪，避免滑出直角矩形残影
-                            if (isDragging) {
+                            if (kotlin.math.abs(curDragX) > 0.5f) {
                                 this.shape = shape
                                 this.clip = true
                             }

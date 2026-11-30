@@ -316,6 +316,10 @@ fun FullPlayer(
     visualizerHideStatusBar: Boolean = false,
     /** 律动柱页：改「隐藏状态栏」开关 */
     onVisualizerHideStatusBarChange: (Boolean) -> Unit = {},
+    /** 律动柱页底部是否显示播放控制三按钮 */
+    visualizerShowControls: Boolean = true,
+    /** 律动柱页：改「显示播放控制」开关 */
+    onVisualizerShowControlsChange: (Boolean) -> Unit = {},
     /** 把「当前层要不要隐藏状态栏」上报给 Shell 统一落地 */
     onImmersiveChange: (Boolean) -> Unit = {},
     /** 播放页封面的颜色往哪边晕开 */
@@ -917,8 +921,8 @@ fun FullPlayer(
     }
 
     val hostView = LocalView.current
-    // 按需高刷：静止听歌时释放给系统 LTPO / TouchBoost（ColorOS 触摸瞬时拉起 120Hz，无手势延迟），
-    // 仅在切歌 / 晕染淡化 / 分页滑动等自动或惯性动画活跃期间显式申请 120Hz，静置即节能降刷。
+    // 按需高刷：静置时还原系统 DEFAULT，保留 ColorOS 硬件级 0ms TouchBoost（绝不强锁 30Hz 导致起滑掉帧）；
+    // 仅在切歌 / 晕染淡化 / 分页滑动等自动或惯性动画活跃期间显式申请 120Hz，配合静置帧循环节流让 LTPO 自然节能降刷。
     val needHighRefresh = Build.VERSION.SDK_INT >= 35 && !coveredByVinyl && (
         activeSwitch != null ||
             drawGlowFade.active ||
@@ -1176,10 +1180,11 @@ fun FullPlayer(
     val breathEngine = remember { BreathEngine() }
     val glowBreath = remember { mutableFloatStateOf(1f) }
 
-    // 「页面可见」= 停在封面层。切到歌词 / 律动柱层后不再推进；
-    // 暂停后仍然继续跑 600ms 把包络收回去，收干净立即 break，不留空转。
-    val breathActive = state.isPlaybackActive && layer == PlayerLayer.COVER && !coveredByVinyl && !coveredByQueue
-    val needCoverEnergy = layer == PlayerLayer.COVER && !coveredByVinyl
+    // 「页面可见」= 停在封面层。切到歌词 / 律动柱层或宣纸诗画模式（不使用封面呼吸与背景晕染）时彻底休眠，
+    // 不拉起 PcmBus 音频采集，也不跑空转帧循环。
+    val isInkMode = layoutStyle == PlayerLayoutStyle.INK_SCROLL
+    val breathActive = state.isPlaybackActive && layer == PlayerLayer.COVER && !coveredByVinyl && !coveredByQueue && !isInkMode
+    val needCoverEnergy = layer == PlayerLayer.COVER && !coveredByVinyl && !isInkMode
     val coverLifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(needCoverEnergy, coverLifecycleOwner) {
         var acquired = false
@@ -1202,7 +1207,8 @@ fun FullPlayer(
         }
     }
 
-    LaunchedEffect(breathActive, layer, state.isPlaybackActive, glowStrength) {
+    LaunchedEffect(breathActive, layer, state.isPlaybackActive, glowStrength, isInkMode, coverLifecycleOwner) {
+        if (isInkMode) return@LaunchedEffect
         snapshotFlow {
             coveredByVinyl || coverTouched || activeSwitch != null || optimisticTargetIdx >= 0 ||
                 pagerState.isScrollInProgress || layerPager.isScrollInProgress ||
@@ -1212,61 +1218,59 @@ fun FullPlayer(
                 coverMotion.advance(0f, latestState.isPlaybackActive, frozen = true, trackId = latestState.mediaId)
                 return@collectLatest
             }
-            var last = withFrameNanos { it }
-            // 呼吸与背景晕染统一节流到 ~30fps，且在更新阈值内不写入 State，
-            // 防止青花瓷等经典样式静置听歌时 60fps 全屏失效重绘、拖住 RenderThread。
-            var accDt = 0f
-            while (true) {
-                val now = withFrameNanos { it }
-                val rawDt = ((now - last) / 1_000_000f).coerceIn(0f, 50f)
-                last = now
-                accDt += rawDt
-                if (accDt < 32f) continue
-                val dt = accDt
-                accDt = 0f
+            coverLifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                // 使用 delay(33L) 替代 120Hz withFrameNanos 空转：前台维持 ~30fps 柔和呼吸，
+                // 退后台/息屏即刻 0fps 休眠，且不再以 120Hz 唤醒 Choreographer 锁死 LTPO。
+                var lastMs = android.os.SystemClock.uptimeMillis()
+                while (true) {
+                    delay(33L)
+                    val nowMs = android.os.SystemClock.uptimeMillis()
+                    val dt = (nowMs - lastMs).coerceIn(1L, 100L).toFloat()
+                    lastMs = nowMs
 
-                val nextScale = coverMotion.advance(
-                    dt, latestState.isPlaybackActive, frozen = false, trackId = latestState.mediaId,
-                    audioEnergy = if (latestState.isPlaying && PcmBus.ready) rmsToEnergy(PcmBus.rms) else 0f
-                )
-                if (abs(nextScale - coverScaleState.floatValue) > 0.0004f) {
-                    coverScaleState.floatValue = nextScale
-                }
-
-                val e = breathEngine
-                if (breathActive) {
-                    e.envelope = (e.envelope + dt / BREATH_IN_MS).coerceAtMost(1f)
-                    e.phaseMs += dt
-                } else {
-                    e.envelope = (e.envelope - dt / BREATH_OUT_MS).coerceAtLeast(0f)
-                    if (e.envelope > 0f) e.phaseMs += dt
-                }
-
-                val target = if (breathActive && PcmBus.ready) rmsToEnergy(PcmBus.rms) else 0f
-                val k = (if (target > e.energy) {
-                    dt / BREATH_AUDIO_ATTACK_MS
-                } else {
-                    dt / BREATH_AUDIO_RELEASE_MS
-                }).coerceIn(0f, 1f)
-                e.energy += (target - e.energy) * k
-
-                if (e.envelope <= 0f) {
-                    e.envelope = 0f
-                    e.energy = 0f
-                    if (glowBreath.floatValue != 1f) glowBreath.floatValue = 1f
-                    if (!breathActive && coverMotion.settled) break
-                } else if (glowStrength > 0.001f) {
-                    val env = e.envelope
-                    val glowPeriodic = 0.5f - 0.5f * cos(
-                        2f * PI.toFloat() * (e.phaseMs - BREATH_GLOW_OFFSET_MS) / BREATH_GLOW_PERIOD_MS
+                    val nextScale = coverMotion.advance(
+                        dt, latestState.isPlaybackActive, frozen = false, trackId = latestState.mediaId,
+                        audioEnergy = if (latestState.isPlaying && PcmBus.ready) rmsToEnergy(PcmBus.rms) else 0f
                     )
-                    val nextGlow = 1f + (BREATH_GLOW_MAX - 1f) * env * glowPeriodic +
-                        BREATH_AUDIO_GLOW * env * e.energy
-                    if (abs(nextGlow - glowBreath.floatValue) > 0.002f) {
-                        glowBreath.floatValue = nextGlow
+                    if (abs(nextScale - coverScaleState.floatValue) > 0.0004f) {
+                        coverScaleState.floatValue = nextScale
                     }
-                } else if (glowBreath.floatValue != 1f) {
-                    glowBreath.floatValue = 1f
+
+                    val e = breathEngine
+                    if (breathActive) {
+                        e.envelope = (e.envelope + dt / BREATH_IN_MS).coerceAtMost(1f)
+                        e.phaseMs += dt
+                    } else {
+                        e.envelope = (e.envelope - dt / BREATH_OUT_MS).coerceAtLeast(0f)
+                        if (e.envelope > 0f) e.phaseMs += dt
+                    }
+
+                    val target = if (breathActive && PcmBus.ready) rmsToEnergy(PcmBus.rms) else 0f
+                    val k = (if (target > e.energy) {
+                        dt / BREATH_AUDIO_ATTACK_MS
+                    } else {
+                        dt / BREATH_AUDIO_RELEASE_MS
+                    }).coerceIn(0f, 1f)
+                    e.energy += (target - e.energy) * k
+
+                    if (e.envelope <= 0f) {
+                        e.envelope = 0f
+                        e.energy = 0f
+                        if (glowBreath.floatValue != 1f) glowBreath.floatValue = 1f
+                        if (!breathActive && coverMotion.settled) break
+                    } else if (glowStrength > 0.001f) {
+                        val env = e.envelope
+                        val glowPeriodic = 0.5f - 0.5f * cos(
+                            2f * PI.toFloat() * (e.phaseMs - BREATH_GLOW_OFFSET_MS) / BREATH_GLOW_PERIOD_MS
+                        )
+                        val nextGlow = 1f + (BREATH_GLOW_MAX - 1f) * env * glowPeriodic +
+                            BREATH_AUDIO_GLOW * env * e.energy
+                        if (abs(nextGlow - glowBreath.floatValue) > 0.002f) {
+                            glowBreath.floatValue = nextGlow
+                        }
+                    } else if (glowBreath.floatValue != 1f) {
+                        glowBreath.floatValue = 1f
+                    }
                 }
             }
         }
@@ -1390,6 +1394,19 @@ fun FullPlayer(
         } else skin
     }
 
+    var rootSizePx by remember { mutableStateOf(IntSize.Zero) }
+    val inkNight = !playerUiSkin.isLight
+    val inkPaperBmp = if (isInkScrollLayout && rootSizePx.width > 0 && rootSizePx.height > 0) {
+        rememberInkPaperBitmap(
+            widthPx = rootSizePx.width,
+            heightPx = rootSizePx.height,
+            paperTop = if (!inkNight) Color(0xFFFCF8F0) else Color(0xFF182734),
+            paperMid = if (!inkNight) Color(0xFFF3EBDD) else Color(0xFF0E1822),
+            paperBottom = if (!inkNight) Color(0xFFE7DCC8) else Color(0xFF080F16),
+            isNight = inkNight
+        )
+    } else null
+
     androidx.compose.runtime.CompositionLocalProvider(LocalSkin provides playerUiSkin) {
     Box(
         modifier
@@ -1399,8 +1416,11 @@ fun FullPlayer(
                     Modifier.background(if (isCoverWallDarkBg) Color(0xFF050507) else playerUiSkin.bg)
                 } else Modifier
             )
-            // 记下自己在 root 里的位置，用来把封面的 root 坐标换算成本页坐标
-            .onGloballyPositioned { rootTopLeft = it.positionInRoot() }
+            // 记下自己在 root 里的位置与尺寸，用来换算封面坐标并后台烘焙共享宣纸底纹
+            .onGloballyPositioned {
+                rootTopLeft = it.positionInRoot()
+                if (it.size != rootSizePx) rootSizePx = it.size
+            }
             // 晕染画在**整页背景层**：这一层天然包含顶栏和状态栏，颜色能一路覆盖上去。
             // （之前画在封面那一层，被分页器裁掉了顶栏部分，所以顶部一直缺一块。）
             .drawBehind {
@@ -1426,39 +1446,36 @@ fun FullPlayer(
                     return@drawBehind
                 }
                 if (isInkScrollLayout) {
-                    val inkNight = !playerUiSkin.isLight
-                    drawRect(
-                        Brush.radialGradient(
-                            colorStops = if (!inkNight) {
-                                arrayOf(
-                                    0.0f to Color(0xFFFCF8F0),
-                                    0.58f to Color(0xFFF2EADC),
-                                    1.0f to Color(0xFFE5DAC6)
-                                )
-                            } else {
-                                arrayOf(
-                                    0.0f to Color(0xFF182734),
-                                    0.58f to Color(0xFF0E1822),
-                                    1.0f to Color(0xFF080F16)
-                                )
-                            },
-                            center = Offset(size.width * 0.78f, size.height * 0.12f),
-                            radius = maxOf(size.width, size.height) * 1.05f
+                    val w = size.width.toInt().coerceAtLeast(1)
+                    val h = size.height.toInt().coerceAtLeast(1)
+                    if (inkPaperBmp != null) {
+                        drawImage(
+                            image = inkPaperBmp,
+                            dstSize = IntSize(w, h),
+                            filterQuality = androidx.compose.ui.graphics.FilterQuality.Low
                         )
-                    )
-                    val fiberColor = if (inkNight) {
-                        Color(0xFFD8C49E).copy(alpha = 0.020f)
                     } else {
-                        Color(0xFF826E52).copy(alpha = 0.030f)
+                        drawRect(
+                            Brush.radialGradient(
+                                colorStops = if (!inkNight) {
+                                    arrayOf(
+                                        0.0f to Color(0xFFFCF8F0),
+                                        0.58f to Color(0xFFF3EBDD),
+                                        1.0f to Color(0xFFE7DCC8)
+                                    )
+                                } else {
+                                    arrayOf(
+                                        0.0f to Color(0xFF182734),
+                                        0.58f to Color(0xFF0E1822),
+                                        1.0f to Color(0xFF080F16)
+                                    )
+                                },
+                                center = Offset(size.width * 0.78f, size.height * 0.12f),
+                                radius = maxOf(size.width, size.height) * 1.05f
+                            )
+                        )
                     }
-                    val stepY = 5.dp.toPx()
-                    var fy = 0f
-                    while (fy < size.height) {
-                        drawLine(fiberColor, Offset(0f, fy), Offset(size.width, fy), strokeWidth = 0.6.dp.toPx())
-                        fy += stepY
-                    }
-                    // 天头浅岚：在整屏最顶部（贯穿状态栏与顶栏）铺一缕无边界矿物浅岚，
-                    // 与底部远山上下气韵呼应，平衡上半屏视觉重量且绝不产生割裂横线。
+                    // 天头浅岚：叠加于共享宣纸底纹之上（仅 2 次 GPU 渐变绘制，零独立大位图，与歌词/律动柱 100% 共享缓存）
                     val mistTint = if (inkNight) Color(0xFF3E6476) else Color(0xFF8B998E)
                     drawRect(
                         Brush.verticalGradient(
@@ -1997,7 +2014,7 @@ fun FullPlayer(
                             onDownload = { onDownloadSong(song) },
                             positionMsProvider = if (songMatchesState) positionMsProvider else ZERO_POSITION_PROVIDER,
                             durationMs = if (songMatchesState && state.durationMs > 0) state.durationMs else song.durationMs,
-                            isPlaying = isCurrent && (if (activeSwitch != null) true else state.isPlaying) && !coveredByVinyl,
+                            isPlaying = isCurrent && (layer == PlayerLayer.COVER || layerPager.isScrollInProgress) && (if (activeSwitch != null) true else state.isPlaying) && !coveredByVinyl,
                             controlsPlaying = if (isCurrent && activeSwitch != null) true else pagerPlayButtonActive(isCurrent, state),
                             playMode = if (isCurrent) PlayMode.of(state.shuffle, state.repeat) else PlayMode.REPEAT_ALL,
                             onToggleFavorite = { onToggleFavorite(song.id) },
@@ -2050,7 +2067,7 @@ fun FullPlayer(
                             onDownload = { onDownloadSong(song) },
                             positionMsProvider = if (songMatchesState) positionMsProvider else ZERO_POSITION_PROVIDER,
                             durationMs = if (songMatchesState && state.durationMs > 0) state.durationMs else song.durationMs,
-                            isPlaying = isCurrent && (if (activeSwitch != null) true else state.isPlaying) && !coveredByVinyl,
+                            isPlaying = isCurrent && (layer == PlayerLayer.COVER || layerPager.isScrollInProgress) && (if (activeSwitch != null) true else state.isPlaying) && !coveredByVinyl,
                             controlsPlaying = if (isCurrent && activeSwitch != null) true else pagerPlayButtonActive(isCurrent, state),
                             coverScale = coverScaleState,
                             useRealCover = coverWallUseRealCover,
@@ -2247,6 +2264,7 @@ fun FullPlayer(
             VisualizerOverlay(
                 song = currentSong,
                 isPlaying = state.isPlaying && !coveredByVinyl,
+                controlsPlaying = state.isPlaybackActive,
                 durationMs = if (state.durationMs > 0) {
                     state.durationMs
                 } else {
@@ -2254,6 +2272,11 @@ fun FullPlayer(
                 },
                 prefs = prefs,
                 modifier = Modifier.fillMaxSize(),
+                onPrev = onPrev,
+                onPlayPause = onPlayPause,
+                onNext = onNext,
+                showControls = visualizerShowControls,
+                onShowControlsChange = onVisualizerShowControlsChange,
                 hideStatusBar = visualizerHideStatusBar,
                 onHideStatusBarChange = onVisualizerHideStatusBarChange,
                 positionMsProvider = positionMsProvider
@@ -6146,7 +6169,7 @@ private fun Modifier.blockSongSwipeInBottomBand(bandPx: Float): Modifier =
     }
 
 @RequiresApi(35)
-private object Api35FrameRateHelper {
+internal object Api35FrameRateHelper {
     fun setRequestedFrameRate(view: android.view.View, rate: Float) {
         view.requestedFrameRate = rate
     }

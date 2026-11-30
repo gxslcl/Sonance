@@ -1546,6 +1546,8 @@ private fun Shell(vm: SonanceViewModel, playerState: PlayerUiState) {
                 onLyricsHideStatusBarChange = remember(vm) { { hide -> vm.changeLyricsHideStatusBar(hide) } },
                 visualizerHideStatusBar = vm.visualizerHideStatusBar,
                 onVisualizerHideStatusBarChange = remember(vm) { { hide -> vm.changeVisualizerHideStatusBar(hide) } },
+                visualizerShowControls = vm.vizShowControls,
+                onVisualizerShowControlsChange = remember(vm) { { show -> vm.changeVizShowControls(show) } },
                 onImmersiveChange = remember { { im -> immersiveByLayer = im } },
                 glowMode = vm.glowMode,
                 glowStrength = vm.glowStrength,

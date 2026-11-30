@@ -25,11 +25,13 @@ class Prefs(context: Context) {
         appContext.getSharedPreferences("sonance_prefs", Context.MODE_PRIVATE)
 
     /**
-     * 出厂基线（见 [SettingsBaseline]）：首次启动/清数据后，本地未写过的 key
-     * 返回基线里的值；升级安装不覆盖已有设置。
+     * 出厂基线（见 [SettingsBaseline]）：
+     * - 首次启动 / 清数据后自动写入基线；
+     * - 当打包基线升级了 `revision >= 2` 时，新装与覆盖更新都会按该基线对齐外观/行为偏好一次（不动用户数据）。
      */
-    private val baseline: Map<String, Any> = SettingsBaseline.load(context.applicationContext)
-    private val baselineApplied: Boolean = SettingsBaseline.seedIfFresh(rawPrefs, baseline)
+    private val baselineBundle: SettingsBaseline.Bundle = SettingsBaseline.loadBundle(context.applicationContext)
+    private val baseline: Map<String, Any> = baselineBundle.settings
+    private val baselineApplied: Boolean = SettingsBaseline.seedOrUpgrade(rawPrefs, baselineBundle)
     private val sp: SharedPreferences =
         BaselineSharedPreferences(rawPrefs, baseline, baselineApplied)
 
@@ -519,6 +521,11 @@ class Prefs(context: Context) {
     var vizShowLyrics: Boolean
         get() = sp.getBoolean(KEY_VIZ_LYRICS, true)
         set(v) = sp.edit().putBoolean(KEY_VIZ_LYRICS, v).apply()
+
+    /** 律动柱页面底部是否显示上一曲 / 播放暂停 / 下一曲三个控制按钮（与歌词页三按钮同款样式） */
+    var vizShowControls: Boolean
+        get() = sp.getBoolean(KEY_VIZ_CONTROLS, true)
+        set(v) = sp.edit().putBoolean(KEY_VIZ_CONTROLS, v).apply()
 
     // ===== 在线歌词 =====
 
@@ -2006,6 +2013,7 @@ class Prefs(context: Context) {
         private const val KEY_VIZ_BARW = "viz_bar_width"
         private const val KEY_VIZ_FPS = "viz_show_fps"
         private const val KEY_VIZ_LYRICS = "viz_show_lyrics"
+        private const val KEY_VIZ_CONTROLS = "viz_show_controls"
         private const val KEY_VIZ_ATTACK = "viz_attack"
         private const val KEY_VIZ_DAMPING = "viz_decay_damping"
         private const val KEY_VIZ_GRAVITY = "viz_gravity"

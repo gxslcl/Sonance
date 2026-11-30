@@ -865,37 +865,33 @@ internal fun rememberThrottledPhase(
     val lifecycleOwner = LocalLifecycleOwner.current
     LaunchedEffect(active, safePeriod, reverse, stepMs, lifecycleOwner) {
         if (!active) return@LaunchedEffect
+        val clampedStepMs = stepMs.coerceAtLeast(16L)
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            var last = withFrameNanos { it }
-            var accNs = 0L
-            val stepNs = stepMs.coerceAtLeast(1L) * 1_000_000L
+            var lastMs = android.os.SystemClock.uptimeMillis()
             while (true) {
-                val now = withFrameNanos { it }
-                val dtNs = (now - last).coerceIn(0L, 100_000_000L)
-                last = now
-                accNs += dtNs
-                if (accNs >= stepNs) {
-                    val delta = (accNs / 1_000_000f) / safePeriod.toFloat()
-                    accNs = 0L
-                    var p = progressRef[0] + progressRef[1] * delta
-                    if (reverse) {
-                        while (p > 1f || p < 0f) {
-                            if (p > 1f) {
-                                p = 2f - p
-                                progressRef[1] = -1f
-                            }
-                            if (p < 0f) {
-                                p = -p
-                                progressRef[1] = 1f
-                            }
+                delay(clampedStepMs)
+                val nowMs = android.os.SystemClock.uptimeMillis()
+                val dtMs = (nowMs - lastMs).coerceIn(0L, 120L)
+                lastMs = nowMs
+                val delta = dtMs.toFloat() / safePeriod.toFloat()
+                var p = progressRef[0] + progressRef[1] * delta
+                if (reverse) {
+                    while (p > 1f || p < 0f) {
+                        if (p > 1f) {
+                            p = 2f - p
+                            progressRef[1] = -1f
                         }
-                    } else {
-                        p %= 1f
-                        if (p < 0f) p += 1f
+                        if (p < 0f) {
+                            p = -p
+                            progressRef[1] = 1f
+                        }
                     }
-                    progressRef[0] = p
-                    state.floatValue = p
+                } else {
+                    p %= 1f
+                    if (p < 0f) p += 1f
                 }
+                progressRef[0] = p
+                state.floatValue = p
             }
         }
     }

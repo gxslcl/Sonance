@@ -33,6 +33,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -138,50 +140,54 @@ fun SongRow(
         isCurrent -> skin.accentGlow
         else -> Color.Transparent
     }
-    val rowBg by androidx.compose.animation.animateColorAsState(
+    // 行底色与左侧竖笔标全部下沉至 drawBehind 绘制期，列表切歌零重组、零宽度重排卡顿
+    val rowBgState = androidx.compose.animation.animateColorAsState(
         targetValue = targetRowBg,
-        animationSpec = androidx.compose.animation.core.tween(240, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+        animationSpec = androidx.compose.animation.core.tween(220, easing = androidx.compose.animation.core.FastOutSlowInEasing),
         label = "songRowBg"
     )
-    val titleColor by androidx.compose.animation.animateColorAsState(
-        targetValue = if (isCurrent) skin.accent else skin.text,
-        animationSpec = androidx.compose.animation.core.tween(240, easing = androidx.compose.animation.core.FastOutSlowInEasing),
-        label = "songRowTitle"
+    val inkBarProgressState = androidx.compose.animation.core.animateFloatAsState(
+        targetValue = if (skin.inkTheme && isCurrent) 1f else 0f,
+        animationSpec = androidx.compose.animation.core.tween(220, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+        label = "songInkBar"
     )
+    val titleColor = if (isCurrent) skin.accent else skin.text
 
     Row(
         modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(8.dp))
-            .background(rowBg)
+            .drawBehind {
+                val bg = rowBgState.value
+                if (bg.alpha > 0.001f) {
+                    drawRect(bg)
+                }
+                val barP = inkBarProgressState.value
+                if (barP > 0.01f) {
+                    val barW = 2.5.dp.toPx()
+                    val fullH = (if (compact) 20.dp else 24.dp).toPx()
+                    val curH = fullH * (0.35f + 0.65f * barP)
+                    val topY = (size.height - curH) * 0.5f
+                    drawRoundRect(
+                        color = skin.accent.copy(alpha = barP),
+                        topLeft = androidx.compose.ui.geometry.Offset(3.dp.toPx(), topY),
+                        size = androidx.compose.ui.geometry.Size(barW, curH),
+                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(2.dp.toPx(), 2.dp.toPx())
+                    )
+                }
+            }
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = if (!selectionMode) longPressActions else null
             )
-            .padding(horizontal = if (compact) 8.dp else 10.dp, vertical = if (compact) 8.dp else 9.dp),
+            .padding(
+                start = if (skin.inkTheme) (if (compact) 11.dp else 13.dp) else (if (compact) 8.dp else 10.dp),
+                end = if (compact) 8.dp else 10.dp,
+                top = if (compact) 8.dp else 9.dp,
+                bottom = if (compact) 8.dp else 9.dp
+            ),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // 宣纸国风主题：正在播放的曲目左侧柔滑浮现一道 2.5dp 青绿/泥金竖笔标
-        androidx.compose.animation.AnimatedVisibility(
-            visible = skin.inkTheme && isCurrent,
-            enter = androidx.compose.animation.expandHorizontally(
-                androidx.compose.animation.core.tween(220, easing = androidx.compose.animation.core.FastOutSlowInEasing)
-            ) + androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(220)),
-            exit = androidx.compose.animation.shrinkHorizontally(
-                androidx.compose.animation.core.tween(180, easing = androidx.compose.animation.core.FastOutSlowInEasing)
-            ) + androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(180))
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    Modifier
-                        .width(2.5.dp)
-                        .height(if (compact) 20.dp else 24.dp)
-                        .clip(RoundedCornerShape(2.dp))
-                        .background(skin.accent)
-                )
-                Spacer(Modifier.width(7.dp))
-            }
-        }
         if (showIndex) {
             val numStr = (index + 1).toString()
             val indexWidth = when {
@@ -214,9 +220,9 @@ fun SongRow(
 
         val thumbCorner = (if (compact) 6.dp else 7.dp) * coverScale
         val inkSealRed = if (skin.isLight) Color(0xFFB83B2C) else Color(0xFFDE5C4C)
-        val thumbBorderColor by androidx.compose.animation.animateColorAsState(
+        val thumbBorderColorState = androidx.compose.animation.animateColorAsState(
             targetValue = if (skin.inkTheme && isCurrent) skin.accent.copy(alpha = 0.62f) else skin.border,
-            animationSpec = androidx.compose.animation.core.tween(240),
+            animationSpec = androidx.compose.animation.core.tween(220),
             label = "songThumbBorder"
         )
         CoverArt(
@@ -226,7 +232,16 @@ fun SongRow(
                 .size(thumb)
                 .then(
                     if (skin.inkTheme) {
-                        Modifier.border(if (isCurrent) 1.dp else 0.5.dp, thumbBorderColor, RoundedCornerShape(thumbCorner))
+                        Modifier.drawWithContent {
+                            drawContent()
+                            val strokeW = (if (isCurrent) 1.dp else 0.5.dp).toPx()
+                            val radiusPx = thumbCorner.toPx()
+                            drawRoundRect(
+                                color = thumbBorderColorState.value,
+                                cornerRadius = androidx.compose.ui.geometry.CornerRadius(radiusPx, radiusPx),
+                                style = androidx.compose.ui.graphics.drawscope.Stroke(width = strokeW)
+                            )
+                        }
                     } else Modifier
                 ),
             // 圆角跟着封面等比走：2 倍大还挂 6dp 小圆角会显得很方
@@ -242,24 +257,14 @@ fun SongRow(
 
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                androidx.compose.animation.AnimatedVisibility(
-                    visible = skin.inkTheme && isCurrent,
-                    enter = androidx.compose.animation.expandHorizontally(
-                        androidx.compose.animation.core.tween(220, easing = androidx.compose.animation.core.FastOutSlowInEasing)
-                    ) + androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(220)),
-                    exit = androidx.compose.animation.shrinkHorizontally(
-                        androidx.compose.animation.core.tween(180, easing = androidx.compose.animation.core.FastOutSlowInEasing)
-                    ) + androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(180))
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            Modifier
-                                .size(5.dp)
-                                .clip(androidx.compose.foundation.shape.CircleShape)
-                                .background(inkSealRed)
-                        )
-                        Spacer(Modifier.width(6.dp))
-                    }
+                if (skin.inkTheme && isCurrent) {
+                    Box(
+                        Modifier
+                            .size(5.dp)
+                            .clip(androidx.compose.foundation.shape.CircleShape)
+                            .background(inkSealRed)
+                    )
+                    Spacer(Modifier.width(6.dp))
                 }
                 Text(
                     text = song.title,

@@ -126,6 +126,7 @@ import com.sonance.player.ui.theme.Skin
 import com.sonance.player.ui.theme.solidSurface
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
@@ -1509,7 +1510,7 @@ private fun StepDot(symbol: String, skin: Skin, onClick: () -> Unit) {
  * 显不显示由设置里的「歌词页播放按钮」开关控制，四种全屏模式共用。
  */
 @Composable
-private fun LyricsPlayBar(
+internal fun LyricsPlayBar(
     isPlaying: Boolean,
     onPrev: () -> Unit,
     onPlayPause: () -> Unit,
@@ -1573,7 +1574,8 @@ internal fun rememberSmoothPosition(
 ): LongState {
     // A user-adjusted offset must realign even when it is smaller than the polling interval.
     val smooth = remember(alignmentKey) { mutableLongStateOf(positionMs) }
-    LaunchedEffect(positionMs, isPlaying, enabled, smooth) {
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    LaunchedEffect(positionMs, isPlaying, enabled, smooth, lifecycleOwner) {
         val prev = smooth.longValue
         val jump = positionMs - prev
         // 正常 200ms 刷新之间保持单调；点击跳行或手动 seek（即使只差几百毫秒）立即生效
@@ -1584,11 +1586,17 @@ internal fun rememberSmoothPosition(
         }
         // 普通 LRC（整份文件都没有逐字片段）不需要逐帧推进，省掉这个循环
         if (!isPlaying || !enabled) return@LaunchedEffect
-        var last = withFrameNanos { it }
-        while (true) {
-            val now = withFrameNanos { it }
-            smooth.longValue += ((now - last) / 1_000_000L).coerceIn(0L, 80L)
-            last = now
+        // 节流至 ~30fps（33ms）并绑定前台 RESUMED 生命周期：
+        // - 息屏/退后台即刻 0fps 休眠；
+        // - 不再以 120Hz 唤醒 Choreographer，释放系统 LTPO 低刷省电，同时保持逐字晕墨肉眼丝滑。
+        lifecycleOwner.lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
+            var lastMs = android.os.SystemClock.uptimeMillis()
+            while (true) {
+                delay(33L)
+                val nowMs = android.os.SystemClock.uptimeMillis()
+                smooth.longValue += (nowMs - lastMs).coerceIn(0L, 120L)
+                lastMs = nowMs
+            }
         }
     }
     return smooth

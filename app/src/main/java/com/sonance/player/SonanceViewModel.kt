@@ -8092,6 +8092,15 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
         prefs.visualizerHideStatusBar = value
     }
 
+    /** 律动柱页底部是否显示上一曲 / 播放暂停 / 下一曲控制按钮 */
+    var vizShowControls by mutableStateOf(prefs.vizShowControls)
+        private set
+
+    fun changeVizShowControls(value: Boolean) {
+        vizShowControls = value
+        prefs.vizShowControls = value
+    }
+
     /** 隐藏普通播放页底部音量条（音效入口随之收进右上角「更多」菜单） */
     var playerHideVolumeBar by mutableStateOf(prefs.playerHideVolumeBar)
         private set

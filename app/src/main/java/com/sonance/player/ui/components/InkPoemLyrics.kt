@@ -86,6 +86,7 @@ import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.StrokeCap
@@ -296,36 +297,37 @@ internal fun InkPoemBackdrop(
         }
     }
 
-    Box(modifier.fillMaxSize()) {
-        // 1A) 静态宣纸 / 磁青底色与横纵纤维（0fps：完全不读取动画状态，避免每帧重画 270+ 条细线耗电）
+    BoxWithConstraints(modifier.fillMaxSize()) {
+        val paperBmp = rememberInkPaperBitmap(
+            widthPx = constraints.maxWidth.coerceAtLeast(1),
+            heightPx = constraints.maxHeight.coerceAtLeast(1),
+            paperTop = palette.paperTop,
+            paperMid = palette.paperMid,
+            paperBottom = palette.paperBottom,
+            isNight = palette.isNight
+        )
+        // 1A) 静态宣纸 / 磁青底色与横纵纤维（与列表/播放/律动柱共享后台烘焙位图，滑页首帧 0ms 零卡顿）
         Canvas(Modifier.fillMaxSize().clearAndSetSemantics { }) {
-            drawRect(
-                brush = Brush.radialGradient(
-                    colorStops = arrayOf(
-                        0.0f to palette.paperTop,
-                        0.58f to palette.paperMid,
-                        1.0f to palette.paperBottom
-                    ),
-                    center = Offset(size.width * 0.78f, size.height * 0.12f),
-                    radius = maxOf(size.width, size.height) * 1.05f
+            val w = size.width.toInt().coerceAtLeast(1)
+            val h = size.height.toInt().coerceAtLeast(1)
+            if (paperBmp != null) {
+                drawImage(
+                    image = paperBmp,
+                    dstSize = androidx.compose.ui.unit.IntSize(w, h),
+                    filterQuality = androidx.compose.ui.graphics.FilterQuality.Low
                 )
-            )
-            val fiberColor = if (palette.isNight) {
-                Color(0xFFD8C49E).copy(alpha = 0.022f)
             } else {
-                Color(0xFF826E52).copy(alpha = 0.032f)
-            }
-            val stepY = 6.dp.toPx()
-            var y = 0f
-            while (y < size.height) {
-                drawLine(fiberColor, Offset(0f, y), Offset(size.width, y), strokeWidth = 0.6.dp.toPx())
-                y += stepY
-            }
-            val stepX = 10.dp.toPx()
-            var x = 0f
-            while (x < size.width) {
-                drawLine(fiberColor.copy(alpha = fiberColor.alpha * 0.7f), Offset(x, 0f), Offset(x, size.height), strokeWidth = 0.6.dp.toPx())
-                x += stepX
+                drawRect(
+                    brush = Brush.radialGradient(
+                        colorStops = arrayOf(
+                            0.0f to palette.paperTop,
+                            0.58f to palette.paperMid,
+                            1.0f to palette.paperBottom
+                        ),
+                        center = Offset(size.width * 0.78f, size.height * 0.12f),
+                        radius = maxOf(size.width, size.height) * 1.05f
+                    )
+                )
             }
         }
 
@@ -1597,54 +1599,54 @@ fun InkShellBackdrop(
     }
 
     val colorSpec = remember { tween<Color>(480, easing = androidx.compose.animation.core.FastOutSlowInEasing) }
-    val animMist by androidx.compose.animation.animateColorAsState(targetMist, colorSpec, label = "shellInkMist")
-    val animFar by androidx.compose.animation.animateColorAsState(targetFar, colorSpec, label = "shellInkFar")
-    val animNear by androidx.compose.animation.animateColorAsState(targetNear, colorSpec, label = "shellInkNear")
+    // 不在组合期解包动画色，全部下沉至 Canvas 绘制期读取，切歌 480ms 内零重组
+    val animMistState = androidx.compose.animation.animateColorAsState(targetMist, colorSpec, label = "shellInkMist")
+    val animFarState = androidx.compose.animation.animateColorAsState(targetFar, colorSpec, label = "shellInkFar")
+    val animNearState = androidx.compose.animation.animateColorAsState(targetNear, colorSpec, label = "shellInkNear")
     val mtnPaths = remember { List(2) { Path() } }
+    val paperTop = if (!isNight) Color(0xFFFCF8F0) else Color(0xFF182734)
+    val paperMid = if (!isNight) Color(0xFFF3EBDD) else Color(0xFF0E1822)
+    val paperBottom = if (!isNight) Color(0xFFE7DCC8) else Color(0xFF080F16)
 
-    Box(modifier.fillMaxSize()) {
-        // 1) 静态宣纸底色与横纵纤维（0fps 零重绘）
+    BoxWithConstraints(modifier.fillMaxSize()) {
+        val paperBmp = rememberInkPaperBitmap(
+            widthPx = constraints.maxWidth.coerceAtLeast(1),
+            heightPx = constraints.maxHeight.coerceAtLeast(1),
+            paperTop = paperTop,
+            paperMid = paperMid,
+            paperBottom = paperBottom,
+            isNight = isNight
+        )
+        // 1) 静态宣纸底色与横纵纤维（全应用共享后台烘焙位图：首帧 0ms 零主线程卡顿 + 0fps 零重绘）
         Canvas(Modifier.fillMaxSize().clearAndSetSemantics { }) {
-            drawRect(
-                brush = Brush.radialGradient(
-                    colorStops = if (!isNight) {
-                        arrayOf(
-                            0.0f to Color(0xFFFCF8F0),
-                            0.56f to Color(0xFFF3EBDD),
-                            1.0f to Color(0xFFE7DCC8)
-                        )
-                    } else {
-                        arrayOf(
-                            0.0f to Color(0xFF182734),
-                            0.56f to Color(0xFF0E1822),
-                            1.0f to Color(0xFF080F16)
-                        )
-                    },
-                    center = Offset(size.width * 0.78f, size.height * 0.12f),
-                    radius = maxOf(size.width, size.height) * 1.05f
+            val w = size.width.toInt().coerceAtLeast(1)
+            val h = size.height.toInt().coerceAtLeast(1)
+            if (paperBmp != null) {
+                drawImage(
+                    image = paperBmp,
+                    dstSize = androidx.compose.ui.unit.IntSize(w, h),
+                    filterQuality = androidx.compose.ui.graphics.FilterQuality.Low
                 )
-            )
-            val fiberColor = if (isNight) {
-                Color(0xFFD8C49E).copy(alpha = 0.020f)
             } else {
-                Color(0xFF826E52).copy(alpha = 0.030f)
-            }
-            val stepY = 6.dp.toPx()
-            var y = 0f
-            while (y < size.height) {
-                drawLine(fiberColor, Offset(0f, y), Offset(size.width, y), strokeWidth = 0.6.dp.toPx())
-                y += stepY
-            }
-            val stepX = 10.dp.toPx()
-            var x = 0f
-            while (x < size.width) {
-                drawLine(fiberColor.copy(alpha = fiberColor.alpha * 0.65f), Offset(x, 0f), Offset(x, size.height), strokeWidth = 0.6.dp.toPx())
-                x += stepX
+                drawRect(
+                    brush = Brush.radialGradient(
+                        colorStops = arrayOf(
+                            0.0f to paperTop,
+                            0.58f to paperMid,
+                            1.0f to paperBottom
+                        ),
+                        center = Offset(size.width * 0.78f, size.height * 0.12f),
+                        radius = maxOf(size.width, size.height) * 1.05f
+                    )
+                )
             }
         }
 
-        // 2) 天头浅岚 + 底部淡远山（仅切歌 480ms 矿物色渐染时重绘，其余时间 0fps 零耗电）
+        // 2) 天头浅岚 + 底部淡远山（仅切歌 480ms 矿物色渐染时绘制期更新，零重组）
         Canvas(Modifier.fillMaxSize().clearAndSetSemantics { }) {
+            val animMist = animMistState.value
+            val animFar = animFarState.value
+            val animNear = animNearState.value
             drawRect(
                 brush = Brush.verticalGradient(
                     colorStops = arrayOf(
@@ -1880,6 +1882,148 @@ internal fun rememberInkMotion(isPlaying: Boolean, fps: Int = 22): FloatState {
         }
     }
     return time
+}
+
+private data class InkPaperCacheKey(
+    val bw: Int,
+    val bh: Int,
+    val densityKey: Int,
+    val topArgb: Int,
+    val midArgb: Int,
+    val bottomArgb: Int,
+    val isNight: Boolean
+)
+
+private val inkPaperBitmapCache = android.util.LruCache<InkPaperCacheKey, ImageBitmap>(4)
+
+private fun buildInkPaperKey(
+    widthPx: Int,
+    heightPx: Int,
+    density: Float,
+    paperTop: Color,
+    paperMid: Color,
+    paperBottom: Color,
+    isNight: Boolean
+): InkPaperCacheKey {
+    val safeW = widthPx.coerceAtLeast(1)
+    val safeH = heightPx.coerceAtLeast(1)
+    val maxDim = maxOf(safeW, safeH)
+    val scale = (960f / maxDim).coerceIn(0.42f, 0.60f)
+    val bw = (safeW * scale).toInt().coerceIn(64, 720)
+    val bh = (safeH * scale).toInt().coerceIn(64, 1280)
+    return InkPaperCacheKey(
+        bw = bw,
+        bh = bh,
+        densityKey = (density * 10f).toInt(),
+        topArgb = paperTop.toArgb(),
+        midArgb = paperMid.toArgb(),
+        bottomArgb = paperBottom.toArgb(),
+        isNight = isNight
+    )
+}
+
+/**
+ * 统一且非阻塞的宣纸 / 磁青底纹缓存：
+ * - 列表页、播放主界面、全屏歌词、律动柱 4 个页面共享同一份缓存键，切页滑屏时 0ms 直接命中；
+ * - 未命中时绝不在主线程同步分配位图或画 300 条细线，而是先以 0.1ms 渐变首帧兜底，
+ *   并在 Dispatchers.Default 后台线程烘焙完毕后自动切入缓存位图。
+ */
+@Composable
+internal fun rememberInkPaperBitmap(
+    widthPx: Int,
+    heightPx: Int,
+    paperTop: Color,
+    paperMid: Color,
+    paperBottom: Color,
+    isNight: Boolean
+): ImageBitmap? {
+    val density = LocalDensity.current.density
+    val key = remember(widthPx, heightPx, density, paperTop, paperMid, paperBottom, isNight) {
+        buildInkPaperKey(widthPx, heightPx, density, paperTop, paperMid, paperBottom, isNight)
+    }
+    var bmp by remember(key) {
+        mutableStateOf(synchronized(inkPaperBitmapCache) { inkPaperBitmapCache.get(key) })
+    }
+    LaunchedEffect(key) {
+        if (bmp != null) return@LaunchedEffect
+        val baked = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            bakeInkPaperBitmap(key, widthPx, heightPx, density, paperTop, paperMid, paperBottom, isNight)
+        }
+        bmp = baked
+    }
+    return bmp
+}
+
+private fun bakeInkPaperBitmap(
+    key: InkPaperCacheKey,
+    widthPx: Int,
+    heightPx: Int,
+    density: Float,
+    paperTop: Color,
+    paperMid: Color,
+    paperBottom: Color,
+    isNight: Boolean
+): ImageBitmap {
+    synchronized(inkPaperBitmapCache) {
+        inkPaperBitmapCache.get(key)?.let { return it }
+    }
+    val safeW = widthPx.coerceAtLeast(1)
+    val safeH = heightPx.coerceAtLeast(1)
+    val scale = (960f / maxOf(safeW, safeH)).coerceIn(0.42f, 0.60f)
+    val bw = key.bw
+    val bh = key.bh
+
+    val bmp = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
+    val c = AndroidCanvas(bmp)
+    val wf = bw.toFloat()
+    val hf = bh.toFloat()
+
+    // 1) 宣纸 / 磁青径向渐染底色
+    val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        shader = RadialGradient(
+            wf * 0.78f,
+            hf * 0.12f,
+            maxOf(wf, hf) * 1.05f,
+            intArrayOf(paperTop.toArgb(), paperMid.toArgb(), paperBottom.toArgb()),
+            floatArrayOf(0f, 0.58f, 1f),
+            Shader.TileMode.CLAMP
+        )
+    }
+    c.drawRect(0f, 0f, wf, hf, bgPaint)
+
+    // 2) 细密宣纸横纵纤维
+    val fiberColor = if (isNight) {
+        Color(0xFFD8C49E).copy(alpha = 0.021f)
+    } else {
+        Color(0xFF826E52).copy(alpha = 0.031f)
+    }
+    val strokePx = maxOf(0.8f, 0.6f * density * scale)
+    val hPaint = Paint().apply {
+        color = fiberColor.toArgb()
+        strokeWidth = strokePx
+    }
+    val stepY = maxOf(2.5f, 6f * density * scale)
+    var y = 0f
+    while (y < hf) {
+        c.drawLine(0f, y, wf, y, hPaint)
+        y += stepY
+    }
+    val vPaint = Paint().apply {
+        color = fiberColor.copy(alpha = fiberColor.alpha * 0.68f).toArgb()
+        strokeWidth = strokePx
+    }
+    val stepX = maxOf(4f, 10f * density * scale)
+    var x = 0f
+    while (x < wf) {
+        c.drawLine(x, 0f, x, hf, vPaint)
+        x += stepX
+    }
+
+    val imageBitmap = bmp.asImageBitmap()
+    synchronized(inkPaperBitmapCache) {
+        inkPaperBitmapCache.put(key, imageBitmap)
+    }
+    return imageBitmap
 }
 
 /**
