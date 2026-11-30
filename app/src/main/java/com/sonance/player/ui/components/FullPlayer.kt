@@ -362,6 +362,10 @@ fun FullPlayer(
     hiResBadgeEnabled: Boolean = true,
     /** 小金标尺寸档位（小 / 中 / 大） */
     hiResBadgeSize: HiResBadgeSize = HiResBadgeSize.MEDIUM,
+    /** 是否正在启用 USB 独占输出（启用时在播放主界面顶栏显示「独占」小图标） */
+    usbExclusiveActive: Boolean = false,
+    usbOutputLabel: String? = null,
+    onClickUsbExclusive: () -> Unit = {},
     /**
      * 当前这首在线歌**实际**拿到的音质（如 `320k` / `无损`）。本地歌为 null。
      *
@@ -674,18 +678,21 @@ fun FullPlayer(
     // 页数取极大值、用「页号 % 3」映射到层，于是左右两个方向都能一直滑下去，
     // 到边自然绕回另一端。起始页取 3 的倍数，保证初始停在封面层。
     val layerPager = rememberPagerState(initialPage = LAYER_RING_START) { Int.MAX_VALUE }
-    val layer = PlayerLayer.entries[layerPager.currentPage % PlayerLayer.entries.size]
+    val layer by remember(layerPager) {
+        androidx.compose.runtime.derivedStateOf { PlayerLayer.entries[layerPager.currentPage % PlayerLayer.entries.size] }
+    }
+    val settledLayer by remember(layerPager) {
+        androidx.compose.runtime.derivedStateOf { PlayerLayer.entries[layerPager.settledPage % PlayerLayer.entries.size] }
+    }
 
     // 状态栏隐藏**按层各自生效**：歌词层只认歌词开关、律动柱层只认律动柱开关，
     // 封面主界面两个开关都不认（只保留手机横屏那条自动沉浸）。
     //
-    // WindowInsetsController 是 Activity 级的，三层里各 hide/show 一次会互相打架
-    // （相邻层还会被预组合），所以这里只算结果、上报给 Shell 一处落地。
+    // 用 settledLayer（滑动完全落定后再改状态栏显隐），避免左右拖动过半时
+    // 中途触发 WindowInsetsController 全屏重排造成瞬时掉帧卡顿。
     val immersiveConfig = LocalConfiguration.current
-    // 手机横屏那条自动沉浸是独立的适配（不是设置开关），三层都保留，
-    // 免得横屏切层时状态栏一闪一闪。竖屏下封面主界面不认任何开关。
     val compactLandscape = isCompactLandscapePhone(immersiveConfig)
-    val immersive = compactLandscape || when (layer) {
+    val immersive = compactLandscape || when (settledLayer) {
         PlayerLayer.COVER -> false
         PlayerLayer.LYRICS -> lyricsHideStatusBar
         PlayerLayer.VISUALIZER -> visualizerHideStatusBar
@@ -708,9 +715,9 @@ fun FullPlayer(
         scope.launch { layerPager.animateScrollToPage(current + step) }
     }
 
-    // 离开封面层（例如左右滑去全屏歌词 / 律动柱）时自动收起封面内歌词，避免下次滑回或后台残留
-    LaunchedEffect(layer) {
-        if (layer != PlayerLayer.COVER && lyricsExpanded) {
+    // 离开封面层（例如左右滑去全屏歌词 / 律动柱）落定后再自动收起封面内歌词，避免拖动中途触发封面页布局跳动
+    LaunchedEffect(settledLayer) {
+        if (settledLayer != PlayerLayer.COVER && lyricsExpanded) {
             lyricsExpanded = false
         }
     }
@@ -746,9 +753,11 @@ fun FullPlayer(
     fun peekCoverBitmapSync(s: Song): ImageBitmap? {
         val coverKey = OnlineCover.keyOf(s.title, s.artist)
         return ArtworkLoader.peekSelected(s.albumId, 900, s.uri, s.id)
+            ?: ArtworkLoader.peekSelected(s.albumId, 512, s.uri, s.id)
             ?: ArtworkLoader.peekSelected(s.albumId, 256, s.uri, s.id)
             ?: ArtworkLoader.online(s.id)
             ?: ArtworkLoader.peekAny(s.albumId, 900, s.uri, coverKey)
+            ?: ArtworkLoader.peekAny(s.albumId, 512, s.uri, coverKey)
             // 冷启动内存缓存为空：回落到上次播放封面落盘快照，首帧不空白
             ?: LaunchCoverSnapshot.peekCover(context, s.id)
     }
@@ -1700,21 +1709,14 @@ fun FullPlayer(
         //
         // 注意：下面三个分支内部的缩进沿用了改造前的层级（整体没有再缩进四格），
         // 免得这次改动变成几千行噪声 diff。
+        // beyondViewportPageCount = 0：落定后只保留当前一层，确保上下收起播放页与常态播放零冗余层级开销；
+        // 不给整页叠 alpha < 1f 的 graphicsLayer（避免双全屏 14MB saveLayer FBO 拖慢渲染线程），
+        // 搭配歌词/律动柱首帧同步命中 RAM 缓存，消除切层中途二次重组。
         HorizontalPager(
             state = layerPager,
             beyondViewportPageCount = 0,
             modifier = Modifier.fillMaxSize()
         ) { page ->
-        // 每层裁到自己的页面矩形。这层裁剪不是保险，是必须的：
-        // 歌词层的背景是 `scale(1.35f)` 的模糊封面，而 Modifier.scale 默认**不裁剪**内容，
-        // 于是它向左右各溢出 17.5% 的页面宽度（1080 宽的手机恰好 189px）。
-        // 滑动过程中相邻两层会同时参与组合（beyondViewportPageCount = 0 只保证落定后
-        // 不多组合，滑动中该组合的照样组合），溢出部分就盖到邻层上 ——
-        // 表现即「只在中途出现、切换完就没了」的竖条。
-        // pager 自己的视口裁剪挡不住它：竖条落在屏幕内，而不是视口外。
-        //
-        // 实测（1080x2400 / android-36）：去掉这两处裁剪后，封面页背景区亮度从 18.0
-        // 变成 85.4 —— 就是那条带；加回裁剪即恢复 18.0，且歌词页自身亮度完全不变。
         Box(Modifier.fillMaxSize().clipToBounds()) {
         when (page % PlayerLayer.entries.size) {
 
@@ -1761,12 +1763,18 @@ fun FullPlayer(
             val sheetEndNow = rememberUpdatedState(onSheetDragEnd)
             val canPullDownSheet = layer == PlayerLayer.COVER && !lyricsExpanded
             val canPullNow = rememberUpdatedState(canPullDownSheet)
+            val topBarCfg = LocalConfiguration.current
+            val topBarHorizPad = if (isInkScrollLayout &&
+                topBarCfg.screenWidthDp > topBarCfg.screenHeightDp &&
+                topBarCfg.screenWidthDp >= 760 &&
+                topBarCfg.screenHeightDp >= 520
+            ) 44.dp else 26.dp
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .statusBarsPadding()
                     .height(56.dp)
-                    .padding(horizontal = 26.dp)
+                    .padding(horizontal = topBarHorizPad)
                     .pointerInput(Unit) {
                         val slop = viewConfiguration.touchSlop
                         awaitEachGesture {
@@ -1806,13 +1814,19 @@ fun FullPlayer(
                         }
                     }
             ) {
+                val topBarIconSize by rememberTopBarIconSize(prefs)
+                val barPillSize = topBarIconSize.playerBarHeightDp.dp
+                val backIconDp = topBarIconSize.playerBackIconDp.dp
+                val pillIconDp = topBarIconSize.playerPillIconDp.dp
+                val pillSlotW = topBarIconSize.playerPillSlotWidthDp.dp
+                val pillSlotH = (topBarIconSize.playerBarHeightDp - 6).dp
                 Row(
                     modifier = Modifier.fillMaxSize(),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(34.dp)
+                            .size(barPillSize)
                             .clip(CircleShape)
                             .background(pillBg)
                             .border(1.dp, pillBorder, CircleShape)
@@ -1824,15 +1838,109 @@ fun FullPlayer(
                             contentDescription = if (layer == PlayerLayer.COVER && !lyricsExpanded) "收起" else "返回封面",
                             tint = iconTint,
                             modifier = Modifier
-                                .size(18.dp)
+                                .size(backIconDp)
                                 .rotate(backIconRotation)
                         )
                     }
                     Spacer(Modifier.weight(1f))
+                    // USB 独占直通小图标徽标（仅在启用 USB 独占时显示，适配经典 / 封面墙 / 宣纸诗画）
+                    AnimatedVisibility(
+                        visible = usbExclusiveActive,
+                        enter = fadeIn(tween(220)),
+                        exit = fadeOut(tween(180))
+                    ) {
+                        val usbAccent = if (isInkScrollLayout) {
+                            if (!playerUiSkin.isLight) Color(0xFFE7C27E) else Color(0xFF3E6B5C)
+                        } else {
+                            skin.accent
+                        }
+                        Row(
+                            modifier = Modifier
+                                .padding(end = 8.dp)
+                                .height((topBarIconSize.playerBarHeightDp - 4).coerceAtLeast(28).dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(pillBg)
+                                .border(1.dp, usbAccent.copy(alpha = 0.55f), RoundedCornerShape(50))
+                                .clickable {
+                                    hapticTick(context)
+                                    onClickUsbExclusive()
+                                }
+                                .padding(horizontal = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            androidx.compose.foundation.Canvas(
+                                modifier = Modifier.size(12.dp)
+                            ) {
+                                val w = size.width
+                                val h = size.height
+                                val sw = 1.35.dp.toPx()
+                                drawLine(
+                                    color = usbAccent,
+                                    start = Offset(w * 0.5f, h * 0.90f),
+                                    end = Offset(w * 0.5f, h * 0.14f),
+                                    strokeWidth = sw,
+                                    cap = StrokeCap.Round
+                                )
+                                drawLine(
+                                    color = usbAccent,
+                                    start = Offset(w * 0.5f, h * 0.12f),
+                                    end = Offset(w * 0.34f, h * 0.30f),
+                                    strokeWidth = sw,
+                                    cap = StrokeCap.Round
+                                )
+                                drawLine(
+                                    color = usbAccent,
+                                    start = Offset(w * 0.5f, h * 0.12f),
+                                    end = Offset(w * 0.66f, h * 0.30f),
+                                    strokeWidth = sw,
+                                    cap = StrokeCap.Round
+                                )
+                                drawLine(
+                                    color = usbAccent,
+                                    start = Offset(w * 0.5f, h * 0.68f),
+                                    end = Offset(w * 0.22f, h * 0.48f),
+                                    strokeWidth = sw * 0.9f,
+                                    cap = StrokeCap.Round
+                                )
+                                drawCircle(
+                                    color = usbAccent,
+                                    radius = 1.4.dp.toPx(),
+                                    center = Offset(w * 0.20f, h * 0.44f)
+                                )
+                                drawLine(
+                                    color = usbAccent,
+                                    start = Offset(w * 0.5f, h * 0.58f),
+                                    end = Offset(w * 0.78f, h * 0.40f),
+                                    strokeWidth = sw * 0.9f,
+                                    cap = StrokeCap.Round
+                                )
+                                drawCircle(
+                                    color = usbAccent,
+                                    radius = 1.4.dp.toPx(),
+                                    center = Offset(w * 0.80f, h * 0.36f)
+                                )
+                                drawCircle(
+                                    color = usbAccent,
+                                    radius = 1.6.dp.toPx(),
+                                    center = Offset(w * 0.5f, h * 0.88f)
+                                )
+                            }
+                            Text(
+                                text = "独占",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                ),
+                                color = usbAccent,
+                                maxLines = 1
+                            )
+                        }
+                    }
                     // 右侧双联微磨砂胶囊：黑胶模式 | 更多面板（睡眠定时器 + DLNA 无线投屏）
                     Row(
                         modifier = Modifier
-                            .height(34.dp)
+                            .height(barPillSize)
                             .clip(RoundedCornerShape(50))
                             .background(pillBg)
                             .border(1.dp, pillBorder, RoundedCornerShape(50))
@@ -1841,7 +1949,7 @@ fun FullPlayer(
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(width = 30.dp, height = 28.dp)
+                                .size(width = pillSlotW, height = pillSlotH)
                                 .clip(CircleShape)
                                 .clickable(onClick = onOpenVinyl),
                             contentAlignment = Alignment.Center
@@ -1850,18 +1958,18 @@ fun FullPlayer(
                                 imageVector = if (isInkScrollLayout) com.sonance.player.ui.icon.InkIcons.InkDisc else SonanceIcons.VinylDisc,
                                 contentDescription = "黑胶模式",
                                 tint = iconTint,
-                                modifier = Modifier.size(17.dp)
+                                modifier = Modifier.size(pillIconDp)
                             )
                         }
                         Box(
                             Modifier
                                 .width(1.dp)
-                                .height(13.dp)
+                                .height((topBarIconSize.playerBarHeightDp * 0.38f).dp)
                                 .background(skin.text.copy(alpha = 0.14f))
                         )
                         Box(
                             modifier = Modifier
-                                .size(width = 30.dp, height = 28.dp)
+                                .size(width = pillSlotW, height = pillSlotH)
                                 .clip(CircleShape)
                                 .clickable {
                                     hapticTick(context)
@@ -1873,7 +1981,7 @@ fun FullPlayer(
                                 imageVector = if (isInkScrollLayout) com.sonance.player.ui.icon.InkIcons.InkMore else SonanceIcons.MoreVertical,
                                 contentDescription = "更多",
                                 tint = if (sleepTimerActive || dlnaActive) skin.accent else iconTint,
-                                modifier = Modifier.size(17.dp)
+                                modifier = Modifier.size(pillIconDp)
                             )
                         }
                     }
@@ -2033,6 +2141,11 @@ fun FullPlayer(
                             onOpenLyrics = { goToLayer(PlayerLayer.LYRICS) },
                             onOpenCover = onOpenCover,
                             onOpenArtist = onOpenArtist,
+                            playbackSpeed = playbackSpeed,
+                            onSetSpeed = onSetSpeed,
+                            abLoopStartMs = if (songMatchesState) state.abLoopStartMs else -1L,
+                            abLoopEndMs = if (songMatchesState) state.abLoopEndMs else -1L,
+                            onToggleAbLoop = onToggleAbLoop,
                             prefs = prefs,
                             streamQuality = if (songMatchesState) streamQuality else null,
                             hiResBadgeEnabled = hiResBadgeEnabled,
@@ -2369,19 +2482,19 @@ private fun PlayingStateIndicator(
         com.sonance.player.ui.icon.IconSetState.SOLID -> 3.dp
         else -> 2.6.dp
     }
-    // 46.8s 长周期内各柱采用互质倍频 + 轻副谐波叠加（全部为整数周期，回环处完全连续无跳变），
-    // 对齐原型里 1.80s / 1.30s(反相) / 1.61s 完整往返周期的舒缓律动，兼顾自然随机感与暂停后 0fps。
+    // 与宣纸远山统一对齐 15fps（66ms）+ 独立 graphicsLayer 隔离脏区：
+    // 13dp 小图标完整周期达 1.3~1.8s，15fps 肉眼丝滑无差，避免把整个播放页强拉至 30Hz/60Hz。
     val phaseState = rememberThrottledPhase(
         active = isPlaying || level.value > 0.005f,
         periodMs = 46_800,
         reverse = false,
-        stepMs = 33L
+        stepMs = 66L
     )
     val primaryCycles = remember { floatArrayOf(26f, 36f, 29f) }
     val harmonicCycles = remember { floatArrayOf(41f, 53f, 47f) }
     val phaseOffsets = remember { floatArrayOf(0.0f, 0.5f, 0.23f) }
 
-    Canvas(Modifier.size(width = 20.dp, height = 13.dp)) {
+    Canvas(Modifier.size(width = 20.dp, height = 13.dp).graphicsLayer()) {
         val barW = barWidth.toPx()
         val gap = (size.width - barW * 3f) / 2f
         val maxH = size.height

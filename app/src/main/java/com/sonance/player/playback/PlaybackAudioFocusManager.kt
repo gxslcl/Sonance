@@ -121,6 +121,7 @@ internal class PlaybackAudioFocusManager(
 ) : Player.Listener {
 
     private var allowMixWithOthers: Boolean = initialAllowMixWithOthers
+    private var usbExclusiveActive: Boolean = false
     private var hasFocus: Boolean = false
     private var resumeOnFocusGain: Boolean = false
     private var isDucked: Boolean = false
@@ -133,6 +134,7 @@ internal class PlaybackAudioFocusManager(
     fun setAllowMixWithOthers(allow: Boolean) {
         if (allowMixWithOthers == allow) return
         allowMixWithOthers = allow
+        if (usbExclusiveActive) return
         if (allow) {
             resumeOnFocusGain = false
             clearDuck()
@@ -148,12 +150,48 @@ internal class PlaybackAudioFocusManager(
         }
     }
 
+    /**
+     * USB 真全局独占（海贝模式）：
+     * 开启后持续锁定 USB DAC 独占输出，忽略外部应用抢占音频焦点（AUDIOFOCUS_LOSS / TRANSIENT / CAN_DUCK），
+     * 打开其他应用播放音视频既不暂停当前音乐也不压低音量，由底层 BIT_PERFECT 独占通道锁定 USB DAC。
+     */
+    fun setUsbExclusiveActive(active: Boolean) {
+        if (usbExclusiveActive == active) return
+        usbExclusiveActive = active
+        if (active) {
+            resumeOnFocusGain = false
+            clearDuck()
+            cancelIdleRelease()
+            if (!released &&
+                host.playWhenReady &&
+                host.playbackState != Player.STATE_IDLE &&
+                host.playbackState != Player.STATE_ENDED &&
+                !host.isGapHolding
+            ) {
+                ensureFocusForPlayback()
+            }
+        } else {
+            if (allowMixWithOthers) {
+                resumeOnFocusGain = false
+                clearDuck()
+                abandonFocusIfHeld()
+            } else if (!released &&
+                host.playWhenReady &&
+                host.playbackState != Player.STATE_IDLE &&
+                host.playbackState != Player.STATE_ENDED &&
+                !host.isGapHolding
+            ) {
+                ensureFocusForPlayback()
+            }
+        }
+    }
+
     override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
         if (released) return
         if (playWhenReady) {
             cancelIdleRelease()
             resumeOnFocusGain = false
-            if (!allowMixWithOthers &&
+            if ((usbExclusiveActive || !allowMixWithOthers) &&
                 host.playbackState != Player.STATE_IDLE &&
                 host.playbackState != Player.STATE_ENDED
             ) {
@@ -181,7 +219,7 @@ internal class PlaybackAudioFocusManager(
             abandonFocusIfHeld()
             return
         }
-        if (host.playWhenReady && !allowMixWithOthers) {
+        if (host.playWhenReady && (usbExclusiveActive || !allowMixWithOthers)) {
             cancelIdleRelease()
             ensureFocusForPlayback()
         } else if (!host.playWhenReady && !resumeOnFocusGain && !host.isGapHolding) {
@@ -209,6 +247,17 @@ internal class PlaybackAudioFocusManager(
 
     fun handleAudioFocusChange(focusChange: Int) {
         if (released || allowMixWithOthers) return
+        // USB 真全局独占：外部应用（视频/短视频/浏览器等）抢占音频焦点时，
+        // 绝不暂停、绝不压低音量，保持 BIT_PERFECT AudioTrack 持续占用 USB DAC。
+        if (usbExclusiveActive) {
+            clearDuck()
+            if (focusChange == AudioManager.AUDIOFOCUS_LOSS) {
+                hasFocus = false
+            } else if (focusChange == AudioManager.AUDIOFOCUS_GAIN) {
+                hasFocus = true
+            }
+            return
+        }
         when (focusChange) {
             AudioManager.AUDIOFOCUS_GAIN -> {
                 hasFocus = true
@@ -264,6 +313,10 @@ internal class PlaybackAudioFocusManager(
         if (hasFocus) return
         if (gateway.requestGain(focusChangeCallback)) {
             hasFocus = true
+            clearDuck()
+        } else if (usbExclusiveActive) {
+            // USB 全局独占下即使系统暂时拒绝焦点也不暂停，保持独占音轨持续输出
+            hasFocus = false
             clearDuck()
         } else {
             hasFocus = false

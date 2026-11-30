@@ -5,6 +5,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
@@ -25,7 +26,10 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -51,7 +55,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -61,6 +67,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -87,6 +94,8 @@ import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -107,6 +116,7 @@ import com.sonance.player.data.ArtworkLoader
 import com.sonance.player.data.InkLyricVariant
 import com.sonance.player.data.InkPaperTheme
 import com.sonance.player.data.InkSwitchMotion
+import com.sonance.player.data.InkTabletLyricAlign
 import com.sonance.player.data.LyricLine
 import com.sonance.player.data.Lyrics
 import com.sonance.player.data.LyricsRepository
@@ -124,9 +134,12 @@ import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.floor
+import kotlin.math.round
 import kotlin.math.sin
 import kotlin.random.Random
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -160,6 +173,11 @@ internal fun InkScrollPlayerPage(
     onOpenLyrics: () -> Unit,
     onOpenCover: () -> Unit,
     onOpenArtist: ((String) -> Unit)?,
+    playbackSpeed: Float = 1f,
+    onSetSpeed: (Float) -> Unit = {},
+    abLoopStartMs: Long = -1L,
+    abLoopEndMs: Long = -1L,
+    onToggleAbLoop: () -> Unit = {},
     prefs: Prefs,
     streamQuality: String?,
     hiResBadgeEnabled: Boolean,
@@ -176,9 +194,21 @@ internal fun InkScrollPlayerPage(
     val context = LocalContext.current
     var showInlineLyrics by remember { mutableStateOf(prefs.inkPlayerShowLyrics) }
     val coverLyricFontSp by rememberPlayerCoverLyricFontSp(prefs)
+    var tabletLyricAlign by rememberInkTabletLyricAlign(prefs)
 
-    // 加载高清封面并后台提取封面色带，映射为国画矿物色盘（切歌首帧优先复用 activeSwitch 内存快照，零白屏）
-    var art by remember(song.id) { mutableStateOf<ImageBitmap?>(activeSwitch?.toBitmap) }
+    // 加载高清封面并后台提取封面色带，映射为国画矿物色盘：
+    // 首帧同步命中 activeSwitch 内存快照或 ArtworkLoader RAM 缓存，彻底消除快速连切落定到目标页时
+    // 因 activeSwitch 已置空而出现的 1 帧空占位（闪一下）问题。
+    val coverKey = remember(song.title, song.artist) { OnlineCover.keyOf(song.title, song.artist) }
+    val syncPeekedArt = remember(song.id, song.albumId, song.uri, coverKey, activeSwitch?.toBitmap) {
+        activeSwitch?.toBitmap
+            ?: ArtworkLoader.peekSelected(song.albumId, 512, song.uri, song.id)
+            ?: ArtworkLoader.peekSelected(song.albumId, 900, song.uri, song.id)
+            ?: ArtworkLoader.online(song.id)
+            ?: ArtworkLoader.peekAny(song.albumId, 512, song.uri, coverKey)
+            ?: ArtworkLoader.peekAny(song.albumId, 900, song.uri, coverKey)
+    }
+    var art by remember(song.id) { mutableStateOf<ImageBitmap?>(syncPeekedArt) }
     var artBands by remember(song.id) { mutableStateOf<List<Color>?>(null) }
     LaunchedEffect(song.albumId, song.id, song.title, song.artist) {
         val loaded = ArtworkLoader.load(
@@ -186,17 +216,17 @@ internal fun InkScrollPlayerPage(
             albumId = song.albumId,
             sizePx = 512,
             sourceUri = song.uri,
-            coverKey = OnlineCover.keyOf(song.title, song.artist)
+            coverKey = coverKey
         ) ?: ArtworkLoader.online(song.id)
         if (loaded != null) {
             art = loaded
         }
-        val forPalette = loaded ?: art
+        val forPalette = loaded ?: art ?: syncPeekedArt
         artBands = if (forPalette == null) null else withContext(Dispatchers.Default) {
             artBandColors(forPalette)
         }
     }
-    val resolvedArt = art ?: activeSwitch?.toBitmap
+    val resolvedArt = art ?: syncPeekedArt
     val qualityBadge = rememberAudioQualityBadge(song = song, streamQuality = streamQuality)
     val displayedBadge = if (hiResBadgeEnabled) qualityBadge else null
 
@@ -218,7 +248,7 @@ internal fun InkScrollPlayerPage(
         )
     }
 
-    val motion = rememberInkMotion(isPlaying = isPlaying, fps = 22)
+    val motion = rememberInkMotion(isPlaying = isPlaying, fps = 15)
     val mountainPaths = remember { List(3) { Path() } }
     val flecks = remember {
         val rng = Random(20260707)
@@ -233,11 +263,17 @@ internal fun InkScrollPlayerPage(
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val isLandscape = maxWidth > maxHeight
+        val isTabletLandscape = isLandscape && maxWidth >= 760.dp && maxHeight >= 520.dp
+        val mtnHeightDp = if (isTabletLandscape) {
+            (maxHeight * 0.185f).coerceIn(132.dp, 162.dp)
+        } else {
+            (maxHeight * 0.28f).coerceIn(148.dp, 230.dp)
+        }
 
-        // 1) 透明叠层：22fps 节流 + 预分配复用 Path（消除每帧 GC 与 120Hz 锁频发热）
-        Canvas(Modifier.fillMaxSize().clearAndSetSemantics { }) {
-            val t = motion.floatValue
-            if (palette.isNight) {
+        // 1A) 夜间细碎洒金微闪（仅夜间才挂载整屏 Canvas，日间 0 全屏重绘）
+        if (palette.isNight) {
+            Canvas(Modifier.fillMaxSize().clearAndSetSemantics { }) {
+                val t = motion.floatValue
                 flecks.forEach { (pos, sz, phaseSpeed) ->
                     val alpha = 0.12f + 0.28f * (0.5f + 0.5f * sin(t * phaseSpeed.second + phaseSpeed.first))
                     val px = pos.x * size.width
@@ -252,14 +288,27 @@ internal fun InkScrollPlayerPage(
                     }
                 }
             }
+        }
 
-            // 底部柔和三层活水远山（复用预分配 Path，零每帧对象分配）
-            val mtnH = (size.height * 0.28f).coerceIn(148.dp.toPx(), 230.dp.toPx())
-            val mtnTop = size.height - mtnH
+        // 1B) 底部三层活水远山：收缩至实际所在的底部 148~230dp 区域 + 独立 graphicsLayer 隔离脏区
+        Canvas(
+            Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .height(mtnHeightDp)
+                .graphicsLayer()
+                .clearAndSetSemantics { }
+        ) {
+            val t = motion.floatValue
+            val mtnH = size.height
             val w = size.width
             val cols = arrayOf(palette.washFar, palette.washMid, palette.washNear)
-            val alphas = if (palette.isNight) floatArrayOf(0.36f, 0.48f, 0.62f) else floatArrayOf(0.18f, 0.26f, 0.34f)
-            val bases = floatArrayOf(mtnTop + mtnH * 0.44f, mtnTop + mtnH * 0.62f, mtnTop + mtnH * 0.78f)
+            val alphas = when {
+                palette.isNight -> floatArrayOf(0.36f, 0.48f, 0.62f)
+                isTabletLandscape -> floatArrayOf(0.13f, 0.20f, 0.27f)
+                else -> floatArrayOf(0.18f, 0.26f, 0.34f)
+            }
+            val bases = floatArrayOf(mtnH * 0.44f, mtnH * 0.62f, mtnH * 0.78f)
             val amps = floatArrayOf(16.dp.toPx(), 13.dp.toPx(), 10.dp.toPx())
             val freqs = floatArrayOf(0.0085f, 0.0115f, 0.0145f)
             val speeds = floatArrayOf(0.20f, -0.16f, 0.12f)
@@ -271,7 +320,7 @@ internal fun InkScrollPlayerPage(
                 val speed = speeds[idx]
                 val path = mountainPaths[idx]
                 path.reset()
-                path.moveTo(0f, size.height)
+                path.moveTo(0f, mtnH)
                 var x = 0f
                 while (x <= w + step) {
                     val cx = x.coerceAtMost(w)
@@ -281,14 +330,14 @@ internal fun InkScrollPlayerPage(
                     path.lineTo(cx, py)
                     x += step
                 }
-                path.lineTo(w, size.height)
+                path.lineTo(w, mtnH)
                 path.close()
                 drawPath(
                     path = path,
                     brush = Brush.verticalGradient(
                         colors = listOf(cols[idx].copy(alpha = alphas[idx]), Color.Transparent),
                         startY = (base - amp * 1.5f).coerceAtLeast(0f),
-                        endY = size.height
+                        endY = mtnH
                     )
                 )
             }
@@ -314,7 +363,244 @@ internal fun InkScrollPlayerPage(
             )
         }
 
-        if (isLandscape) {
+        if (isTabletLandscape) {
+            // 平板大屏横版专属「宣纸画卷」布局（完全独立于手机竖屏与手机横屏）：
+            // - 展开歌词：左 43% 居中画芯与等宽控件轴线 + 乌丝栏极细竖线 + 右 57% 无框宣纸诗笺滚轴（支持「左齐 / 居中」即时切换）；
+            // - 收起歌词：优雅退回画卷正中单栏静赏，绝不整屏拉伸。
+            val horizPad = (maxWidth * 0.045f).coerceIn(42.dp, 64.dp)
+            val colophonQuality = qualityBadge?.detailLabel
+            val availH = maxHeight
+
+            AnimatedContent(
+                targetState = showInlineLyrics,
+                transitionSpec = {
+                    fadeIn(tween(260, easing = FastOutSlowInEasing))
+                        .togetherWith(fadeOut(tween(180, easing = FastOutSlowInEasing)))
+                },
+                label = "inkTabletLayoutMode",
+                modifier = Modifier
+                    .fillMaxSize()
+                    .navigationBarsPadding()
+                    .padding(start = horizPad, end = horizPad, top = 6.dp, bottom = 40.dp)
+            ) { lyricsVisible ->
+                if (lyricsVisible) {
+                    val coverSize = (availH * 0.42f).coerceIn(244.dp, 354.dp)
+                    val axisWidth = (coverSize + 38.dp).coerceIn(282.dp, 396.dp)
+                    Row(
+                        modifier = Modifier.fillMaxSize(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .weight(0.43f)
+                                .fillMaxHeight(),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            InkScrollHeaderMotif(
+                                palette = palette,
+                                modifier = Modifier.padding(bottom = 16.dp)
+                            )
+                            InkMountedCover(
+                                art = resolvedArt,
+                                palette = palette,
+                                qualityBadge = displayedBadge,
+                                badgeSize = hiResBadgeSize,
+                                inkSwitchMotion = inkSwitchMotion,
+                                activeSwitch = activeSwitch,
+                                switchProgress = switchProgress,
+                                onOpenCover = onOpenCover,
+                                onCoverBounds = onCoverBounds,
+                                modifier = Modifier.size(coverSize)
+                            )
+                            Spacer(Modifier.height(22.dp))
+                            Box(Modifier.width(axisWidth)) {
+                                InkTitleAndActions(
+                                    song = song,
+                                    palette = palette,
+                                    isFavorite = isFavorite,
+                                    showInlineLyrics = showInlineLyrics,
+                                    showDownloadButton = showDownloadButton,
+                                    isDownloading = isDownloading,
+                                    isDownloaded = isDownloaded,
+                                    onDownload = onDownload,
+                                    onToggleFavorite = onToggleFavorite,
+                                    onToggleLyrics = {
+                                        showInlineLyrics = !showInlineLyrics
+                                        prefs.inkPlayerShowLyrics = showInlineLyrics
+                                    },
+                                    onOpenArtist = onOpenArtist,
+                                    inkSwitchMotion = inkSwitchMotion,
+                                    activeSwitch = activeSwitch,
+                                    switchProgress = switchProgress,
+                                    titleFontSizeSp = 23f,
+                                    artistFontSizeSp = 13.5f
+                                )
+                            }
+                            Spacer(Modifier.height(14.dp))
+                            Box(Modifier.width(axisWidth)) {
+                                PluckedSilkProgressBar(
+                                    positionMsProvider = positionMsProvider,
+                                    durationMs = durationMs,
+                                    palette = palette,
+                                    onSeek = onSeek,
+                                    playbackSpeed = playbackSpeed,
+                                    onSetSpeed = onSetSpeed,
+                                    abLoopStartMs = abLoopStartMs,
+                                    abLoopEndMs = abLoopEndMs,
+                                    onToggleAbLoop = onToggleAbLoop
+                                )
+                            }
+                            Spacer(Modifier.height(14.dp))
+                            Box(Modifier.width(axisWidth)) {
+                                InkPlaybackControls(
+                                    isPlaying = controlsPlaying,
+                                    playMode = playMode,
+                                    palette = palette,
+                                    prefs = prefs,
+                                    playButtonPaletteProvider = playButtonPaletteProvider,
+                                    onCyclePlayMode = onCyclePlayMode,
+                                    onPrev = onPrev,
+                                    onPlayPause = onPlayPause,
+                                    onNext = onNext,
+                                    onOpenQueue = onOpenQueue,
+                                    prevTranslationX = prevKickPx,
+                                    nextTranslationX = nextKickPx
+                                )
+                            }
+                        }
+
+                        // 中缝乌丝栏极细笔线（取代生硬圆角矩形外框）
+                        Box(
+                            modifier = Modifier
+                                .padding(horizontal = 24.dp)
+                                .width(0.8.dp)
+                                .fillMaxHeight(0.72f)
+                                .background(
+                                    Brush.verticalGradient(
+                                        listOf(
+                                            Color.Transparent,
+                                            palette.inkBorder,
+                                            palette.inkBorder,
+                                            Color.Transparent
+                                        )
+                                    )
+                                )
+                        )
+
+                        // 右栏：平板专属宣纸诗笺滚轴歌词（独立切换「左齐 / 居中」，不影响手机三种全屏模式）
+                        InkTabletScrollLyrics(
+                            song = song,
+                            positionMsProvider = positionMsProvider,
+                            durationMs = durationMs,
+                            isPlaying = isPlaying,
+                            prefs = prefs,
+                            hiResLabel = colophonQuality,
+                            palette = palette,
+                            align = tabletLyricAlign,
+                            onChangeAlign = { next ->
+                                tabletLyricAlign = next
+                                prefs.inkTabletLyricAlign = next
+                            },
+                            onSeek = onSeek,
+                            onOpenFullLyrics = onOpenLyrics,
+                            modifier = Modifier
+                                .weight(0.57f)
+                                .fillMaxHeight()
+                        )
+                    }
+                } else {
+                    // 隐藏歌词时优雅居中单栏静赏，保持书画留白比例
+                    val coverSize = (availH * 0.44f).coerceIn(260.dp, 376.dp)
+                    val axisWidth = (coverSize + 44.dp).coerceIn(304.dp, 420.dp)
+                    Column(
+                        modifier = Modifier.fillMaxSize(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        InkScrollHeaderMotif(
+                            palette = palette,
+                            modifier = Modifier.padding(bottom = 14.dp)
+                        )
+                        InkMountedCover(
+                            art = resolvedArt,
+                            palette = palette,
+                            qualityBadge = displayedBadge,
+                            badgeSize = hiResBadgeSize,
+                            inkSwitchMotion = inkSwitchMotion,
+                            activeSwitch = activeSwitch,
+                            switchProgress = switchProgress,
+                            onOpenCover = onOpenCover,
+                            onCoverBounds = onCoverBounds,
+                            modifier = Modifier.size(coverSize)
+                        )
+                        Spacer(Modifier.height(14.dp))
+                        InkNoLyricsColophon(
+                            song = song,
+                            durationMs = durationMs,
+                            hiResLabel = colophonQuality,
+                            palette = palette,
+                            modifier = Modifier.width(axisWidth)
+                        )
+                        Spacer(Modifier.height(18.dp))
+                        Box(Modifier.width(axisWidth)) {
+                            InkTitleAndActions(
+                                song = song,
+                                palette = palette,
+                                isFavorite = isFavorite,
+                                showInlineLyrics = showInlineLyrics,
+                                showDownloadButton = showDownloadButton,
+                                isDownloading = isDownloading,
+                                isDownloaded = isDownloaded,
+                                onDownload = onDownload,
+                                onToggleFavorite = onToggleFavorite,
+                                onToggleLyrics = {
+                                    showInlineLyrics = !showInlineLyrics
+                                    prefs.inkPlayerShowLyrics = showInlineLyrics
+                                },
+                                onOpenArtist = onOpenArtist,
+                                inkSwitchMotion = inkSwitchMotion,
+                                activeSwitch = activeSwitch,
+                                switchProgress = switchProgress,
+                                titleFontSizeSp = 23f,
+                                artistFontSizeSp = 13.5f
+                            )
+                        }
+                        Spacer(Modifier.height(12.dp))
+                        Box(Modifier.width(axisWidth)) {
+                            PluckedSilkProgressBar(
+                                positionMsProvider = positionMsProvider,
+                                durationMs = durationMs,
+                                palette = palette,
+                                onSeek = onSeek,
+                                playbackSpeed = playbackSpeed,
+                                onSetSpeed = onSetSpeed,
+                                abLoopStartMs = abLoopStartMs,
+                                abLoopEndMs = abLoopEndMs,
+                                onToggleAbLoop = onToggleAbLoop
+                            )
+                        }
+                        Spacer(Modifier.height(12.dp))
+                        Box(Modifier.width(axisWidth)) {
+                            InkPlaybackControls(
+                                isPlaying = controlsPlaying,
+                                playMode = playMode,
+                                palette = palette,
+                                prefs = prefs,
+                                playButtonPaletteProvider = playButtonPaletteProvider,
+                                onCyclePlayMode = onCyclePlayMode,
+                                onPrev = onPrev,
+                                onPlayPause = onPlayPause,
+                                onNext = onNext,
+                                onOpenQueue = onOpenQueue,
+                                prevTranslationX = prevKickPx,
+                                nextTranslationX = nextKickPx
+                            )
+                        }
+                    }
+                }
+            }
+        } else if (isLandscape) {
             // VerticalPager 已位于顶栏下方，这里不再叠加 statusBarsPadding() 和顶部大留白
             Row(
                 modifier = Modifier
@@ -371,7 +657,12 @@ internal fun InkScrollPlayerPage(
                         positionMsProvider = positionMsProvider,
                         durationMs = durationMs,
                         palette = palette,
-                        onSeek = onSeek
+                        onSeek = onSeek,
+                        playbackSpeed = playbackSpeed,
+                        onSetSpeed = onSetSpeed,
+                        abLoopStartMs = abLoopStartMs,
+                        abLoopEndMs = abLoopEndMs,
+                        onToggleAbLoop = onToggleAbLoop
                     )
                     Spacer(Modifier.height(6.dp))
                     InkPlaybackControls(
@@ -561,12 +852,17 @@ internal fun InkScrollPlayerPage(
 
                 Spacer(Modifier.height(14.dp))
 
-                // 古琴拨弦游丝进度条
+                // 古琴拨弦游丝进度条（内置倍速切换与 A-B 循环胶囊）
                 PluckedSilkProgressBar(
                     positionMsProvider = positionMsProvider,
                     durationMs = durationMs,
                     palette = palette,
-                    onSeek = onSeek
+                    onSeek = onSeek,
+                    playbackSpeed = playbackSpeed,
+                    onSetSpeed = onSetSpeed,
+                    abLoopStartMs = abLoopStartMs,
+                    abLoopEndMs = abLoopEndMs,
+                    onToggleAbLoop = onToggleAbLoop
                 )
 
                 Spacer(Modifier.height(16.dp))
@@ -1217,7 +1513,9 @@ private fun InkTitleAndActions(
     onOpenArtist: ((String) -> Unit)?,
     inkSwitchMotion: InkSwitchMotion = InkSwitchMotion.SCROLL_MIST,
     activeSwitch: ButtonSwitchState? = null,
-    switchProgress: () -> Float = { 1f }
+    switchProgress: () -> Float = { 1f },
+    titleFontSizeSp: Float = 21f,
+    artistFontSizeSp: Float = 12.5f
 ) {
     val context = LocalContext.current
     var stampBurstTick by remember { mutableIntStateOf(0) }
@@ -1284,7 +1582,7 @@ private fun InkTitleAndActions(
                     Text(
                         text = activeSwitch.fromSong.title,
                         fontFamily = FontFamily.Serif,
-                        fontSize = 21.sp,
+                        fontSize = titleFontSizeSp.sp,
                         fontWeight = FontWeight.Bold,
                         letterSpacing = 1.sp,
                         color = palette.inkCurrent,
@@ -1295,7 +1593,7 @@ private fun InkTitleAndActions(
                     Text(
                         text = activeSwitch.fromSong.artist,
                         fontFamily = FontFamily.Serif,
-                        fontSize = 12.5.sp,
+                        fontSize = artistFontSizeSp.sp,
                         letterSpacing = 0.6.sp,
                         color = palette.inkSub,
                         maxLines = 1,
@@ -1333,7 +1631,7 @@ private fun InkTitleAndActions(
                 Text(
                     text = song.title,
                     fontFamily = FontFamily.Serif,
-                    fontSize = 21.sp,
+                    fontSize = titleFontSizeSp.sp,
                     fontWeight = FontWeight.Bold,
                     letterSpacing = 1.sp,
                     color = palette.inkCurrent,
@@ -1344,7 +1642,7 @@ private fun InkTitleAndActions(
                 Text(
                     text = song.artist,
                     fontFamily = FontFamily.Serif,
-                    fontSize = 12.5.sp,
+                    fontSize = artistFontSizeSp.sp,
                     letterSpacing = 0.6.sp,
                     color = palette.inkSub,
                     maxLines = 1,
@@ -1460,7 +1758,12 @@ private fun PluckedSilkProgressBar(
     positionMsProvider: () -> Long,
     durationMs: Long,
     palette: InkPoemPalette,
-    onSeek: (Long) -> Unit
+    onSeek: (Long) -> Unit,
+    playbackSpeed: Float = 1f,
+    onSetSpeed: (Float) -> Unit = {},
+    abLoopStartMs: Long = -1L,
+    abLoopEndMs: Long = -1L,
+    onToggleAbLoop: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -1469,6 +1772,8 @@ private fun PluckedSilkProgressBar(
     val pluckAnim = remember { Animatable(0f) }
 
     val safeDuration = durationMs.coerceAtLeast(1L)
+    val abHasA = abLoopStartMs >= 0L
+    val abLooping = abHasA && abLoopEndMs > abLoopStartMs
     val beadRadius by animateDpAsState(if (dragging) 6.5.dp else 4.8.dp, tween(160), label = "beadR")
     val bgPath = remember { Path() }
     val fgPath = remember { Path() }
@@ -1551,25 +1856,100 @@ private fun PluckedSilkProgressBar(
                     radius = beadR,
                     center = beadCenter
                 )
+
+                // A-B 循环区间起止竖标
+                if (durationMs > 0L && abHasA) {
+                    val tickH = 8.dp.toPx()
+                    val aFrac = (abLoopStartMs.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
+                    val ax = (w * aFrac).coerceIn(beadR, (w - beadR).coerceAtLeast(beadR))
+                    drawLine(
+                        color = palette.sealRed.copy(alpha = 0.85f),
+                        start = Offset(ax, cy - tickH / 2f),
+                        end = Offset(ax, cy + tickH / 2f),
+                        strokeWidth = 2.dp.toPx(),
+                        cap = StrokeCap.Round
+                    )
+                    if (abLooping) {
+                        val bFrac = (abLoopEndMs.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
+                        val bx = (w * bFrac).coerceIn(beadR, (w - beadR).coerceAtLeast(beadR))
+                        drawLine(
+                            color = palette.sealRed.copy(alpha = 0.85f),
+                            start = Offset(bx, cy - tickH / 2f),
+                            end = Offset(bx, cy + tickH / 2f),
+                            strokeWidth = 2.dp.toPx(),
+                            cap = StrokeCap.Round
+                        )
+                    }
+                }
             }
         }
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            InkElapsedTimeText(
-                dragging = dragging,
-                dragFracProvider = { dragFrac },
-                safeDuration = safeDuration,
-                positionMsProvider = positionMsProvider,
-                color = palette.inkSubDim
-            )
+        Box(modifier = Modifier.fillMaxWidth()) {
+            Box(Modifier.align(Alignment.CenterStart)) {
+                InkElapsedTimeText(
+                    dragging = dragging,
+                    dragFracProvider = { dragFrac },
+                    safeDuration = safeDuration,
+                    positionMsProvider = positionMsProvider,
+                    color = palette.inkSubDim
+                )
+            }
+            // 倍速切换 + A-B 循环胶囊并排居于游丝进度条下方中轴（与经典模式一致）
+            Row(
+                modifier = Modifier.align(Alignment.Center),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                val speedActive = abs(playbackSpeed - 1f) > 0.005f
+                Text(
+                    text = formatSpeed(playbackSpeed),
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 10.5.sp,
+                    fontWeight = if (speedActive) FontWeight.SemiBold else FontWeight.Medium,
+                    color = if (speedActive) palette.accentLine else palette.inkSubDim,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .then(
+                            if (speedActive) {
+                                Modifier.background(palette.accentLine.copy(alpha = 0.14f))
+                            } else Modifier
+                        )
+                        .clickable {
+                            hapticTick(context)
+                            onSetSpeed(nextSpeed(playbackSpeed))
+                        }
+                        .padding(horizontal = 8.dp, vertical = 2.dp)
+                )
+                Text(
+                    text = when {
+                        abLooping -> "A-B"
+                        abHasA -> "A→"
+                        else -> "A-B"
+                    },
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 10.5.sp,
+                    fontWeight = if (abHasA) FontWeight.SemiBold else FontWeight.Medium,
+                    color = if (abHasA) palette.accentLine else palette.inkSubDim,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .then(
+                            if (abHasA) {
+                                Modifier.background(palette.accentLine.copy(alpha = if (abLooping) 0.18f else 0.11f))
+                            } else Modifier
+                        )
+                        .clickable {
+                            hapticTick(context)
+                            onToggleAbLoop()
+                        }
+                        .padding(horizontal = 8.dp, vertical = 2.dp)
+                )
+            }
             Text(
                 text = formatDuration(durationMs),
                 fontFamily = FontFamily.Monospace,
                 fontSize = 10.sp,
-                color = palette.inkSubDim
+                color = palette.inkSubDim,
+                modifier = Modifier.align(Alignment.CenterEnd)
             )
         }
     }
@@ -1864,8 +2244,18 @@ private fun InkSmoothCompactLyrics(
                 }
                 else -> {
                     val lines = synced?.lines ?: return@AnimatedContent
-                    val rawPos = positionMsProvider() - offsetMs
-                    val smoothPos = rememberSmoothPosition(rawPos, isPlaying, alignmentKey = offsetMs)
+                    val hasKaraoke = remember(lines) { lines.any { !it.segments.isNullOrEmpty() } }
+                    // 使用回调式单协程平滑进度，不在组合期直读 positionMsProvider()，
+                    // 彻底根除封面下内嵌歌词每秒 5 次舞台重组与协程杀重建。
+                    val lyricPosProvider = remember(positionMsProvider, offsetMs) {
+                        { positionMsProvider() - offsetMs }
+                    }
+                    val smoothPos = rememberSmoothPositionProvider(
+                        positionMsProvider = lyricPosProvider,
+                        isPlaying = isPlaying,
+                        alignmentKey = offsetMs,
+                        stepMs = if (hasKaraoke) 33L else 55L
+                    )
                     val nextTimes = remember(lines) { lyricNextTimes(lines.map { it.timeMs }) }
                     val activeIdx by remember(lines, smoothPos) {
                         derivedStateOf { lines.indexAt(smoothPos.longValue).coerceAtLeast(0) }
@@ -1886,25 +2276,11 @@ private fun InkSmoothCompactLyrics(
                     val idleSp = (activeSp * 0.78f).coerceAtLeast(11f)
                     val minSlotDp = (activeSp * 2.02f).dp
 
+                    // 零离屏 FBO、零实色遮罩：改由逐行按垂直坐标平滑衰减 alpha，避免宣纸底纹上出现色块与分割线。
                     BoxWithConstraints(
                         modifier = Modifier
                             .fillMaxSize()
                             .clipToBounds()
-                            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-                            .drawWithContent {
-                                drawContent()
-                                // 顶部 0%..28% 从全透明柔和过渡到全不透明：让已唱过的上一句刚好露下半截并从下到上渐隐
-                                drawRect(
-                                    brush = Brush.verticalGradient(
-                                        0.00f to Color.Transparent,
-                                        0.06f to Color.Black.copy(alpha = 0.14f),
-                                        0.28f to Color.Black,
-                                        0.90f to Color.Black,
-                                        1.00f to Color.Transparent
-                                    ),
-                                    blendMode = BlendMode.DstIn
-                                )
-                            }
                     ) {
                         val wPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
                         val hPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
@@ -1955,6 +2331,12 @@ private fun InkSmoothCompactLyrics(
                                 val emphasis = t * t * (3f - 2f * t)
                                 val rowScale = idleScale + (1f - idleScale) * emphasis
                                 val yPos = anchorY + (centers[index] - anchorCenter)
+                                val yFrac = yPos / hPx
+                                val topFadeRaw = ((yFrac - 0.04f) / 0.22f).coerceIn(0f, 1f)
+                                val bottomFadeRaw = ((0.96f - yFrac) / 0.22f).coerceIn(0f, 1f)
+                                val topFade = topFadeRaw * topFadeRaw * (3f - 2f * topFadeRaw)
+                                val bottomFade = bottomFadeRaw * bottomFadeRaw * (3f - 2f * bottomFadeRaw)
+                                val rowAlpha = (1.9f - absDiff * 0.55f).coerceIn(0f, 1f) * topFade * bottomFade
                                 val isCurrent = index == activeIdx
                                 val isPast = index < activeIdx
 
@@ -1967,7 +2349,7 @@ private fun InkSmoothCompactLyrics(
                                             translationY = yPos - hPx / 2f
                                             scaleX = rowScale
                                             scaleY = rowScale
-                                            alpha = (1.9f - absDiff * 0.55f).coerceIn(0f, 1f)
+                                            alpha = rowAlpha
                                         },
                                     contentAlignment = Alignment.Center
                                 ) {
@@ -1981,7 +2363,8 @@ private fun InkSmoothCompactLyrics(
                                                 palette = palette,
                                                 fontSize = activeSp.sp,
                                                 lineHeight = (activeSp * 1.38f).sp,
-                                                textAlign = TextAlign.Center
+                                                textAlign = TextAlign.Center,
+                                                enableWetShadow = false
                                             )
                                         } else {
                                             val idleColor = if (isPast) {
@@ -2001,6 +2384,616 @@ private fun InkSmoothCompactLyrics(
                                                 maxLines = 2,
                                                 overflow = TextOverflow.Ellipsis
                                             )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun rememberInkTabletLyricAlign(prefs: Prefs): MutableState<InkTabletLyricAlign> {
+    val align = remember(prefs) { mutableStateOf(prefs.inkTabletLyricAlign) }
+    DisposableEffect(prefs) {
+        align.value = prefs.inkTabletLyricAlign
+        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == null || Prefs.isInkTabletLyricAlignKey(key)) {
+                align.value = prefs.inkTabletLyricAlign
+            }
+        }
+        prefs.registerChangeListener(listener)
+        onDispose { prefs.unregisterChangeListener(listener) }
+    }
+    return align
+}
+
+/**
+ * 平板横屏右栏「宣纸诗笺」无框滚动歌词：
+ * - 统一采用衬线体（Serif）+ 逐字落墨（InkBrushLineText），彻底取代生硬无衬线矩形框；
+ * - 独立支持「左齐长卷（左侧墨笔细竖标）」与「居中雅正（句底短横墨饰）」两种排版实时切换，与手机全屏三种模式完全隔离；
+ * - 零离屏 FBO、零实色遮罩，采用逐行空间透明羽化，彻底消除宣纸/远山上的色块边界与半截裁字；
+ * - 支持 1:1 拖拽惯性滑动、点句跳转与 5 秒按需回正。
+ */
+@Composable
+private fun InkTabletScrollLyrics(
+    song: Song,
+    positionMsProvider: () -> Long,
+    durationMs: Long,
+    isPlaying: Boolean,
+    prefs: Prefs,
+    hiResLabel: String?,
+    palette: InkPoemPalette,
+    align: InkTabletLyricAlign,
+    onChangeAlign: (InkTabletLyricAlign) -> Unit,
+    onSeek: (Long) -> Unit,
+    onOpenFullLyrics: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val measurer = rememberTextMeasurer()
+    val onlineEnabled = prefs.onlineLyricsEnabled
+    val apiBase = prefs.lyricsApiBase
+    val convertT2S = prefs.lyricsConvertToSimplified
+    val neteaseFill = prefs.neteaseFillEnabled
+    val scrollHaptic = prefs.lyricsScrollHapticEnabled
+    val lyricsRev by LyricsRepository.revision.collectAsState()
+    val offsetMs = prefs.lyricsOffsetMs(song.title, song.artist)
+
+    var lyrics by remember(song.id) { mutableStateOf<Lyrics?>(null) }
+    var loaded by remember(song.id) { mutableStateOf(false) }
+    LaunchedEffect(song.id, song.uri, onlineEnabled, apiBase, convertT2S, neteaseFill, lyricsRev) {
+        lyrics = LyricsRepository.load(
+            context = context,
+            songId = song.id,
+            uri = song.uri,
+            title = song.title,
+            artist = song.artist,
+            album = song.album,
+            onlineEnabled = onlineEnabled,
+            apiBase = apiBase,
+            convertToSimplified = convertT2S,
+            durationMs = song.durationMs,
+            neteaseEnabled = neteaseFill,
+            remoteSource = song.source,
+            remoteId = song.remoteId
+        ).lyrics
+        loaded = true
+    }
+
+    val pillBg = if (palette.isNight) {
+        palette.paperTop.copy(alpha = 0.52f)
+    } else {
+        palette.paperTop.copy(alpha = 0.64f)
+    }
+
+    Column(modifier = modifier) {
+        // 右栏顶眉：克制笺首标签 + 平板专属「左齐 / 居中」排版切换胶囊 + 「全屏」直达钮
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 28.dp, end = 8.dp, top = 2.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(4.dp)
+                        .clip(CircleShape)
+                        .background(palette.accentLine.copy(alpha = 0.65f))
+                )
+                Text(
+                    text = align.label,
+                    fontFamily = FontFamily.Serif,
+                    fontSize = 11.5.sp,
+                    letterSpacing = 1.6.sp,
+                    color = palette.inkSubDim.copy(alpha = 0.82f)
+                )
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                // 平板专属双排版切换胶囊（左齐 | 居中）
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(pillBg)
+                        .border(0.7.dp, palette.inkBorder, RoundedCornerShape(14.dp))
+                        .padding(2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    InkTabletLyricAlign.entries.forEach { option ->
+                        val selected = option == align
+                        val segBg by animateColorAsState(
+                            targetValue = if (selected) palette.accentLine.copy(alpha = if (palette.isNight) 0.24f else 0.14f) else Color.Transparent,
+                            animationSpec = tween(180),
+                            label = "tabletAlignSegBg"
+                        )
+                        val segText by animateColorAsState(
+                            targetValue = if (selected) palette.accentLine else palette.inkSubDim,
+                            animationSpec = tween(180),
+                            label = "tabletAlignSegText"
+                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(11.dp))
+                                .background(segBg)
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null
+                                ) {
+                                    if (!selected) {
+                                        hapticTick(context)
+                                        onChangeAlign(option)
+                                    }
+                                }
+                                .padding(horizontal = 11.dp, vertical = 4.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = option.shortLabel,
+                                fontFamily = FontFamily.Serif,
+                                fontSize = 11.5.sp,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                letterSpacing = 0.8.sp,
+                                color = segText
+                            )
+                        }
+                    }
+                }
+
+                // 进入全屏宣纸诗笺歌词
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(pillBg)
+                        .border(0.7.dp, palette.inkBorder, RoundedCornerShape(14.dp))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) {
+                            hapticTick(context)
+                            onOpenFullLyrics()
+                        }
+                        .padding(horizontal = 11.dp, vertical = 6.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "全屏",
+                        fontFamily = FontFamily.Serif,
+                        fontSize = 11.5.sp,
+                        letterSpacing = 0.8.sp,
+                        color = palette.inkSub
+                    )
+                }
+            }
+        }
+
+        val synced = lyrics as? Lyrics.Synced
+        val plain = lyrics as? Lyrics.Plain
+        val hasSynced = synced != null && synced.lines.isNotEmpty()
+        val hasPlain = plain != null && plain.lines.isNotEmpty()
+
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            contentAlignment = Alignment.Center
+        ) {
+            AnimatedContent(
+                targetState = when {
+                    !loaded -> 0
+                    hasSynced -> 1
+                    hasPlain -> 2
+                    else -> 3
+                },
+                transitionSpec = {
+                    fadeIn(tween(240, easing = FastOutSlowInEasing))
+                        .togetherWith(fadeOut(tween(160, easing = FastOutSlowInEasing)))
+                },
+                label = "inkTabletLyricsLoadState"
+            ) { loadState ->
+                when (loadState) {
+                    0 -> Box(Modifier.fillMaxSize())
+                    3 -> {
+                        InkNoLyricsColophon(
+                            song = song,
+                            durationMs = durationMs,
+                            hiResLabel = hiResLabel,
+                            palette = palette,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    2 -> {
+                        val plainLines = plain?.lines ?: emptyList()
+                        val isCentered = align == InkTabletLyricAlign.CENTER
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clipToBounds()
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(
+                                        start = if (isCentered) 24.dp else 32.dp,
+                                        end = 24.dp,
+                                        top = 36.dp,
+                                        bottom = 48.dp
+                                    ),
+                                horizontalAlignment = if (isCentered) Alignment.CenterHorizontally else Alignment.Start,
+                                verticalArrangement = Arrangement.spacedBy(16.dp)
+                            ) {
+                                plainLines.forEach { text ->
+                                    if (text.isBlank()) {
+                                        Spacer(Modifier.height(8.dp))
+                                    } else {
+                                        Text(
+                                            text = text,
+                                            fontFamily = FontFamily.Serif,
+                                            fontSize = 18.sp,
+                                            lineHeight = 28.sp,
+                                            letterSpacing = 0.8.sp,
+                                            color = palette.inkSub,
+                                            textAlign = if (isCentered) TextAlign.Center else TextAlign.Start
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    else -> {
+                        val lines = synced?.lines ?: return@AnimatedContent
+                        val hasKaraoke = remember(lines) { lines.any { !it.segments.isNullOrEmpty() } }
+                        val lyricPosProvider = remember(positionMsProvider, offsetMs) {
+                            { positionMsProvider() - offsetMs }
+                        }
+                        val smoothPos = rememberSmoothPositionProvider(
+                            positionMsProvider = lyricPosProvider,
+                            isPlaying = isPlaying,
+                            alignmentKey = offsetMs,
+                            stepMs = if (hasKaraoke) 33L else 50L
+                        )
+                        val nextTimes = remember(lines) { lyricNextTimes(lines.map { it.timeMs }) }
+                        val current by remember(lines, smoothPos) {
+                            derivedStateOf { lines.indexAt(smoothPos.longValue) }
+                        }
+
+                        val stage = remember(song.id, lines) {
+                            mutableFloatStateOf(current.coerceAtLeast(0).toFloat())
+                        }
+                        val maxStage = remember(lines) { lines.lastIndex.toFloat().coerceAtLeast(0f) }
+                        val lastTouch = remember(song.id, lines) { longArrayOf(0L) }
+                        var dragging by remember(song.id, lines) { mutableStateOf(false) }
+                        val scope = rememberCoroutineScope()
+                        val latestScrollHaptic by rememberUpdatedState(scrollHaptic)
+                        val settleJob = remember(song.id, lines) { arrayOfNulls<Job>(1) }
+                        val returnJob = remember(song.id, lines) { arrayOfNulls<Job>(1) }
+
+                        suspend fun animateStage(target: Float, spec: AnimationSpec<Float>) {
+                            val anim = Animatable(stage.floatValue)
+                            anim.animateTo(target.coerceIn(0f, maxStage), spec) { stage.floatValue = value }
+                        }
+
+                        fun scheduleReturn() {
+                            returnJob[0]?.cancel()
+                            returnJob[0] = scope.launch {
+                                delay(5_000L)
+                                if (dragging) return@launch
+                                val target = current.coerceAtLeast(0).toFloat()
+                                if (abs(target - stage.floatValue) < 0.001f) return@launch
+                                settleJob[0]?.cancel()
+                                animateStage(target, tween(420, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)))
+                            }
+                        }
+
+                        var pendingSeek by remember(song.id, lines) { mutableStateOf<Pair<Int, Long>?>(null) }
+                        val effectiveCurrent = pendingSeek?.let { (idx, at) ->
+                            if (idx != current && android.os.SystemClock.uptimeMillis() - at < 1_500L) idx else current
+                        } ?: current
+                        LaunchedEffect(current) {
+                            if (pendingSeek?.first == current) pendingSeek = null
+                        }
+
+                        fun settleTo(target: Float, fromClick: Boolean = false) {
+                            lastTouch[0] = if (fromClick) 0L else android.os.SystemClock.uptimeMillis()
+                            returnJob[0]?.cancel()
+                            settleJob[0]?.cancel()
+                            settleJob[0] = scope.launch {
+                                animateStage(target, tween(280, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)))
+                            }
+                        }
+
+                        LaunchedEffect(effectiveCurrent, dragging) {
+                            if (dragging) return@LaunchedEffect
+                            if (android.os.SystemClock.uptimeMillis() - lastTouch[0] < 5_000L) return@LaunchedEffect
+                            val target = effectiveCurrent.coerceAtLeast(0).toFloat()
+                            if (abs(target - stage.floatValue) < 0.001f) return@LaunchedEffect
+                            if (abs(target - stage.floatValue) > 3f) {
+                                stage.floatValue = target
+                            } else {
+                                animateStage(target, spring(dampingRatio = 0.88f, stiffness = 128f))
+                            }
+                        }
+
+                        AnimatedContent(
+                            targetState = align,
+                            transitionSpec = {
+                                fadeIn(tween(220, easing = FastOutSlowInEasing))
+                                    .togetherWith(fadeOut(tween(150, easing = FastOutSlowInEasing)))
+                            },
+                            label = "inkTabletAlignSwitch"
+                        ) { curAlign ->
+                            val isCentered = curAlign == InkTabletLyricAlign.CENTER
+                            // 零离屏 FBO、零实色遮罩：由逐行按垂直坐标自然衰减 alpha，
+                            // 让宣纸底纹与底部远山在右栏歌词背后完全通透连续，杜绝色块与分割线。
+                            BoxWithConstraints(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .clipToBounds()
+                            ) {
+                                val w = constraints.maxWidth.toFloat().coerceAtLeast(1f)
+                                val h = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+                                val horizontalStart = with(density) { (if (isCentered) 24.dp else 32.dp).toPx() }
+                                val horizontalEnd = with(density) { 24.dp.toPx() }
+                                val textWidth = (w - horizontalStart - horizontalEnd).coerceAtLeast(1f)
+                                val textWidthDp = with(density) { textWidth.toDp() }
+
+                                val fontScale = (prefs.lyricsFontSizeSp / 18f).coerceIn(0.84f, 1.28f)
+                                val baseActiveSp = 24.5f * fontScale
+                                val longActiveSp = 21f * fontScale
+                                val idleSp = 16.5f * fontScale
+                                val transActiveSp = 13f * fontScale
+                                val transIdleSp = 11.5f * fontScale
+
+                                val heights = remember(lines, textWidth, fontScale, density) {
+                                    lines.map { line ->
+                                        val isLong = line.text.length >= 18
+                                        val mainSp = if (isLong) longActiveSp else baseActiveSp
+                                        val mainStyle = TextStyle(
+                                            fontFamily = FontFamily.Serif,
+                                            fontSize = mainSp.sp,
+                                            lineHeight = (mainSp * 1.46f).sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            letterSpacing = 1.sp
+                                        )
+                                        val mainH = if (line.text.isBlank()) {
+                                            with(density) { 24.dp.toPx() }.toInt()
+                                        } else {
+                                            measurer.measure(
+                                                AnnotatedString(line.text),
+                                                mainStyle,
+                                                constraints = Constraints(maxWidth = textWidth.toInt().coerceAtLeast(1))
+                                            ).size.height
+                                        }
+                                        val transH = line.translation?.let { tr ->
+                                            measurer.measure(
+                                                AnnotatedString(tr),
+                                                TextStyle(
+                                                    fontFamily = FontFamily.Serif,
+                                                    fontSize = transActiveSp.sp,
+                                                    lineHeight = (transActiveSp * 1.48f).sp
+                                                ),
+                                                constraints = Constraints(maxWidth = textWidth.toInt().coerceAtLeast(1))
+                                            ).size.height + with(density) { 6.dp.toPx() }.toInt()
+                                        } ?: 0
+                                        mainH + transH + with(density) { 22.dp.toPx() }
+                                    }
+                                }
+
+                                val centers = remember(heights, density) {
+                                    val minSlot = with(density) { 54.dp.toPx() }
+                                    val gap = with(density) { 12.dp.toPx() }
+                                    lyricStageCenters(heights, minSlot, gap)
+                                }
+
+                                val a = stage.floatValue
+                                val anchorCenter = lyricStageAnchor(centers, a)
+                                val from = maxOf(0, floor(a).toInt() - 5)
+                                val to = minOf(lines.lastIndex, ceil(a).toInt() + 6)
+                                val anchorFrac = 0.43f
+
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .pointerInput(centers) {
+                                            if (centers.size < 2) return@pointerInput
+                                            val tracker = VelocityTracker()
+                                            detectVerticalDragGestures(
+                                                onDragStart = {
+                                                    settleJob[0]?.cancel()
+                                                    returnJob[0]?.cancel()
+                                                    tracker.resetTracking()
+                                                    dragging = true
+                                                    lastTouch[0] = android.os.SystemClock.uptimeMillis()
+                                                },
+                                                onDragCancel = {
+                                                    dragging = false
+                                                    scheduleReturn()
+                                                },
+                                                onDragEnd = {
+                                                    dragging = false
+                                                    lastTouch[0] = android.os.SystemClock.uptimeMillis()
+                                                    val velocity = tracker.calculateVelocity().y
+                                                    if (abs(velocity) > 140f) {
+                                                        val travel = -velocity * 0.19f
+                                                        val base = lyricStageAnchor(centers, stage.floatValue)
+                                                        settleTo(lyricIndexAtCenter(centers, base + travel))
+                                                    }
+                                                    scheduleReturn()
+                                                }
+                                            ) { change, dragAmount ->
+                                                change.consume()
+                                                val base = lyricStageAnchor(centers, stage.floatValue)
+                                                val next = (base - dragAmount).coerceIn(centers.first(), centers.last())
+                                                val snapped = lyricIndexAtCenter(centers, next)
+                                                val lineBefore = round(stage.floatValue).toInt()
+                                                stage.floatValue = snapped
+                                                if (latestScrollHaptic && round(snapped).toInt() != lineBefore) hapticTick(context)
+                                                tracker.addPosition(change.uptimeMillis, change.position)
+                                                lastTouch[0] = android.os.SystemClock.uptimeMillis()
+                                            }
+                                        }
+                                ) {
+                                    for (index in from..to) {
+                                        key(index) {
+                                            val line = lines[index]
+                                            val diff = index - a
+                                            val absDiff = abs(diff)
+                                            val t = (1f - absDiff).coerceIn(0f, 1f)
+                                            val emphasis = t * t * (3f - 2f * t)
+                                            val edge = (5.4f - absDiff * 0.85f).coerceIn(0f, 1f)
+                                            val isCurrent = index == effectiveCurrent
+                                            val isPast = index < effectiveCurrent
+                                            val isLong = line.text.length >= 18
+
+                                            val activeSp = if (isLong) longActiveSp else baseActiveSp
+                                            val idleScale = (idleSp / activeSp).coerceIn(0.62f, 0.84f)
+                                            val rowScale = idleScale + (1f - idleScale) * emphasis
+                                            val yPos = h * anchorFrac + (centers[index] - anchorCenter)
+                                            val yFrac = yPos / h
+                                            val topFadeRaw = ((yFrac - 0.03f) / 0.17f).coerceIn(0f, 1f)
+                                            val bottomFadeRaw = ((0.95f - yFrac) / 0.22f).coerceIn(0f, 1f)
+                                            val topFade = topFadeRaw * topFadeRaw * (3f - 2f * topFadeRaw)
+                                            val bottomFade = bottomFadeRaw * bottomFadeRaw * (3f - 2f * bottomFadeRaw)
+                                            val rowAlpha = edge * topFade * bottomFade
+
+                                            val rowColor = when {
+                                                isCurrent -> palette.inkCurrent
+                                                isPast -> palette.inkPast
+                                                else -> lerp(palette.inkUnsung, palette.inkCurrent, emphasis * 0.42f)
+                                            }
+
+                                            Box(
+                                                modifier = Modifier
+                                                    .align(Alignment.CenterStart)
+                                                    .width(textWidthDp)
+                                                    .graphicsLayer {
+                                                        transformOrigin = TransformOrigin(if (isCentered) 0.5f else 0f, 0.5f)
+                                                        translationX = horizontalStart
+                                                        translationY = yPos - h / 2f
+                                                        scaleX = rowScale
+                                                        scaleY = rowScale
+                                                        alpha = rowAlpha
+                                                    }
+                                                    .zIndex(emphasis + 1f)
+                                                    .then(
+                                                        if (rowAlpha > 0.05f) Modifier.clickable(
+                                                            interactionSource = remember { MutableInteractionSource() },
+                                                            indication = null
+                                                        ) {
+                                                            pendingSeek = index to android.os.SystemClock.uptimeMillis()
+                                                            onSeek(line.timeMs)
+                                                            settleTo(index.toFloat(), fromClick = true)
+                                                        } else Modifier
+                                                    )
+                                                    .padding(vertical = 4.dp)
+                                            ) {
+                                                // 左齐长卷模式：当前句左侧 2.5dp 墨笔竖标
+                                                if (!isCentered && emphasis > 0.04f) {
+                                                    Box(
+                                                        Modifier
+                                                            .align(Alignment.CenterStart)
+                                                            .graphicsLayer {
+                                                                translationX = with(density) { -15.dp.toPx() }
+                                                                scaleY = 0.25f + 0.75f * emphasis
+                                                                alpha = emphasis * 0.88f
+                                                            }
+                                                            .width(2.5.dp)
+                                                            .height(26.dp)
+                                                            .clip(RoundedCornerShape(2.dp))
+                                                            .background(palette.accentLine)
+                                                    )
+                                                }
+
+                                                Column(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalAlignment = if (isCentered) Alignment.CenterHorizontally else Alignment.Start
+                                                ) {
+                                                    if (line.text.isBlank()) {
+                                                        Row(
+                                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            modifier = Modifier.padding(vertical = 4.dp)
+                                                        ) {
+                                                            repeat(3) { dotIdx ->
+                                                                Box(
+                                                                    Modifier
+                                                                        .size((5f + emphasis * 1.5f).dp)
+                                                                        .clip(CircleShape)
+                                                                        .background(
+                                                                            palette.accentLine.copy(
+                                                                                alpha = (0.28f + emphasis * 0.45f) * (1f - dotIdx * 0.12f)
+                                                                            )
+                                                                        )
+                                                                )
+                                                            }
+                                                        }
+                                                    } else if (isCurrent) {
+                                                        InkBrushLineText(
+                                                            line = line,
+                                                            nextMs = nextTimes.getOrNull(index),
+                                                            durationMs = (durationMs - offsetMs).coerceAtLeast(0L),
+                                                            smoothPos = smoothPos,
+                                                            palette = palette,
+                                                            fontSize = activeSp.sp,
+                                                            lineHeight = (activeSp * 1.46f).sp,
+                                                            textAlign = if (isCentered) TextAlign.Center else TextAlign.Start,
+                                                            enableWetShadow = false
+                                                        )
+                                                    } else {
+                                                        Text(
+                                                            text = line.text,
+                                                            fontFamily = FontFamily.Serif,
+                                                            fontSize = activeSp.sp,
+                                                            lineHeight = (activeSp * 1.46f).sp,
+                                                            fontWeight = FontWeight.Normal,
+                                                            letterSpacing = 0.8.sp,
+                                                            color = rowColor,
+                                                            textAlign = if (isCentered) TextAlign.Center else TextAlign.Start
+                                                        )
+                                                    }
+
+                                                    line.translation?.let { tr ->
+                                                        Spacer(Modifier.height(5.dp))
+                                                        Text(
+                                                            text = tr,
+                                                            fontFamily = FontFamily.Serif,
+                                                            fontSize = (transIdleSp + (transActiveSp - transIdleSp) * emphasis).sp,
+                                                            lineHeight = (transActiveSp * 1.46f).sp,
+                                                            color = lerp(palette.inkSubDim, palette.inkSub, emphasis),
+                                                            textAlign = if (isCentered) TextAlign.Center else TextAlign.Start
+                                                        )
+                                                    }
+
+                                                    // 居中雅正模式：当前句底部短横水墨饰线
+                                                    if (isCentered && emphasis > 0.08f) {
+                                                        Spacer(Modifier.height(7.dp))
+                                                        Box(
+                                                            Modifier
+                                                                .width(28.dp)
+                                                                .height(1.2.dp)
+                                                                .graphicsLayer {
+                                                                    scaleX = 0.35f + 0.65f * emphasis
+                                                                    alpha = emphasis * 0.76f
+                                                                }
+                                                                .background(palette.accentLine)
+                                                        )
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 }

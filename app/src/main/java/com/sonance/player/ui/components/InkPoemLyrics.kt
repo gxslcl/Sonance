@@ -282,7 +282,7 @@ internal fun InkPoemBackdrop(
     parallaxNudge: Float = 0f,
     modifier: Modifier = Modifier
 ) {
-    val motion = rememberInkMotion(isPlaying = isPlaying, fps = 22)
+    val motion = rememberInkMotion(isPlaying = isPlaying, fps = 15)
     val flecks = remember {
         val rng = Random(20260404)
         List(44) {
@@ -402,9 +402,9 @@ private fun InkWaveMountainsFooter(
     motion: FloatState,
     modifier: Modifier = Modifier
 ) {
-    // 预分配复用 Path，彻底消除每帧 GC 抖动
+    // 预分配复用 Path + 独立 graphicsLayer，彻底消除每帧 GC 与同层重录扩散
     val wavePaths = remember { List(3) { Path() } }
-    Canvas(modifier.clearAndSetSemantics { }) {
+    Canvas(modifier.graphicsLayer().clearAndSetSemantics { }) {
         val w = size.width
         val h = size.height
         val t = motion.floatValue
@@ -455,7 +455,13 @@ private fun InkLandscapeParallaxFooter(
     parallaxNudge: Float,
     modifier: Modifier = Modifier
 ) {
-    Canvas(modifier.clipToBounds().clearAndSetSemantics { }) {
+    val farPath = remember { Path() }
+    val nearPath = remember { Path() }
+    val ridgePath = remember { Path() }
+    val lowerRoofPath = remember { Path() }
+    val upperRoofPath = remember { Path() }
+    val branchPath = remember { Path() }
+    Canvas(modifier.graphicsLayer().clipToBounds().clearAndSetSemantics { }) {
         val w = size.width
         val h = size.height
         val t = motion.floatValue
@@ -466,15 +472,14 @@ private fun InkLandscapeParallaxFooter(
 
         // 远山层
         translate(left = farShiftX) {
-            val farPath = Path().apply {
-                moveTo(-w * 0.08f, h)
-                lineTo(-w * 0.08f, h * 0.54f)
-                quadraticTo(w * 0.18f, h * 0.18f, w * 0.42f, h * 0.42f)
-                quadraticTo(w * 0.68f, h * 0.62f, w * 0.86f, h * 0.32f)
-                quadraticTo(w * 0.98f, h * 0.22f, w * 1.08f, h * 0.48f)
-                lineTo(w * 1.08f, h)
-                close()
-            }
+            farPath.reset()
+            farPath.moveTo(-w * 0.08f, h)
+            farPath.lineTo(-w * 0.08f, h * 0.54f)
+            farPath.quadraticTo(w * 0.18f, h * 0.18f, w * 0.42f, h * 0.42f)
+            farPath.quadraticTo(w * 0.68f, h * 0.62f, w * 0.86f, h * 0.32f)
+            farPath.quadraticTo(w * 0.98f, h * 0.22f, w * 1.08f, h * 0.48f)
+            farPath.lineTo(w * 1.08f, h)
+            farPath.close()
             drawPath(
                 path = farPath,
                 brush = Brush.verticalGradient(
@@ -499,15 +504,14 @@ private fun InkLandscapeParallaxFooter(
 
         // 近景墨山 + 右侧小亭 + 左侧探松
         translate(left = nearShiftX) {
-            val nearPath = Path().apply {
-                moveTo(-w * 0.08f, h)
-                lineTo(-w * 0.08f, h * 0.78f)
-                quadraticTo(w * 0.20f, h * 0.56f, w * 0.44f, h * 0.68f)
-                quadraticTo(w * 0.68f, h * 0.48f, w * 0.90f, h * 0.63f)
-                lineTo(w * 1.08f, h * 0.72f)
-                lineTo(w * 1.08f, h)
-                close()
-            }
+            nearPath.reset()
+            nearPath.moveTo(-w * 0.08f, h)
+            nearPath.lineTo(-w * 0.08f, h * 0.78f)
+            nearPath.quadraticTo(w * 0.20f, h * 0.56f, w * 0.44f, h * 0.68f)
+            nearPath.quadraticTo(w * 0.68f, h * 0.48f, w * 0.90f, h * 0.63f)
+            nearPath.lineTo(w * 1.08f, h * 0.72f)
+            nearPath.lineTo(w * 1.08f, h)
+            nearPath.close()
             val deepInk = if (palette.isNight) Color(0xFF060C12) else Color(0xFF162426)
             drawPath(
                 path = nearPath,
@@ -518,41 +522,37 @@ private fun InkLandscapeParallaxFooter(
                 )
             )
             // 山脊微亮边线
-            val ridge = Path().apply {
-                moveTo(w * 0.44f, h * 0.68f)
-                quadraticTo(w * 0.68f, h * 0.48f, w * 0.90f, h * 0.63f)
-            }
-            drawPath(ridge, color = palette.mountainRim.copy(alpha = 0.45f), style = Stroke(width = 1.2.dp.toPx()))
+            ridgePath.reset()
+            ridgePath.moveTo(w * 0.44f, h * 0.68f)
+            ridgePath.quadraticTo(w * 0.68f, h * 0.48f, w * 0.90f, h * 0.63f)
+            drawPath(ridgePath, color = palette.mountainRim.copy(alpha = 0.45f), style = Stroke(width = 1.2.dp.toPx()))
 
             // 右侧小飞檐亭
             val px = w * 0.73f
             val py = h * 0.53f
             val u = h / 225f
-            val lowerRoof = Path().apply {
-                moveTo(px - 22f * u, py - 4f * u)
-                quadraticTo(px, py - 18f * u, px + 22f * u, py - 4f * u)
-                lineTo(px + 15f * u, py + 1f * u)
-                lineTo(px - 15f * u, py + 1f * u)
-                close()
-            }
-            val upperRoof = Path().apply {
-                moveTo(px - 14f * u, py - 15f * u)
-                quadraticTo(px, py - 26f * u, px + 14f * u, py - 15f * u)
-                close()
-            }
-            drawPath(lowerRoof, color = palette.washNear)
-            drawPath(lowerRoof, color = palette.mountainRim.copy(alpha = 0.42f), style = Stroke(width = 0.8.dp.toPx()))
-            drawPath(upperRoof, color = palette.washNear)
-            drawPath(upperRoof, color = palette.mountainRim.copy(alpha = 0.48f), style = Stroke(width = 0.8.dp.toPx()))
+            lowerRoofPath.reset()
+            lowerRoofPath.moveTo(px - 22f * u, py - 4f * u)
+            lowerRoofPath.quadraticTo(px, py - 18f * u, px + 22f * u, py - 4f * u)
+            lowerRoofPath.lineTo(px + 15f * u, py + 1f * u)
+            lowerRoofPath.lineTo(px - 15f * u, py + 1f * u)
+            lowerRoofPath.close()
+            upperRoofPath.reset()
+            upperRoofPath.moveTo(px - 14f * u, py - 15f * u)
+            upperRoofPath.quadraticTo(px, py - 26f * u, px + 14f * u, py - 15f * u)
+            upperRoofPath.close()
+            drawPath(lowerRoofPath, color = palette.washNear)
+            drawPath(lowerRoofPath, color = palette.mountainRim.copy(alpha = 0.42f), style = Stroke(width = 0.8.dp.toPx()))
+            drawPath(upperRoofPath, color = palette.washNear)
+            drawPath(upperRoofPath, color = palette.mountainRim.copy(alpha = 0.48f), style = Stroke(width = 0.8.dp.toPx()))
             drawRect(palette.washNear, Offset(px - 9f * u, py), Size(3f * u, 16f * u))
             drawRect(palette.washNear, Offset(px + 6f * u, py), Size(3f * u, 16f * u))
 
             // 左侧一枝探松
-            val branch = Path().apply {
-                moveTo(w * 0.04f, h * 0.72f)
-                quadraticTo(w * 0.12f, h * 0.58f, w * 0.18f, h * 0.56f)
-            }
-            drawPath(branch, color = palette.washNear, style = Stroke(width = 3.8.dp.toPx(), cap = StrokeCap.Round))
+            branchPath.reset()
+            branchPath.moveTo(w * 0.04f, h * 0.72f)
+            branchPath.quadraticTo(w * 0.12f, h * 0.58f, w * 0.18f, h * 0.56f)
+            drawPath(branchPath, color = palette.washNear, style = Stroke(width = 3.8.dp.toPx(), cap = StrokeCap.Round))
             drawOval(palette.washNear, Offset(w * 0.12f, h * 0.525f), Size(38.dp.toPx(), 11.dp.toPx()))
             drawOval(palette.washNear, Offset(w * 0.08f, h * 0.565f), Size(28.dp.toPx(), 9.dp.toPx()))
         }
@@ -905,7 +905,7 @@ internal fun InkPoemSyncedLyrics(
     art: ImageBitmap?,
     variant: InkLyricVariant,
     palette: InkPoemPalette,
-    positionMs: Long,
+    positionMs: Long = 0L,
     durationMs: Long,
     timelineOffsetMs: Long,
     isPlaying: Boolean,
@@ -915,14 +915,30 @@ internal fun InkPoemSyncedLyrics(
     onExportPostcard: (lyricText: String, translation: String?) -> Unit = { _, _ -> },
     onParallaxNudgeChange: (Float) -> Unit = {},
     scrollHaptic: Boolean = true,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    positionMsProvider: (() -> Long)? = null
 ) {
     if (lines.isEmpty()) return
 
     var stamped by remember(song.id) { mutableStateOf(false) }
 
     key(lines, variant) {
-        val smoothPos = rememberSmoothPosition(positionMs, isPlaying, alignmentKey = timelineOffsetMs)
+        val hasKaraoke = remember(lines) { lines.any { !it.segments.isNullOrEmpty() } }
+        val smoothPos = if (positionMsProvider != null) {
+            rememberSmoothPositionProvider(
+                positionMsProvider = positionMsProvider,
+                isPlaying = isPlaying,
+                alignmentKey = timelineOffsetMs,
+                stepMs = if (hasKaraoke) 33L else 45L
+            )
+        } else {
+            rememberSmoothPosition(
+                positionMs = positionMs,
+                isPlaying = isPlaying,
+                alignmentKey = timelineOffsetMs,
+                stepMs = if (hasKaraoke) 33L else 45L
+            )
+        }
         val nextTimes = remember(lines) { lyricNextTimes(lines.map { it.timeMs }) }
         val current by remember(smoothPos) { derivedStateOf { lines.indexAt(smoothPos.longValue) } }
 
@@ -1024,26 +1040,15 @@ internal fun InkPoemSyncedLyrics(
                     }
                 )
 
-                // 歌词滚动视口：一屏清晰疏朗呈现 4~5 句
+                // 歌词滚动视口：一屏清晰疏朗呈现 4~5 句；
+                // 不叠不透明纸底遮罩（避免把底层远山横切出一条水平分割线），也不开离屏 FBO，
+                // 改为按每行纵向坐标 yPos 平滑衰减自身 alpha，歌词自然淡入淡出且远山通透无断层。
                 BoxWithConstraints(
                     Modifier
                         .weight(1f)
                         .fillMaxWidth()
                         .padding(bottom = bottomMountainReserve)
                         .clipToBounds()
-                        .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-                        .drawWithContent {
-                            drawContent()
-                            drawRect(
-                                brush = Brush.verticalGradient(
-                                    0f to Color.Transparent,
-                                    0.12f to Color.Black,
-                                    0.84f to Color.Black,
-                                    1f to Color.Transparent
-                                ),
-                                blendMode = BlendMode.DstIn
-                            )
-                        }
                 ) {
                     val w = constraints.maxWidth.toFloat().coerceAtLeast(1f)
                     val h = constraints.maxHeight.toFloat().coerceAtLeast(1f)
@@ -1173,6 +1178,12 @@ internal fun InkPoemSyncedLyrics(
                                 val idleScale = (idleSp / activeSp).coerceIn(0.58f, 0.85f)
                                 val rowScale = idleScale + (1f - idleScale) * emphasis
                                 val yPos = h * anchorFrac + (centers[index] - anchorCenter)
+                                val yFrac = yPos / h
+                                val topFadeRaw = ((yFrac - 0.03f) / 0.14f).coerceIn(0f, 1f)
+                                val bottomFadeRaw = ((0.96f - yFrac) / 0.22f).coerceIn(0f, 1f)
+                                val topFade = topFadeRaw * topFadeRaw * (3f - 2f * topFadeRaw)
+                                val bottomFade = bottomFadeRaw * bottomFadeRaw * (3f - 2f * bottomFadeRaw)
+                                val rowAlpha = edge * topFade * bottomFade
 
                                 val rowColor = when {
                                     isCurrent -> palette.inkCurrent
@@ -1190,11 +1201,11 @@ internal fun InkPoemSyncedLyrics(
                                             translationY = yPos - h / 2f
                                             scaleX = rowScale
                                             scaleY = rowScale
-                                            alpha = edge
+                                            alpha = rowAlpha
                                         }
                                         .zIndex(emphasis + 1f)
                                         .then(
-                                            if (edge > 0.05f) Modifier.clickable(
+                                            if (rowAlpha > 0.05f) Modifier.clickable(
                                                 interactionSource = remember { MutableInteractionSource() },
                                                 indication = null
                                             ) {
@@ -1307,11 +1318,12 @@ internal fun InkBrushLineText(
     palette: InkPoemPalette,
     fontSize: TextUnit,
     lineHeight: TextUnit,
-    textAlign: TextAlign
+    textAlign: TextAlign,
+    enableWetShadow: Boolean = true
 ) {
     val pos = smoothPos.longValue
-    val annotated = remember(line, pos, nextMs, durationMs, palette) {
-        buildInkBrushText(line, pos, nextMs, durationMs, palette)
+    val annotated = remember(line, pos, nextMs, durationMs, palette, enableWetShadow) {
+        buildInkBrushText(line, pos, nextMs, durationMs, palette, enableWetShadow)
     }
     Text(
         text = annotated,
@@ -1330,7 +1342,8 @@ private fun buildInkBrushText(
     positionMs: Long,
     nextMs: Long?,
     durationMs: Long,
-    palette: InkPoemPalette
+    palette: InkPoemPalette,
+    enableWetShadow: Boolean = true
 ): AnnotatedString {
     val segments = line.segments
     val builder = AnnotatedString.Builder()
@@ -1360,7 +1373,7 @@ private fun buildInkBrushText(
                 builder.addStyle(
                     SpanStyle(
                         color = lerp(palette.inkUnsung, palette.inkCurrent, eased),
-                        shadow = if (wetGlow > 0.05f) {
+                        shadow = if (enableWetShadow && wetGlow > 0.05f) {
                             Shadow(palette.inkBloom.copy(alpha = palette.inkBloom.alpha * wetGlow), Offset.Zero, 12f * wetGlow)
                         } else null
                     ),
@@ -1392,7 +1405,7 @@ private fun buildInkBrushText(
         builder.addStyle(
             SpanStyle(
                 color = lerp(palette.inkUnsung, palette.inkCurrent, eased),
-                shadow = if (wetGlow > 0.05f) {
+                shadow = if (enableWetShadow && wetGlow > 0.05f) {
                     Shadow(palette.inkBloom.copy(alpha = palette.inkBloom.alpha * wetGlow), Offset.Zero, 11f * wetGlow)
                 } else null
             ),
@@ -1543,26 +1556,59 @@ internal fun InkPoemEmptyLyrics(
                     color = palette.inkCurrent.copy(alpha = 0.82f)
                 )
                 Spacer(Modifier.height(10.dp))
+                val ctx = LocalContext.current
+                val needAllFilesForSidecar = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R &&
+                    song.isLocal &&
+                    !com.sonance.player.data.SidecarAssetResolver.hasAllFilesAccess()
                 Text(
-                    text = if (onlineEnabled) "未匹配到线上歌词，可手动搜索或导入" else "未在本地找到歌词，可手动搜索或开启在线歌词",
+                    text = when {
+                        needAllFilesForSidecar -> "未读到内嵌歌词；若同文件夹有 .lrc 文件，开启文件权限即可自动匹配"
+                        onlineEnabled -> "未匹配到线上歌词，可手动搜索或导入"
+                        else -> "未在本地找到歌词，可手动搜索或开启在线歌词"
+                    },
                     fontFamily = FontFamily.Serif,
                     fontSize = 12.sp,
                     color = palette.inkSub,
                     textAlign = TextAlign.Center
                 )
                 Spacer(Modifier.height(18.dp))
-                Text(
-                    text = "寻词 / 导入",
-                    fontFamily = FontFamily.Serif,
-                    fontSize = 12.sp,
-                    letterSpacing = 1.5.sp,
-                    color = palette.accentLine,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(99.dp))
-                        .border(1.dp, palette.accentLine.copy(alpha = 0.55f), RoundedCornerShape(99.dp))
-                        .clickable(onClick = onManualSearch)
-                        .padding(horizontal = 18.dp, vertical = 7.dp)
-                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "寻词 / 导入",
+                        fontFamily = FontFamily.Serif,
+                        fontSize = 12.sp,
+                        letterSpacing = 1.5.sp,
+                        color = palette.accentLine,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(99.dp))
+                            .border(1.dp, palette.accentLine.copy(alpha = 0.55f), RoundedCornerShape(99.dp))
+                            .clickable(onClick = onManualSearch)
+                            .padding(horizontal = 18.dp, vertical = 7.dp)
+                    )
+                    if (needAllFilesForSidecar) {
+                        Text(
+                            text = "授权读同目录歌词",
+                            fontFamily = FontFamily.Serif,
+                            fontSize = 12.sp,
+                            letterSpacing = 1.2.sp,
+                            color = palette.inkSub,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(99.dp))
+                                .border(1.dp, palette.inkBorder, RoundedCornerShape(99.dp))
+                                .clickable {
+                                    runCatching {
+                                        ctx.startActivity(
+                                            com.sonance.player.data.SidecarAssetResolver.createAllFilesAccessIntent(ctx)
+                                        )
+                                    }
+                                }
+                                .padding(horizontal = 14.dp, vertical = 7.dp)
+                        )
+                    }
+                }
             }
         }
     }

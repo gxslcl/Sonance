@@ -539,29 +539,19 @@ fun PlayPauseButton(
     val animRunning = isPlaying || (playingBlendState?.value ?: 0f) > 0.01f
     val morphRunning = dropletActive || morphBlendState.value > 0.01f
 
-    // 装饰性慢速动效统一按 ~30fps 发布且仅在播放 + 前台可见时运行；暂停后即刻进入 0fps 静止态。
-    val breathState = rememberThrottledPhase(
-        active = animRunning,
-        periodMs = 2200,
-        reverse = true,
-        stepMs = 33L
+    // 单时钟合拍：将 breath / orbit / morph 合并进同一条协程按统一节拍步进，
+    // 彻底消除多协程错相撞帧导致的 LTPO 假 60Hz 跳变；暂停后即刻 0fps 休眠。
+    val decorativeStepMs = if (useMiniShape) 50L else 33L
+    val clock = rememberPlayButtonClock(
+        animRunning = animRunning,
+        morphRunning = morphRunning,
+        isPlaying = isPlaying,
+        hasCustomPalette = hasCustomPalette,
+        stepMs = decorativeStepMs
     )
-    val orbitState = if (hasCustomPalette) rememberButtonOrbit(isPlaying) else null
-    val orbitPhaseState = if (!hasCustomPalette) {
-        rememberThrottledPhase(
-            active = animRunning,
-            periodMs = 11000,
-            reverse = false,
-            stepMs = 33L,
-            initial = 135f / 360f
-        )
-    } else null
-    val morphState = rememberThrottledPhase(
-        active = morphRunning,
-        periodMs = 5500,
-        reverse = true,
-        stepMs = 33L
-    )
+    val breathState = clock.breath
+    val orbitDegState = clock.orbitDeg
+    val morphState = clock.morph
     val lastMorphRef = remember { floatArrayOf(0f) }
 
     val paletteState = rememberUpdatedState(palette)
@@ -571,7 +561,9 @@ fun PlayPauseButton(
     val glowCache = remember { GlowDrawCache() }
 
     Box(
-        modifier = modifier.size(size),
+        modifier = modifier
+            .size(size)
+            .graphicsLayer(),
         contentAlignment = Alignment.Center
     ) {
         // ---- 光晕（glow）：预烘焙双层高斯柔光纹理 + GPU 层旋转/缩放，告别每帧 120Hz 实时模糊重栅格化 ----
@@ -581,13 +573,12 @@ fun PlayPauseButton(
                     .requiredSize(size * 2.4f)
                     .graphicsLayer {
                         val blend = playingBlendState?.value ?: if (isPlaying) 1f else 0f
-                        val b = breathState.value * blend
+                        val b = breathState.floatValue * blend
                         val s = 1f + b * 0.05f
                         scaleX = s
                         scaleY = s
                         alpha = 0.42f + 0.58f * blend
-                        val orbit = orbitState?.floatValue ?: (orbitPhaseState!!.value * 360f)
-                        rotationZ = orbit - 45f
+                        rotationZ = orbitDegState.floatValue - 45f
                     }
             ) {
                 val p = paletteProvider?.invoke() ?: paletteState.value
@@ -637,8 +628,8 @@ fun PlayPauseButton(
                 } else {
                     DefaultPlayGradient
                 }
-                val orbit = orbitState?.floatValue ?: (orbitPhaseState!!.value * 360f)
-                val morphProg = morphState.value.also { lastMorphRef[0] = it }
+                val orbit = orbitDegState.floatValue
+                val morphProg = morphState.floatValue.also { lastMorphRef[0] = it }
                 val morphAmp = morphBlendState.value
                 val w = this.size.width
                 val h = this.size.height
@@ -896,6 +887,66 @@ internal fun rememberThrottledPhase(
         }
     }
     return state
+}
+
+@androidx.compose.runtime.Stable
+private class PlayButtonClockState(initialOrbitDeg: Float) {
+    val breath = mutableFloatStateOf(0f)
+    val orbitDeg = mutableFloatStateOf(initialOrbitDeg)
+    val morph = mutableFloatStateOf(0f)
+    var breathDir = 1f
+    var morphDir = 1f
+}
+
+/**
+ * 播放按钮统一单协程合拍时钟：
+ * 将呼吸、渐变轨道旋转、水滴形变合并为单一节拍推进，彻底消除多协程错相落在相邻 VSync 导致的 60Hz 假拉升。
+ */
+@Composable
+private fun rememberPlayButtonClock(
+    animRunning: Boolean,
+    morphRunning: Boolean,
+    isPlaying: Boolean,
+    hasCustomPalette: Boolean,
+    stepMs: Long
+): PlayButtonClockState {
+    val clock = remember { PlayButtonClockState(if (hasCustomPalette && isPlaying) 0f else 135f) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val clampedStepMs = stepMs.coerceAtLeast(16L)
+    val shouldRun = animRunning || morphRunning || (hasCustomPalette && isPlaying)
+    LaunchedEffect(shouldRun, animRunning, morphRunning, isPlaying, hasCustomPalette, clampedStepMs, lifecycleOwner) {
+        if (!shouldRun) return@LaunchedEffect
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            var lastMs = android.os.SystemClock.uptimeMillis()
+            while (true) {
+                delay(clampedStepMs)
+                val nowMs = android.os.SystemClock.uptimeMillis()
+                val dtMs = (nowMs - lastMs).coerceIn(0L, 120L).toFloat()
+                lastMs = nowMs
+                if (animRunning) {
+                    var b = clock.breath.floatValue + clock.breathDir * (dtMs / 2200f)
+                    while (b > 1f || b < 0f) {
+                        if (b > 1f) { b = 2f - b; clock.breathDir = -1f }
+                        if (b < 0f) { b = -b; clock.breathDir = 1f }
+                    }
+                    clock.breath.floatValue = b
+                }
+                val advanceOrbit = if (hasCustomPalette) isPlaying else animRunning
+                if (advanceOrbit) {
+                    clock.orbitDeg.floatValue = (clock.orbitDeg.floatValue + dtMs * 360f / 11000f) % 360f
+                }
+                if (morphRunning) {
+                    var m = clock.morph.floatValue + clock.morphDir * (dtMs / 5500f)
+                    while (m > 1f || m < 0f) {
+                        if (m > 1f) { m = 2f - m; clock.morphDir = -1f }
+                        if (m < 0f) { m = -m; clock.morphDir = 1f }
+                    }
+                    clock.morph.floatValue = m
+                }
+            }
+        }
+    }
+    return clock
 }
 
 private const val GLOW_BMP_PX = 128
@@ -1531,10 +1582,10 @@ fun EqualizerBars(
         active = true,
         periodMs = 1100,
         reverse = false,
-        stepMs = 33L
+        stepMs = 50L
     )
 
-    Canvas(boxModifier) {
+    Canvas(boxModifier.graphicsLayer()) {
         val p = phaseState.value * (2f * Math.PI.toFloat())
         drawEqBars(
             barWidth = barWidth,

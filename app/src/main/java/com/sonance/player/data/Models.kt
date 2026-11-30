@@ -157,6 +157,35 @@ enum class InkLyricVariant(val id: String, val label: String, val hint: String) 
     }
 }
 
+/** 「宣纸诗画」平板横屏右栏歌词排版对齐（独立于手机全屏歌词三种版式）。 */
+enum class InkTabletLyricAlign(val id: String, val label: String, val shortLabel: String) {
+    LEFT("left", "左齐长卷", "左齐"),
+    CENTER("center", "居中雅正", "居中");
+
+    companion object {
+        fun fromId(id: String?): InkTabletLyricAlign = entries.firstOrNull { it.id == id } ?: LEFT
+    }
+}
+
+/** 顶栏图标尺寸档位（仅作用于列表页右上角、播放页顶栏、歌词页右上角、律动柱页右上角；默认小）。 */
+enum class TopBarIconSize(
+    val id: String,
+    val label: String,
+    val actionIconDp: Int,
+    val playerBarHeightDp: Int,
+    val playerBackIconDp: Int,
+    val playerPillIconDp: Int,
+    val playerPillSlotWidthDp: Int
+) {
+    SMALL("small", "小", actionIconDp = 19, playerBarHeightDp = 34, playerBackIconDp = 18, playerPillIconDp = 17, playerPillSlotWidthDp = 30),
+    MEDIUM("medium", "中", actionIconDp = 23, playerBarHeightDp = 39, playerBackIconDp = 21, playerPillIconDp = 20, playerPillSlotWidthDp = 35),
+    LARGE("large", "大", actionIconDp = 27, playerBarHeightDp = 44, playerBackIconDp = 24, playerPillIconDp = 23, playerPillSlotWidthDp = 40);
+
+    companion object {
+        fun fromId(id: String?): TopBarIconSize = entries.firstOrNull { it.id == id } ?: SMALL
+    }
+}
+
 /** 「宣纸诗笺」模式的纸底风格。 */
 enum class InkPaperTheme(val id: String, val label: String) {
     FOLLOW_SKIN("follow", "跟随皮肤"),

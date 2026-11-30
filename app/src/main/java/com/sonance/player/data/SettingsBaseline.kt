@@ -89,6 +89,7 @@ object SettingsBaseline {
         Spec("top_bar_logo_id", Type.STRING),
         Spec("app_display_name", Type.STRING),
         Spec("top_bar_icon_mode", Type.STRING),
+        Spec("top_bar_icon_size", Type.STRING),
         Spec("show_view_icon", Type.BOOLEAN),
         Spec("show_online_icon", Type.BOOLEAN),
         Spec("show_play_mode_icon", Type.BOOLEAN),
@@ -151,6 +152,7 @@ object SettingsBaseline {
         Spec("lyrics_ink_variant", Type.STRING),
         Spec("lyrics_ink_paper", Type.STRING),
         Spec("ink_player_show_lyrics", Type.BOOLEAN),
+        Spec("ink_tablet_lyric_align", Type.STRING),
         Spec("player_cover_lyric_font_sp", Type.INT),
         Spec("cover_lyrics_inline", Type.BOOLEAN),
         Spec("lyrics_playbar", Type.BOOLEAN),
@@ -236,10 +238,18 @@ object SettingsBaseline {
 
     private val specMap: Map<String, Type> = specs.associate { it.key to it.type }
 
-    /** 读 assets 里的基线（含修订号）；文件不存在/格式损坏一律返回空表（不崩）。 */
-    fun loadBundle(context: Context): Bundle = runCatching {
-        context.assets.open(ASSET_NAME).bufferedReader().use { it.readText() }
-    }.mapCatching { parseBundle(JSONObject(it)) }.getOrDefault(Bundle(1, emptyMap()))
+    @Volatile
+    private var cachedBundle: Bundle? = null
+
+    /** 读 assets 里的基线（含修订号），进程级内存单例缓存，避免重复解压解析 APK 资源。 */
+    fun loadBundle(context: Context): Bundle {
+        cachedBundle?.let { return it }
+        val loaded = runCatching {
+            context.assets.open(ASSET_NAME).bufferedReader().use { it.readText() }
+        }.mapCatching { parseBundle(JSONObject(it)) }.getOrDefault(Bundle(1, emptyMap()))
+        cachedBundle = loaded
+        return loaded
+    }
 
     /** 读 assets 里的基线；文件不存在/格式损坏一律返回空表（不崩）。 */
     fun load(context: Context): Map<String, Any> = loadBundle(context).settings

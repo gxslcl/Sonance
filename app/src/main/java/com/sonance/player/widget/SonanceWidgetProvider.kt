@@ -333,6 +333,7 @@ object SonanceWidgets {
         refreshUi: Boolean = true
     ) {
         val app = context.applicationContext
+        if (!hasAnyWidgets(app)) return
         val previous = WidgetState.read(app)
         val prefs = Prefs(app)
         val resolvedMediaId = if (mediaId != -1L) mediaId else previous.mediaId

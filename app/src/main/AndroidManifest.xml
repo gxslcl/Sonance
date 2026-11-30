@@ -7,6 +7,11 @@
     <uses-permission
         android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
+    <!-- 同目录 .lrc 歌词 / 独立封面读取（Android 11+ 分区存储下仅有音频权限会被系统隐藏 .lrc 文件；
+         非强制弹窗，用户可在「设置 → 歌词」或空歌词页按需一键授权） -->
+    <uses-permission
+        android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
+        tools:ignore="ScopedStorage" />
 
     <!--
       「播放并下载」在 **Android 9 及以下**需要它才能写进公开音乐目录。

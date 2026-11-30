@@ -636,7 +636,7 @@ fun MiniPlayer(
                             onClick = onOpen
                         )
                 ) {
-                    // 宣纸主题用纯粹素笺卡片质感，不叠封面玻璃糊底
+                    // 宣纸主题（生宣素笺 / 磁青洒金）叠三层动态波浪远山，随播放轻缓流动、暂停惯性停驻（0fps）；其它主题保持原有玻璃/纯色卡片样式
                     if (!skin.inkTheme) {
                         GlassBackdrop(
                             art = miniGlassArt(state, coverUri),
@@ -647,6 +647,12 @@ fun MiniPlayer(
                             scrimColor = skin.surface2,
                             edgeHighlight = true,
                             scrimSpread = 0.10f
+                        )
+                    } else {
+                        MiniFloatingMountainWaves(
+                            isPlaying = state.isPlaying,
+                            skin = skin,
+                            modifier = Modifier.matchParentSize()
                         )
                     }
                     Column(Modifier.fillMaxWidth()) {
@@ -682,6 +688,7 @@ private fun MiniProgressLine(fracProvider: () -> Float, thickness: Dp, rounded: 
         Modifier
             .fillMaxWidth()
             .height(if (skin.inkTheme && rounded) 5.dp else thickness)
+            .graphicsLayer()
     ) {
         val barH = if (skin.inkTheme && rounded) 2.dp.toPx() else size.height
         val topY = (size.height - barH) / 2f
@@ -829,11 +836,14 @@ private fun RowScope.MiniPlayerBody(
 
 @Composable
 private fun MiniTimeText(posProvider: () -> Long, totalMs: Long, accentColor: Color) {
-    val posMs = posProvider()
+    // 仅在整秒数变化时重组（1Hz 而非 5Hz）
+    val elapsedSec by remember(posProvider) {
+        androidx.compose.runtime.derivedStateOf { posProvider().coerceAtLeast(0L) / 1000L }
+    }
     val timeText = if (totalMs > 0L) {
-        "${formatDuration(posMs)} / ${formatDuration(totalMs)}"
+        "${formatDuration(elapsedSec * 1000L)} / ${formatDuration(totalMs)}"
     } else {
-        formatDuration(posMs)
+        formatDuration(elapsedSec * 1000L)
     }
     Text(
         text = timeText,
@@ -866,7 +876,7 @@ private fun PlayPauseRing(
 ) {
     val skin = LocalSkin.current
     Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
-        Canvas(Modifier.fillMaxSize()) {
+        Canvas(Modifier.fillMaxSize().graphicsLayer()) {
             val stroke = 2.dp.toPx()
             val d = size.minDimension - stroke
             val tl = Offset(stroke / 2f, stroke / 2f)
@@ -1394,3 +1404,89 @@ private fun PanelProgressBlock(posProvider: () -> Long, duration: Long, onSeek: 
 }
 
 private fun Modifier.squareAspect(): Modifier = this.then(Modifier.aspectRatio(1f))
+
+/**
+ * 悬浮卡片播放器底部的三层活水波浪远山（与「宣纸诗画」播放页底部远山同源）：
+ * - 播放时以 15fps 轻缓起伏流动，暂停时惯性风停入画（0fps 零功耗）；
+ * - 复用 Path + 独立 graphicsLayer 隔离绘制脏区，零 GC 且不触发卡片文字/封面重组。
+ */
+@Composable
+private fun MiniFloatingMountainWaves(
+    isPlaying: Boolean,
+    skin: com.sonance.player.ui.theme.Skin,
+    modifier: Modifier = Modifier
+) {
+    val motion = rememberInkMotion(isPlaying = isPlaying, fps = 15)
+    val paths = remember { List(3) { androidx.compose.ui.graphics.Path() } }
+    val isNight = !skin.isLight
+    val cols = remember(skin, isNight) {
+        if (skin.inkTheme) {
+            if (isNight) {
+                arrayOf(
+                    androidx.compose.ui.graphics.lerp(Color(0xFF2B4A58), skin.accent, 0.22f),
+                    androidx.compose.ui.graphics.lerp(Color(0xFF203A46), skin.accent, 0.18f),
+                    androidx.compose.ui.graphics.lerp(Color(0xFF162C37), skin.accent, 0.15f)
+                )
+            } else {
+                arrayOf(
+                    androidx.compose.ui.graphics.lerp(Color(0xFF8A9E96), skin.accent, 0.25f),
+                    androidx.compose.ui.graphics.lerp(Color(0xFF788C83), skin.accent, 0.22f),
+                    androidx.compose.ui.graphics.lerp(Color(0xFF62776E), skin.accent, 0.20f)
+                )
+            }
+        } else {
+            val base = androidx.compose.ui.graphics.lerp(skin.textMuted, skin.accent, 0.35f)
+            arrayOf(base, skin.accent, base)
+        }
+    }
+    val alphas = remember(skin.inkTheme, isNight) {
+        when {
+            skin.inkTheme && isNight -> floatArrayOf(0.28f, 0.38f, 0.48f)
+            skin.inkTheme -> floatArrayOf(0.16f, 0.24f, 0.32f)
+            isNight -> floatArrayOf(0.14f, 0.20f, 0.26f)
+            else -> floatArrayOf(0.11f, 0.16f, 0.22f)
+        }
+    }
+
+    androidx.compose.foundation.Canvas(
+        modifier = modifier.graphicsLayer()
+    ) {
+        val w = size.width
+        val h = size.height
+        if (w <= 1f || h <= 1f) return@Canvas
+        val t = motion.floatValue
+        val bases = floatArrayOf(h * 0.54f, h * 0.69f, h * 0.83f)
+        val amps = floatArrayOf(7.2.dp.toPx(), 5.8.dp.toPx(), 4.6.dp.toPx())
+        val freqs = floatArrayOf(0.0102f, 0.0138f, 0.0176f)
+        val speeds = floatArrayOf(0.32f, -0.25f, 0.20f)
+        val step = (w / 32f).coerceAtLeast(8f)
+        for (idx in 0..2) {
+            val base = bases[idx]
+            val amp = amps[idx]
+            val freq = freqs[idx]
+            val speed = speeds[idx]
+            val path = paths[idx]
+            path.reset()
+            path.moveTo(0f, h)
+            var x = 0f
+            while (x <= w + step) {
+                val cx = x.coerceAtMost(w)
+                val py = base -
+                    kotlin.math.sin(cx * freq + t * speed + idx * 1.7f) * amp -
+                    kotlin.math.cos(cx * freq * 0.52f - t * speed * 0.48f) * (amp * 0.42f)
+                path.lineTo(cx, py)
+                x += step
+            }
+            path.lineTo(w, h)
+            path.close()
+            drawPath(
+                path = path,
+                brush = androidx.compose.ui.graphics.Brush.verticalGradient(
+                    colors = listOf(cols[idx].copy(alpha = alphas[idx]), cols[idx].copy(alpha = alphas[idx] * 0.24f)),
+                    startY = (base - amp * 1.5f).coerceAtLeast(0f),
+                    endY = h
+                )
+            )
+        }
+    }
+}

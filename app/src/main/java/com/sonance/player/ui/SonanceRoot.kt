@@ -357,7 +357,6 @@ fun SonanceRoot(vm: SonanceViewModel) {
                 rawPlayerState,
                 vm.dlnaActiveRenderer,
                 vm.dlnaTransportState,
-                vm.dlnaCastPositionMs,
                 vm.dlnaCastDurationMs
             ) {
                 vm.effectivePlayerState(rawPlayerState)
@@ -1175,12 +1174,20 @@ private fun Shell(vm: SonanceViewModel, playerState: PlayerUiState) {
         nativeWallOpen = true
     }
 
-    // 把高频跳动的 positionMs 从传给主界面各布局的 PlayerUiState 中剥离出去：
-    // 仅 positionMs 变化时不重建 structuralPlayerState，使列表与分页器在播放期间 0 次无效重组；
-    // 迷你条 / 播放栏 / 侧栏在绘制期直读 positionMsProvider()。
-    val latestPositionMs = remember { mutableLongStateOf(playerState.positionMs) }
-    latestPositionMs.longValue = playerState.positionMs
-    val positionMsProvider = remember { { latestPositionMs.longValue } }
+    // 独立订阅高频 positionMs 流，使亮屏播放期间根树 SonanceApp → Shell 从 5 次/秒重组降至 0 重组；
+    // 迷你条 / 播放栏 / 进度条只在绘制期或 1Hz 秒级文本中读取 positionMsProvider()。
+    val latestPositionMs = remember { mutableLongStateOf(vm.player.currentPositionMs.coerceAtLeast(playerState.positionMs)) }
+    LaunchedEffect(vm.player) {
+        vm.player.positionMs.collect { pos ->
+            latestPositionMs.longValue = pos
+        }
+    }
+    val positionMsProvider = remember(vm) {
+        {
+            if (vm.dlnaActiveRenderer != null) vm.dlnaCastPositionMs
+            else latestPositionMs.longValue
+        }
+    }
     val zeroedPlayerState = playerState.copy(positionMs = 0L)
     val structuralStateHolder = remember { mutableStateOf(zeroedPlayerState) }
     if (structuralStateHolder.value != zeroedPlayerState) {
@@ -1574,6 +1581,16 @@ private fun Shell(vm: SonanceViewModel, playerState: PlayerUiState) {
                 onVinylModeChange = remember(vm) { { v -> vm.changeVinylMode(v) } },
                 hiResBadgeEnabled = vm.hiResBadgeEnabled,
                 hiResBadgeSize = vm.hiResBadgeSize,
+                usbExclusiveActive = vm.usbExclusiveEnabled,
+                usbOutputLabel = vm.usbOutputLabel,
+                onClickUsbExclusive = remember(vm) {
+                    {
+                        val fmt = vm.usbOutputLabel
+                        vm.showToast(
+                            if (!fmt.isNullOrBlank()) "USB 独占直通中 · $fmt" else "USB 独占直通中"
+                        )
+                    }
+                },
                 customPlayerBgEnabled = vm.customPlayerBgEnabled,
                 customPlayerBgRev = vm.customPlayerBgRev,
                 customPlayerBgBlurDp = vm.customPlayerBgBlurDp,
@@ -1600,7 +1617,7 @@ private fun Shell(vm: SonanceViewModel, playerState: PlayerUiState) {
                 .zIndex(35f)
         ) {
             VinylWebScreen(
-                state = playerState,
+                state = playerState.copy(positionMs = positionMsProvider()),
                 queue = queue,
                 onClose = { vinylOpen = false },
                 // 唱臂抬起时 150ms 极短淡出，音频渐弱与「啪嗒」机械声衔接更温润
@@ -1623,7 +1640,7 @@ private fun Shell(vm: SonanceViewModel, playerState: PlayerUiState) {
                 .zIndex(37f)
         ) {
             NativeCoverWallScreen(
-                state = playerState,
+                state = playerState.copy(positionMs = positionMsProvider()),
                 albums = vm.albums,
                 songs = vm.songs,
                 favorites = vm.favorites,
@@ -1889,6 +1906,7 @@ private fun CompactLayout(
                         }
                     }
 
+                    val topBarIconDp = vm.topBarIconSize.actionIconDp.dp
                     if (vm.topBarIconsMode) {
                         if (detail == null) {
                             // ① 视图切换（设置里可隐藏）
@@ -1897,7 +1915,7 @@ private fun CompactLayout(
                                     icon = if (skin.inkTheme) com.sonance.player.ui.icon.InkIcons.ScrollLayers else SonanceIcons.Layers,
                                     contentDescription = "切换视图",
                                     onClick = { showViewSheet = true },
-                                    iconSize = 19.dp,
+                                    iconSize = topBarIconDp,
                                     tint = if (viewActive) skin.accent else skin.textDim
                                 )
                             }
@@ -1907,7 +1925,7 @@ private fun CompactLayout(
                                     icon = onlineIcon,
                                     contentDescription = onlineLabel,
                                     onClick = onOnlineClick,
-                                    iconSize = 19.dp,
+                                    iconSize = topBarIconDp,
                                     tint = if (inOnline) skin.accent else skin.textDim
                                 )
                             }
@@ -1921,7 +1939,7 @@ private fun CompactLayout(
                             },
                             contentDescription = if (inSettings) "关闭设置" else "皮肤与设置",
                             onClick = onSettingsClick,
-                            iconSize = 19.dp,
+                            iconSize = topBarIconDp,
                             tint = if (inSettings) skin.accent else skin.textDim
                         )
                     } else {
@@ -1932,7 +1950,7 @@ private fun CompactLayout(
                                 icon = if (skin.inkTheme) com.sonance.player.ui.icon.InkIcons.InkMore else SonanceIcons.MoreVertical,
                                 contentDescription = "更多",
                                 onClick = { menuOpen = true },
-                                iconSize = 19.dp,
+                                iconSize = topBarIconDp,
                                 tint = if (menuOpen) skin.accent else skin.textDim
                             )
                             DropdownMenu(
@@ -2554,7 +2572,7 @@ private fun MediumLayout(
                                 icon = SonanceIcons.CoverWall,
                                 contentDescription = "封面墙",
                                 onClick = onOpenCoverWall,
-                                iconSize = 19.dp,
+                                iconSize = vm.topBarIconSize.actionIconDp.dp,
                                 tint = skin.textDim
                             )
                         }
@@ -2722,7 +2740,7 @@ private fun ExpandedLayout(
                                     icon = SonanceIcons.CoverWall,
                                     contentDescription = "封面墙",
                                     onClick = onOpenCoverWall,
-                                    iconSize = 19.dp,
+                                    iconSize = vm.topBarIconSize.actionIconDp.dp,
                                     tint = skin.textDim
                                 )
                             }

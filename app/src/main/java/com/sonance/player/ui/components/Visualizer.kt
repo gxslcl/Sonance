@@ -200,7 +200,16 @@ fun VisualizerOverlay(
 
     // 背景用的封面：**整页铺开**要用大一点的图（缩略图放大再糊会全是色块）
     val context = LocalContext.current
-    var art by remember(song.id) { mutableStateOf<ImageBitmap?>(null) }
+    val vizCoverKey = remember(song.title, song.artist) { OnlineCover.keyOf(song.title, song.artist) }
+    var art by remember(song.id) {
+        mutableStateOf<ImageBitmap?>(
+            ArtworkLoader.peekSelected(song.albumId, 512, song.uri, song.id)
+                ?: ArtworkLoader.peekSelected(song.albumId, 900, song.uri, song.id)
+                ?: ArtworkLoader.online(song.id)
+                ?: ArtworkLoader.peekAny(song.albumId, 320, song.uri, vizCoverKey)
+                ?: ArtworkLoader.peekAny(song.albumId, 512, song.uri, vizCoverKey)
+        )
+    }
     var artBands by remember(song.id) { mutableStateOf<List<Color>?>(null) }
     LaunchedEffect(song.albumId, song.id, song.title, song.artist) {
         val loaded = ArtworkLoader.load(
@@ -208,11 +217,12 @@ fun VisualizerOverlay(
             albumId = song.albumId,
             sizePx = 320,
             sourceUri = song.uri,
-            coverKey = OnlineCover.keyOf(song.title, song.artist)
+            coverKey = vizCoverKey
         ) ?: ArtworkLoader.online(song.id)
-        art = loaded
-        artBands = if (loaded == null) null else withContext(Dispatchers.Default) {
-            artBandColors(loaded)
+        if (loaded != null) art = loaded
+        val forBands = loaded ?: art
+        artBands = if (forBands == null) null else withContext(Dispatchers.Default) {
+            artBandColors(forBands)
         }
     }
 
@@ -255,9 +265,6 @@ fun VisualizerOverlay(
     var live by remember { mutableStateOf(false) }
 
     DisposableEffect(viz) {
-        // 这里只是"初始值"。真实状态由 VisualizerCanvas 的工作线程实时回写 ——
-        // 之前只在这里算一次，若打开律动柱时 PCM 还没流动，live 会永远停在 false，
-        // 于是走程序化回退动画（看着"流畅"但显示的是假数据）。
         live = viz.start(0)
         onDispose { viz.stop() }
     }
@@ -412,6 +419,7 @@ fun VisualizerOverlay(
         // **关闭按钮去掉了**（用户要求）：收起播放页可以左右滑动切层、
         // 也可以按系统返回键（[FullPlayer] 里有 BackHandler 把非封面层退回封面层），
         // 顶栏没必要再占一格。
+        val topBarIconSize by rememberTopBarIconSize(prefs)
         Row(
             modifier = Modifier
                 .align(Alignment.TopEnd)
@@ -424,7 +432,7 @@ fun VisualizerOverlay(
                 icon = if (inkPalette != null || skin.inkTheme) com.sonance.player.ui.icon.InkIcons.InkVizTune else SonanceIcons.Layers,
                 contentDescription = "律动柱设置",
                 onClick = { settingsOpen = true },
-                iconSize = 19.dp,
+                iconSize = topBarIconSize.actionIconDp.dp,
                 tint = if (settingsOpen) (inkPalette?.accentLine ?: effectiveSkin.accent) else (inkPalette?.topChromeTint ?: effectiveSkin.textDim)
             )
         }
@@ -830,42 +838,65 @@ private fun VisualizerCanvas(
      * 采样侧（FFT）在 `Dispatchers.Default` 上跑、由音频缓冲驱动（20~40Hz），
      * 和这条 60/120Hz 的渲染循环完全独立 —— 两者只通过 `viz.levels` 这个数组交换数据。
      */
-    LaunchedEffect(physics, live, isPlaying) {
-        var lastNanos = 0L
-        while (true) {
-            withFrameNanos { nanos ->
-                val dt = if (lastNanos == 0L) {
-                    1f / 60f
-                } else {
-                    ((nanos - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
-                }
-                lastNanos = nanos
-
-                val n = viz.bars
-                if (live) {
-                    val lv = viz.levels
-                    var i = 0
-                    while (i < n) {
-                        targets[i] = if (i < lv.size) lv[i] else 0f
-                        i++
+    LaunchedEffect(physics, live, isPlaying, lifecycleOwner) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            var lastNanos = 0L
+            var settledTicks = 0
+            while (true) {
+                withFrameNanos { nanos ->
+                    val dt = if (lastNanos == 0L) {
+                        1f / 60f
+                    } else {
+                        ((nanos - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
                     }
-                } else {
-                    // 回退动画也过物理 —— 取不到频谱时的观感和真实数据一致，
-                    // 而不是另外一套生硬的动画
-                    val phase = (nanos % FALLBACK_PERIOD_NS) / FALLBACK_PERIOD_NS.toFloat() * TWO_PI
-                    var i = 0
-                    while (i < n) {
-                        targets[i] = if (isPlaying) proceduralAmp(i, n, phase) else 0.06f
-                        i++
+                    lastNanos = nanos
+
+                    val n = viz.bars
+                    if (live) {
+                        val lv = viz.levels
+                        var i = 0
+                        while (i < n) {
+                            targets[i] = if (i < lv.size) lv[i] else 0f
+                            i++
+                        }
+                    } else {
+                        // 回退动画也过物理 —— 取不到频谱时的观感和真实数据一致，
+                        // 而不是另外一套生硬的动画
+                        val phase = (nanos % FALLBACK_PERIOD_NS) / FALLBACK_PERIOD_NS.toFloat() * TWO_PI
+                        var i = 0
+                        while (i < n) {
+                            targets[i] = if (isPlaying) proceduralAmp(i, n, phase) else 0.06f
+                            i++
+                        }
+                    }
+
+                    physics.step(targets, dt)
+
+                    // ★ 唯一的重绘触发点。frameTick 在 onDrawBehind 里被读，
+                    // 所以写它只让这一层重绘、不触发重组。
+                    frameTick.longValue = nanos
+                    framesInWindow[0]++
+
+                    if (!isPlaying) {
+                        val restTarget = if (live) 0f else 0.06f
+                        var maxDiff = 0f
+                        val hArr = physics.pos
+                        val pArr = physics.peak
+                        var idx = 0
+                        while (idx < n) {
+                            val dh = kotlin.math.abs(hArr[idx] - restTarget)
+                            val dp = kotlin.math.abs(pArr[idx] - restTarget)
+                            if (dh > maxDiff) maxDiff = dh
+                            if (dp > maxDiff) maxDiff = dp
+                            idx++
+                        }
+                        if (maxDiff < 0.004f) settledTicks++ else settledTicks = 0
+                    } else {
+                        settledTicks = 0
                     }
                 }
-
-                physics.step(targets, dt)
-
-                // ★ 唯一的重绘触发点。frameTick 在 onDrawBehind 里被读，
-                // 所以写它只让这一层重绘、不触发重组。
-                frameTick.longValue = nanos
-                framesInWindow[0]++
+                // 暂停且所有柱子与峰值帽完全落回静止态后退出 120Hz 帧循环（0fps 休眠）
+                if (!isPlaying && settledTicks >= 16) break
             }
         }
     }
@@ -901,8 +932,8 @@ private fun VisualizerCanvas(
                     } else {
                         viz.decayToZero()
                     }
-                    // 4ms ≈ 250Hz 轮询：有新数据才算 FFT，没新数据只是两次 volatile 读
-                    delay(4)
+                    // 16ms ≈ 62.5Hz 轮询（仍高于 25~50Hz 真实音频缓冲率），比 4ms 减少 75% 唤醒；暂停时放宽至 120ms
+                    delay(if (isPlaying) 16L else 120L)
                 }
             }
         }
@@ -1859,32 +1890,36 @@ private fun VisualizerProgressRow(
     durationMs: Long
 ) {
     val skin = LocalSkin.current
-    val positionMs = positionMsProvider()
+    val safeDuration = durationMs.coerceAtLeast(1L)
     Row(
         Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(
-            formatDuration(positionMs),
-            style = MaterialTheme.typography.labelSmall,
+        VisualizerElapsedTimeText(
+            positionMsProvider = positionMsProvider,
             color = skin.textMuted
         )
         Spacer(Modifier.width(10.dp))
-        Box(
+        // 进度条下沉至绘制期 + 独立图层，播放中零重组
+        Canvas(
             Modifier
                 .weight(1f)
                 .height(2.dp)
-                .background(skin.surface3, CircleShape)
+                .graphicsLayer()
         ) {
-            val frac = if (durationMs > 0) {
-                (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
-            } else 0f
-            Box(
-                Modifier
-                    .fillMaxWidth(frac)
-                    .height(2.dp)
-                    .background(skin.accent, CircleShape)
+            val r = size.height / 2f
+            drawRoundRect(
+                color = skin.surface3,
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(r, r)
             )
+            val frac = (positionMsProvider().toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
+            if (frac > 0f) {
+                drawRoundRect(
+                    color = skin.accent,
+                    size = Size(size.width * frac, size.height),
+                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(r, r)
+                )
+            }
         }
         Spacer(Modifier.width(10.dp))
         Text(
@@ -1893,6 +1928,21 @@ private fun VisualizerProgressRow(
             color = skin.textMuted
         )
     }
+}
+
+@Composable
+private fun VisualizerElapsedTimeText(
+    positionMsProvider: () -> Long,
+    color: Color
+) {
+    val elapsedSec by remember(positionMsProvider) {
+        androidx.compose.runtime.derivedStateOf { positionMsProvider().coerceAtLeast(0L) / 1000L }
+    }
+    Text(
+        formatDuration(elapsedSec * 1000L),
+        style = MaterialTheme.typography.labelSmall,
+        color = color
+    )
 }
 
 @Composable

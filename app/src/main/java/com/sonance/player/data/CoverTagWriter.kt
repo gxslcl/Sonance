@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
 import android.util.Log
+import androidx.annotation.VisibleForTesting
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -138,8 +139,7 @@ object CoverTagWriter {
                 }
 
                 // ---- 4) 覆盖 ----
-                replaced = true
-                replaceUri(app, song.uri, temp)
+                replaceUri(app, song.uri, temp) { replaced = true }
 
                 // ---- 5) 覆盖后再校验，不对就回滚 ----
                 if (!verifyUri(app, song.uri, originalMs)) {
@@ -194,8 +194,8 @@ object CoverTagWriter {
             context.contentResolver.openInputStream(uri) ?: return false
         }.getOrNull()?.use { input ->
             runCatching {
-                out.outputStream().use { o -> writeFlacWithCover(input, o, cover) }
-                out.length() > 0
+                val ok = out.outputStream().buffered().use { o -> writeFlacWithCover(input.buffered(), o, cover) }
+                ok && out.length() > 0
             }.getOrDefault(false)
         } ?: false
     }
@@ -203,9 +203,22 @@ object CoverTagWriter {
     /**
      * @return true = 结构合法且写完了；false = 不是 FLAC / 元数据块异常
      */
-    private fun writeFlacWithCover(input: InputStream, out: OutputStream, cover: ByteArray): Boolean {
+    @VisibleForTesting
+    internal fun writeFlacWithCover(input: InputStream, out: OutputStream, cover: ByteArray): Boolean {
         val magic = ByteArray(4)
         if (!readFully(input, magic, 4)) return false
+        // 部分平台下载的 FLAC 会在 "fLaC" 前额外包一层 ID3v2 头，自动跳过它直达真正的 fLaC 魔数
+        if (magic[0] == 'I'.code.toByte() && magic[1] == 'D'.code.toByte() && magic[2] == '3'.code.toByte()) {
+            val restHead = ByteArray(6)
+            if (!readFully(input, restHead, 6)) return false
+            val id3Head = ByteArray(10)
+            System.arraycopy(magic, 0, id3Head, 0, 4)
+            System.arraycopy(restHead, 0, id3Head, 4, 6)
+            val tagTotal = Id3Writer.existingTagSize(id3Head)
+            if (tagTotal < 10) return false
+            if (!skipFully(input, (tagTotal - 10).toLong())) return false
+            if (!readFully(input, magic, 4)) return false
+        }
         if (!(magic[0].toInt() == 0x66 && magic[1].toInt() == 0x4C &&
                 magic[2].toInt() == 0x61 && magic[3].toInt() == 0x43)
         ) return false
@@ -220,7 +233,9 @@ object CoverTagWriter {
             val len = ((head[1].toInt() and 0xFF) shl 16) or
                 ((head[2].toInt() and 0xFF) shl 8) or
                 (head[3].toInt() and 0xFF)
-            if (type <= 0 || type > 126) return false
+            // FLAC 规范：块类型 0 = STREAMINFO（必为首块），1..126 为其它元数据块，127 为非法值
+            if (type < 0 || type > 126) return false
+            if (blocks == 0 && type != 0) return false
             if (++blocks > 4096) return false
 
             if (type == 6) {
@@ -236,6 +251,7 @@ object CoverTagWriter {
 
         out.write(RestoreTagWriter.flacPictureBlock(cover, RestoreTagWriter.mimeOf(cover), isLast = true))
         if (!copyFully(input, out, Long.MAX_VALUE)) return false
+        out.flush()
         return true
     }
 
@@ -314,9 +330,10 @@ object CoverTagWriter {
         dst.length() > 0
     }.getOrDefault(false)
 
-    private fun replaceUri(context: Context, uri: Uri, src: File) {
+    private fun replaceUri(context: Context, uri: Uri, src: File, onWriteStarted: () -> Unit = {}) {
         val out = context.contentResolver.openOutputStream(uri, "wt")
             ?: throw java.io.IOException("openOutputStream 返回 null")
+        onWriteStarted()
         out.use { o -> src.inputStream().use { i -> i.copyTo(o, BUF) } }
     }
 

@@ -139,7 +139,9 @@ class PlaybackService : MediaLibraryService() {
     private var lastDesktopCoverSyncKey: String? = null
 
     private var shakeController: ShakeTrackController? = null
-    private val headsetButtonCounter = HeadsetButtonClickCounter(380L)
+    // 有线线控与蓝牙 AVRCP 连击窗口放宽至 520ms（兼容蓝牙无线抖动与从容三击）：
+    // 1 击播放/暂停，2 击下一曲，3 击上一曲
+    private val headsetButtonCounter = HeadsetButtonClickCounter(HEADSET_CLICK_WINDOW_MS)
     private val headsetButtonFlushRunnable = Runnable {
         when (headsetButtonCounter.consumePending()) {
             HeadsetButtonClickCounter.Action.PLAY_PAUSE ->
@@ -150,6 +152,39 @@ class PlaybackService : MediaLibraryService() {
                 executeWithTransitionReset(PlaybackCommands.PREVIOUS)
             null -> Unit
         }
+    }
+
+    /** 统一处理有线耳机 / 蓝牙耳机硬件媒体键（前台 Activity 与后台 MediaSession 共用）。 */
+    internal fun handleHardwareMediaKeyInternal(keyEvent: KeyEvent): Boolean {
+        val code = keyEvent.keyCode
+        val isSingleHook = code == KeyEvent.KEYCODE_HEADSETHOOK ||
+            code == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE ||
+            code == KeyEvent.KEYCODE_MEDIA_PLAY ||
+            code == KeyEvent.KEYCODE_MEDIA_PAUSE
+        val isDirectTrackStep = code == KeyEvent.KEYCODE_MEDIA_NEXT ||
+            code == KeyEvent.KEYCODE_MEDIA_PREVIOUS
+        if (!isSingleHook && !isDirectTrackStep) return false
+
+        if (keyEvent.action == KeyEvent.ACTION_UP) return true
+        if (keyEvent.action != KeyEvent.ACTION_DOWN || keyEvent.repeatCount != 0) return true
+
+        if (isDirectTrackStep) {
+            mainHandler.removeCallbacks(headsetButtonFlushRunnable)
+            headsetButtonCounter.reset()
+            executeWithTransitionReset(
+                if (code == KeyEvent.KEYCODE_MEDIA_NEXT) PlaybackCommands.NEXT else PlaybackCommands.PREVIOUS
+            )
+            return true
+        }
+
+        val immediate = headsetButtonCounter.onClick(SystemClock.elapsedRealtime())
+        mainHandler.removeCallbacks(headsetButtonFlushRunnable)
+        if (immediate == HeadsetButtonClickCounter.Action.PREVIOUS) {
+            executeWithTransitionReset(PlaybackCommands.PREVIOUS)
+        } else {
+            mainHandler.postDelayed(headsetButtonFlushRunnable, HEADSET_CLICK_WINDOW_MS)
+        }
+        return true
     }
 
     override fun onCreate() {
@@ -257,7 +292,17 @@ class PlaybackService : MediaLibraryService() {
         ).also {
             player.addListener(it)
         }
+        UsbExclusive.onExclusiveRuntimeChanged = { active, device, forceRebuildTrack ->
+            syncUsbExclusiveRuntime(active, device, forceRebuildTrack)
+        }
         UsbExclusive.syncWithPrefs(this)
+        if (UsbExclusive.isActive()) {
+            syncUsbExclusiveRuntime(
+                active = true,
+                device = UsbExclusive.activeDevice(this),
+                forceRebuildTrack = false
+            )
+        }
         SystemAudioEffects.syncSession(this, Prefs(this).systemAudioEffectEnabled, player.audioSessionId)
         player.addAnalyticsListener(object : AnalyticsListener {
             override fun onAudioSessionIdChanged(
@@ -381,27 +426,10 @@ class PlaybackService : MediaLibraryService() {
                     KeyEvent::class.java
                 ) ?: return super.onMediaButtonEvent(session, controllerInfo, mediaButtonIntent)
 
-                val isSingleHook = keyEvent.keyCode == KeyEvent.KEYCODE_HEADSETHOOK ||
-                    keyEvent.keyCode == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
-                if (!isSingleHook) {
-                    return super.onMediaButtonEvent(session, controllerInfo, mediaButtonIntent)
-                }
-
-                if (keyEvent.action == KeyEvent.ACTION_UP) {
+                if (handleHardwareMediaKeyInternal(keyEvent)) {
                     return true
                 }
-                if (keyEvent.action != KeyEvent.ACTION_DOWN || keyEvent.repeatCount != 0) {
-                    return true
-                }
-
-                val immediate = headsetButtonCounter.onClick(SystemClock.elapsedRealtime())
-                mainHandler.removeCallbacks(headsetButtonFlushRunnable)
-                if (immediate == HeadsetButtonClickCounter.Action.PREVIOUS) {
-                    executeWithTransitionReset(PlaybackCommands.PREVIOUS)
-                } else {
-                    mainHandler.postDelayed(headsetButtonFlushRunnable, 380L)
-                }
-                return true
+                return super.onMediaButtonEvent(session, controllerInfo, mediaButtonIntent)
             }
 
             override fun onConnect(
@@ -738,6 +766,11 @@ class PlaybackService : MediaLibraryService() {
             liveService?.syncAudioFocusPolicy(allowMixWithOthers)
         }
 
+        internal const val HEADSET_CLICK_WINDOW_MS = 520L
+
+        internal fun handleHardwareMediaKey(keyEvent: KeyEvent): Boolean =
+            liveService?.handleHardwareMediaKeyInternal(keyEvent) == true
+
         internal fun syncSystemAudioEffects() {
             val svc = liveService ?: return
             val exo = svc.exoPlayer ?: return
@@ -1001,7 +1034,7 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
-    /** 仅在亮屏且存在消费者，或熄屏下存在蓝牙/锁屏/原子岛等息屏歌词消费者时调度，零唤醒浪费。 */
+    /** 仅在亮屏且存在消费者，或熄屏下存在蓝牙/锁屏/原子岛等息屏歌词消费者时按下一句时间戳精准唤醒。 */
     private fun scheduleNextPlaybackTick(player: Player) {
         mainHandler.removeCallbacks(playbackTicker)
         if (!player.isPlaying) return
@@ -1015,14 +1048,29 @@ class PlaybackService : MediaLibraryService() {
             !SonanceWidgets.appInForeground &&
             SonanceWidgets.hasAnyWidgets(applicationContext)
         if (!hasDesktopLyrics && !hasExternalLyrics && !hasWidgets && !hasSessionTitleLyrics && !hasXiaomiIsland) return
-        val delayMs = when {
-            hasDesktopLyrics || hasExternalLyrics -> 250L
-            hasSessionTitleLyrics || hasXiaomiIsland -> 300L
-            else -> {
-                val posMs = player.currentPosition.coerceAtLeast(0L)
-                (1_000L - (posMs % 1_000L)).coerceIn(250L, 1_000L)
-            }
+
+        val posMs = player.currentPosition.coerceAtLeast(0L)
+        val hasLyricConsumer = hasDesktopLyrics || hasExternalLyrics || hasSessionTitleLyrics || hasXiaomiIsland
+        val lyricDelayMs = if (hasLyricConsumer) {
+            val query = queryFromPlayer(player)
+            val offsetMs = prefs.lyricsOffsetMs(query.title, query.artist)
+            val effectivePosMs = (posMs + offsetMs).coerceAtLeast(0L)
+            val speed = player.playbackParameters.speed.coerceIn(0.25f, 4f)
+            nextLyricChangeDelayMs(
+                effectivePosMs = effectivePosMs,
+                speed = speed,
+                minDelayMs = 80L,
+                maxDelayMs = 3_000L
+            )
+        } else {
+            Long.MAX_VALUE
         }
+        val widgetDelayMs = if (hasWidgets) {
+            (1_000L - (posMs % 1_000L)).coerceIn(250L, 1_000L)
+        } else {
+            Long.MAX_VALUE
+        }
+        val delayMs = minOf(lyricDelayMs, widgetDelayMs).coerceIn(80L, 3_000L)
         mainHandler.postDelayed(playbackTicker, delayMs)
     }
 
@@ -1213,6 +1261,8 @@ class PlaybackService : MediaLibraryService() {
 
     private val widgetSync = object : Player.Listener {
         override fun onEvents(player: Player, events: Player.Events) {
+            // 车载歌词改写会话标题时跳过小组件同步，杜绝每换一句歌词都触发后台写盘与重绘风暴
+            if (suppressWidgetSyncForCarLyric) return
             // 主线程只读内存中的轻量字段，Pref 读写 / 歌词读取 / RemoteViews 构建全部转到后台串行执行，
             // 快速连滑切歌时原子合并待处理状态，避免主线程卡顿。
             val q = queryFromPlayer(player)
@@ -1298,6 +1348,13 @@ class PlaybackService : MediaLibraryService() {
             reason: Int
         ) {
             tickLive()
+            val p = mediaSession?.player
+            if (p != null && p.isPlaying) {
+                scheduleNextPlaybackTick(p)
+            }
+        }
+
+        override fun onPlaybackParametersChanged(playbackParameters: androidx.media3.common.PlaybackParameters) {
             val p = mediaSession?.player
             if (p != null && p.isPlaying) {
                 scheduleNextPlaybackTick(p)
@@ -1636,6 +1693,22 @@ class PlaybackService : MediaLibraryService() {
         )
     }
 
+    /** 计算距下一句歌词切行还剩多少毫秒（已按倍速折算），无同步歌词或已到末句时回退慢周期以消除空转唤醒。 */
+    private fun nextLyricChangeDelayMs(
+        effectivePosMs: Long,
+        speed: Float,
+        minDelayMs: Long,
+        maxDelayMs: Long
+    ): Long {
+        val lines = widgetLyricLines
+        if (lines.isEmpty()) return maxDelayMs
+        val idx = lines.indexAt(effectivePosMs)
+        val next = lines.getOrNull(idx + 1) ?: return maxDelayMs
+        val deltaAudioMs = (next.timeMs - effectivePosMs).coerceAtLeast(0L)
+        val wallMs = (deltaAudioMs / speed).toLong() + 16L
+        return wallMs.coerceIn(minDelayMs, maxDelayMs)
+    }
+
     /* ===== 蓝牙车载歌词 =====
      * 蓝牙 AVRCP 只传 歌名/歌手/专辑，车机没有歌词通道。QQ音乐等的「车载蓝牙歌词」
      * 做法是把会话标题持续改写成当前歌词行，车机把它当歌名显示。
@@ -1644,6 +1717,7 @@ class PlaybackService : MediaLibraryService() {
 
     private var carLyricMediaId: String? = null
     private var lastCarLyricLine: String? = null
+    private var suppressWidgetSyncForCarLyric: Boolean = false
 
     private fun maybeUpdateCarLyricTitle(
         player: Player,
@@ -1692,13 +1766,18 @@ class PlaybackService : MediaLibraryService() {
                     .build()
             )
             .build()
-        runCatching {
-            PlayerController.replaceQueueItemSafely(
-                player = player,
-                index = player.currentMediaItemIndex,
-                updated = updated,
-                isMediaController = false
-            )
+        suppressWidgetSyncForCarLyric = true
+        try {
+            runCatching {
+                PlayerController.replaceQueueItemSafely(
+                    player = player,
+                    index = player.currentMediaItemIndex,
+                    updated = updated,
+                    isMediaController = false
+                )
+            }
+        } finally {
+            suppressWidgetSyncForCarLyric = false
         }
         carLyricMediaId = mediaId
         lastCarLyricLine = line
@@ -2161,6 +2240,44 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
+    /**
+     * USB 真全局独占运行态同步：
+     * 1. 通知音频焦点控制器进入/退出独占保护（忽略外部应用抢占音频焦点，不暂停也不压低音量）；
+     * 2. 将 ExoPlayer 的首选输出硬件锁定到目标 USB DAC（解除时恢复默认路由）；
+     * 3. 开启/关闭瞬间若当前已有加载曲目，原地重建 AudioTrack（保持进度与播放状态），
+     *    确保系统 AudioFlinger 立刻以 MIXER_BEHAVIOR_BIT_PERFECT 打开硬件独占通道，避免继续沿用旧共享混音轨。
+     */
+    private fun syncUsbExclusiveRuntime(
+        active: Boolean,
+        device: android.media.AudioDeviceInfo?,
+        forceRebuildTrack: Boolean
+    ) {
+        runOnMain {
+            focusManager?.setUsbExclusiveActive(active)
+            val p = exoPlayer ?: return@runOnMain
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
+                runCatching { p.setPreferredAudioDevice(if (active) device else null) }
+            }
+            if (forceRebuildTrack &&
+                p.mediaItemCount > 0 &&
+                p.playbackState != Player.STATE_IDLE &&
+                p.playbackState != Player.STATE_ENDED
+            ) {
+                val wasPlaying = p.playWhenReady
+                val curIdx = p.currentMediaItemIndex
+                val curPos = p.currentPosition.coerceAtLeast(0L)
+                if (curIdx in 0 until p.mediaItemCount) {
+                    runCatching {
+                        p.stop()
+                        p.prepare()
+                        p.seekTo(curIdx, curPos)
+                        p.playWhenReady = wasPlaying
+                    }
+                }
+            }
+        }
+    }
+
     internal fun syncUserVolume(volume: Float): Boolean {
         val fx = transitions ?: return false
         runOnMain { fx.setUserVolume(volume) }
@@ -2192,6 +2309,7 @@ class PlaybackService : MediaLibraryService() {
         screenStateReceiver = null
         pendingBtRecovery?.let { mainHandler.removeCallbacks(it) }
         pendingBtRecovery = null
+        UsbExclusive.onExclusiveRuntimeChanged = null
         pendingBtPause?.let { mainHandler.removeCallbacks(it) }
         pendingBtPause = null
         audioDeviceCallback?.let { cb ->

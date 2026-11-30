@@ -87,6 +87,22 @@ object LyricsRepository {
     /** 导入 / 删除歌词后自增，通知单行歌词条等其它订阅方即时刷新 */
     val revision = MutableStateFlow(0L)
 
+    /** 同步读取内存 LRU 歌词缓存（0 IO、0 挂起），用于切入歌词层第 0 帧直接渲染，避免滑动中途从占位态切到歌词树引起跳帧。 */
+    fun peek(
+        songId: Long,
+        title: String = "",
+        artist: String = "",
+        apiBase: String = "",
+        convertToSimplified: Boolean = true,
+        remoteSource: String = ""
+    ): LyricsResult? {
+        val lxPlatform = com.sonance.player.data.lx.LxPlatform.platformIdFromSource(remoteSource)
+        val effectiveBase = if (lxPlatform != null) "$apiBase|$remoteSource" else apiBase
+        val cacheKey = LyricsCache.keyOf(title, artist, effectiveBase) ?: "id:$songId"
+        val scopedKey = "$cacheKey|id:$songId|t2s:$convertToSimplified|rev:${revision.value}"
+        return cache.get(scopedKey)
+    }
+
     suspend fun load(
         context: Context,
         songId: Long,
@@ -198,7 +214,7 @@ object LyricsRepository {
                 source = LyricsSource.EMBEDDED
             } else if (!isRemoteUri(uri)) {
                 val sidecar = runCatching {
-                    SidecarAssetResolver.resolveLyrics(context, uri, title)
+                    SidecarAssetResolver.resolveLyrics(context, uri, title, artist)
                 }.getOrNull()
                 if (!sidecar.isNullOrBlank()) {
                     text = sidecar

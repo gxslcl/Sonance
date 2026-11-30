@@ -1237,6 +1237,21 @@
         <span class="more-item-label">隐藏状态胶囊</span>
         <span class="lyric-toggle-btn more-toggle" id="toggle-hide-pill"><span class="lyric-toggle-dot"></span></span>
       </button>
+      <button class="more-item" id="menu-speed" title="选择唱片转速" aria-expanded="false" aria-controls="speed-options">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="9"></circle>
+          <circle cx="12" cy="12" r="2.2"></circle>
+          <path d="M12 12l4.2-4.2"></path>
+        </svg>
+        <span class="more-item-label">唱片转速</span>
+        <span class="theme-current" id="speed-current"></span>
+      </button>
+      <div class="theme-options" id="speed-options" aria-label="唱片转速选择">
+        <button class="theme-option" data-speed="ultra-slow" aria-pressed="false">极慢</button>
+        <button class="theme-option" data-speed="slow" aria-pressed="false">舒缓</button>
+        <button class="theme-option" data-speed="normal" aria-pressed="false">标准</button>
+        <button class="theme-option" data-speed="classic" aria-pressed="false">原速</button>
+      </div>
       <button class="more-item" id="menu-theme" title="选择主题" aria-expanded="false" aria-controls="theme-options">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
           <circle cx="12" cy="12" r="4"></circle>
@@ -3421,6 +3436,10 @@
       if (!open) {
         document.getElementById("theme-options").classList.remove("open");
         document.getElementById("menu-theme").setAttribute("aria-expanded", "false");
+        const speedOpts = document.getElementById("speed-options");
+        const speedBtn = document.getElementById("menu-speed");
+        if (speedOpts) speedOpts.classList.remove("open");
+        if (speedBtn) speedBtn.setAttribute("aria-expanded", "false");
       }
       if (open) hapticTick();
     }
@@ -3576,6 +3595,56 @@
       }
     }
 
+    // 唱片转速选择：极慢 / 舒缓（默认）/ 标准 / 原速，听歌慢慢听、唱片机慢慢转，随 localStorage 持久化。
+    const SPIN_SPEED_MODES = {
+      "ultra-slow": { label: "极慢", rad: 0.85 },
+      "slow":       { label: "舒缓", rad: 1.45 },
+      "normal":     { label: "标准", rad: 2.20 },
+      "classic":    { label: "原速", rad: 3.49 }
+    };
+    let spinSpeedMode = "slow";
+    try {
+      const savedSpeed = localStorage.getItem("vinyl_spin_speed");
+      if (savedSpeed && Object.prototype.hasOwnProperty.call(SPIN_SPEED_MODES, savedSpeed)) {
+        spinSpeedMode = savedSpeed;
+      }
+    } catch (e) {}
+    const speedOptions = document.getElementById("speed-options");
+    const speedButton = document.getElementById("menu-speed");
+    function applySpinSpeedMode() {
+      const cfg = SPIN_SPEED_MODES[spinSpeedMode] || SPIN_SPEED_MODES["slow"];
+      const curEl = document.getElementById("speed-current");
+      if (curEl) curEl.textContent = cfg.label;
+      if (speedOptions) {
+        speedOptions.querySelectorAll(".theme-option").forEach((option) => {
+          option.setAttribute("aria-pressed", String(option.dataset.speed === spinSpeedMode));
+        });
+      }
+    }
+    applySpinSpeedMode();
+    if (speedButton && speedOptions) {
+      speedButton.addEventListener("click", () => {
+        const open = speedOptions.classList.toggle("open");
+        speedButton.setAttribute("aria-expanded", String(open));
+        if (open) {
+          themeOptions.classList.remove("open");
+          themeButton.setAttribute("aria-expanded", "false");
+        }
+        hapticTick();
+      });
+      speedOptions.querySelectorAll(".theme-option").forEach((option) => {
+        option.addEventListener("click", () => {
+          const selected = option.dataset.speed;
+          if (!Object.prototype.hasOwnProperty.call(SPIN_SPEED_MODES, selected)) return;
+          spinSpeedMode = selected;
+          try { localStorage.setItem("vinyl_spin_speed", spinSpeedMode); } catch (e) {}
+          applySpinSpeedMode();
+          wakeRender();
+          hapticTick();
+        });
+      });
+    }
+
     // 三套主题直接选择；原二态偏好在初始化 themeMode 时兼容读取。
     const themeOptions = document.getElementById("theme-options");
     const themeButton = document.getElementById("menu-theme");
@@ -3596,6 +3665,10 @@
     themeButton.addEventListener("click", () => {
       const open = themeOptions.classList.toggle("open");
       themeButton.setAttribute("aria-expanded", String(open));
+      if (open && speedOptions && speedButton) {
+        speedOptions.classList.remove("open");
+        speedButton.setAttribute("aria-expanded", "false");
+      }
       hapticTick();
     });
     themeOptions.querySelectorAll(".theme-option").forEach((option) => {
@@ -4002,8 +4075,9 @@
       const isActuallyPlaying = state.audioState === "Playing";
       const isBuffering = state.audioState === "Buffering";
 
-      // 用户要求放慢：2.45 rad/s ≈ 23 RPM（黑胶标称 33⅓ 的七成），观感更从容
-      const targetPlatterSpeed = isActuallyPlaying ? 2.45 : 0;
+      // 唱片转速由右下角菜单「唱片转速」档位控制（默认舒缓 1.45 rad/s ≈ 14 RPM），缓启缓停
+      const activeSpinRad = (SPIN_SPEED_MODES[spinSpeedMode] || SPIN_SPEED_MODES["slow"]).rad;
+      const targetPlatterSpeed = isActuallyPlaying ? activeSpinRad : 0;
       state.platterSpeed += (targetPlatterSpeed - state.platterSpeed) * Math.min(1, dt * 6.5);
       platterSpinGroup.rotation.y -= state.platterSpeed * elapsedDt;
 

@@ -167,8 +167,23 @@ fun LyricsOverlay(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var result by remember(song.id) { mutableStateOf<LyricsResult?>(null) }
-    var loading by remember(song.id) { mutableStateOf(true) }
+    val onlineEnabled = prefs.onlineLyricsEnabled
+    val apiBase = prefs.lyricsApiBase
+    val neteaseFill = prefs.neteaseFillEnabled
+    var fontSize by remember(song.id) { mutableIntStateOf(prefs.lyricsFontSizeSp) }
+    var convertT2S by remember(song.id) { mutableStateOf(prefs.lyricsConvertToSimplified) }
+    val initialLyrics = remember(song.id, song.title, song.artist, apiBase, convertT2S, song.source) {
+        LyricsRepository.peek(
+            songId = song.id,
+            title = song.title,
+            artist = song.artist,
+            apiBase = apiBase,
+            convertToSimplified = convertT2S,
+            remoteSource = song.source
+        )
+    }
+    var result by remember(song.id) { mutableStateOf<LyricsResult?>(initialLyrics) }
+    var loading by remember(song.id) { mutableStateOf(initialLyrics == null) }
     var showSearch by remember { mutableStateOf(false) }
     var searching by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf<String?>(null) }
@@ -215,14 +230,7 @@ fun LyricsOverlay(
         prefs.glassVisibility = s.defaultVisibility
     }
 
-    val onlineEnabled = prefs.onlineLyricsEnabled
-    val apiBase = prefs.lyricsApiBase
-    // 网易云兜底：LrcAPI 没拿到时再问它一次
-    val neteaseFill = prefs.neteaseFillEnabled
-
-    // 字号 / 简体开关在页面内可调，用本地状态驱动重组；换歌时回到全局设置值
-    var fontSize by remember(song.id) { mutableIntStateOf(prefs.lyricsFontSizeSp) }
-    var convertT2S by remember(song.id) { mutableStateOf(prefs.lyricsConvertToSimplified) }
+    // 歌词加载配置已在顶部读取，这里保留注释锚点
 
     // ===== 手动搜索 / 导入 / 保存本地歌词回调 =====
     val importFileLauncher = rememberLauncherForActivityResult(
@@ -337,8 +345,21 @@ fun LyricsOverlay(
 
     // 开关或导入/删除版本进 key：任何改动回到歌词页都会即时同步
     LaunchedEffect(song.id, song.uri, onlineEnabled, apiBase, convertT2S, neteaseFill, lyricsRev) {
-        loading = true
-        val loaded = LyricsRepository.load(
+        val peeked = LyricsRepository.peek(
+            songId = song.id,
+            title = song.title,
+            artist = song.artist,
+            apiBase = apiBase,
+            convertToSimplified = convertT2S,
+            remoteSource = song.source
+        )
+        if (peeked != null) {
+            result = peeked
+            loading = false
+        } else {
+            loading = true
+        }
+        val loaded = peeked ?: LyricsRepository.load(
             context = context,
             songId = song.id,
             uri = song.uri,
@@ -366,17 +387,26 @@ fun LyricsOverlay(
 
     val lyrics = result?.lyrics
 
-    // 封面：背景玻璃和「歌词自动适配背景」用的是同一张图，所以在这里加载一次往下传。
-    // 早先这张图是 GlassBackdrop 自己在内部加载的，外面拿不到，也就没法据它算歌词颜色。
-    var art by remember(song.id) { mutableStateOf<ImageBitmap?>(null) }
+    // 封面：先同步命中内存缓存（0ms），杜绝滑入歌词页中途才异步出图触发二次重组
+    val lyricCoverKey = remember(song.title, song.artist) { OnlineCover.keyOf(song.title, song.artist) }
+    var art by remember(song.id) {
+        mutableStateOf<ImageBitmap?>(
+            ArtworkLoader.peekSelected(song.albumId, 512, song.uri, song.id)
+                ?: ArtworkLoader.peekSelected(song.albumId, 900, song.uri, song.id)
+                ?: ArtworkLoader.online(song.id)
+                ?: ArtworkLoader.peekAny(song.albumId, 320, song.uri, lyricCoverKey)
+                ?: ArtworkLoader.peekAny(song.albumId, 512, song.uri, lyricCoverKey)
+        )
+    }
     LaunchedEffect(song.albumId, song.id, song.title, song.artist) {
-        art = ArtworkLoader.load(
+        val loaded = ArtworkLoader.load(
             context = context,
             albumId = song.albumId,
             sizePx = 320,
             sourceUri = song.uri,
-            coverKey = OnlineCover.keyOf(song.title, song.artist)
+            coverKey = lyricCoverKey
         ) ?: ArtworkLoader.online(song.id)
+        if (loaded != null) art = loaded
     }
 
     // 封面的分段平均色。像素读取放在后台线程、只在换图时算一次 ——
@@ -453,6 +483,8 @@ fun LyricsOverlay(
         Column(Modifier.fillMaxSize()) {
 
             // ---- 顶栏 ----
+            val topBarIconSize by rememberTopBarIconSize(prefs)
+            val topBarIconDp = topBarIconSize.actionIconDp.dp
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -479,7 +511,7 @@ fun LyricsOverlay(
                         showSearch = next
                         if (next) showAppearance = false
                     },
-                    iconSize = 19.dp,
+                    iconSize = topBarIconDp,
                     tint = if (showSearch) (inkPalette?.accentLine ?: skin.accent) else (inkPalette?.topChromeTint ?: skin.textDim)
                 )
                 // 外观：背景玻璃 + 字号 + 简繁，**合并成一个入口**。
@@ -502,7 +534,7 @@ fun LyricsOverlay(
                         showAppearance = next
                         if (next) showSearch = false
                     },
-                    iconSize = 19.dp,
+                    iconSize = topBarIconDp,
                     tint = if (showAppearance) (inkPalette?.accentLine ?: skin.accent) else (inkPalette?.topChromeTint ?: skin.textDim)
                 )
             }
@@ -566,11 +598,14 @@ fun LyricsOverlay(
                     }
 
                     lyrics is Lyrics.Synced -> {
-                        val positionMs = positionMsProvider()
+                        val lyricPosProvider = remember(positionMsProvider, offsetMs) {
+                            { positionMsProvider() - offsetMs }
+                        }
                         when (style) {
                         LyricStyle.CLASSIC -> SyncedLyrics(
                             lines = lyrics.lines,
-                            positionMs = positionMs - offsetMs,
+                            positionMs = 0L,
+                            positionMsProvider = lyricPosProvider,
                             isPlaying = isPlaying,
                             fontSizeSp = fontSize,
                             onSeek = seekFromLyric,
@@ -582,7 +617,7 @@ fun LyricsOverlay(
                         LyricStyle.VERTICAL -> VerticalSyncedLyrics(
                             lines = lyrics.lines,
                             song = song,
-                            positionMs = positionMs - offsetMs,
+                            positionMs = lyricPosProvider(),
                             durationMs = (song.durationMs - offsetMs).coerceAtLeast(0L),
                             timelineOffsetMs = offsetMs,
                             isPlaying = isPlaying,
@@ -600,7 +635,8 @@ fun LyricsOverlay(
                                 art = art,
                                 variant = inkVariant,
                                 palette = inkPalette,
-                                positionMs = positionMs - offsetMs,
+                                positionMs = 0L,
+                                positionMsProvider = lyricPosProvider,
                                 durationMs = (song.durationMs - offsetMs).coerceAtLeast(0L),
                                 timelineOffsetMs = offsetMs,
                                 isPlaying = isPlaying,
@@ -625,7 +661,7 @@ fun LyricsOverlay(
                         else -> FullscreenThemedLyrics(
                             style = style,
                             lines = lyrics.lines,
-                            positionMs = positionMs - offsetMs,
+                            positionMs = lyricPosProvider(),
                             durationMs = (song.durationMs - offsetMs).coerceAtLeast(0L),
                             timelineOffsetMs = offsetMs,
                             isPlaying = isPlaying,
@@ -1570,12 +1606,14 @@ internal fun rememberSmoothPosition(
     positionMs: Long,
     isPlaying: Boolean,
     enabled: Boolean = true,
-    alignmentKey: Any? = null
+    alignmentKey: Any? = null,
+    stepMs: Long = 33L
 ): LongState {
     // A user-adjusted offset must realign even when it is smaller than the polling interval.
     val smooth = remember(alignmentKey) { mutableLongStateOf(positionMs) }
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
-    LaunchedEffect(positionMs, isPlaying, enabled, smooth, lifecycleOwner) {
+    val clampedStepMs = stepMs.coerceIn(16L, 100L)
+    LaunchedEffect(positionMs, isPlaying, enabled, smooth, lifecycleOwner, clampedStepMs) {
         val prev = smooth.longValue
         val jump = positionMs - prev
         // 正常 200ms 刷新之间保持单调；点击跳行或手动 seek（即使只差几百毫秒）立即生效
@@ -1586,16 +1624,70 @@ internal fun rememberSmoothPosition(
         }
         // 普通 LRC（整份文件都没有逐字片段）不需要逐帧推进，省掉这个循环
         if (!isPlaying || !enabled) return@LaunchedEffect
-        // 节流至 ~30fps（33ms）并绑定前台 RESUMED 生命周期：
+        // 节流至目标步长（默认 33ms ≈ 30fps）并绑定前台 RESUMED 生命周期：
         // - 息屏/退后台即刻 0fps 休眠；
-        // - 不再以 120Hz 唤醒 Choreographer，释放系统 LTPO 低刷省电，同时保持逐字晕墨肉眼丝滑。
+        // - 不再以 120Hz 唤醒 Choreographer，同时保持逐字晕墨肉眼丝滑。
         lifecycleOwner.lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
             var lastMs = android.os.SystemClock.uptimeMillis()
             while (true) {
-                delay(33L)
+                delay(clampedStepMs)
                 val nowMs = android.os.SystemClock.uptimeMillis()
                 smooth.longValue += (nowMs - lastMs).coerceIn(0L, 120L)
                 lastMs = nowMs
+            }
+        }
+    }
+    return smooth
+}
+
+/**
+ * 回调式单协程平滑播放进度源：
+ * - 接收 [positionMsProvider] 而非把高频跳动的 `positionMs` 放进组合参数，彻底根除播放页/歌词页每秒 5 次
+ *   整页重组与 `LaunchedEffect` 反复取消/重建协程的开销；
+ * - 内部按单条长生命周期协程平滑外推并与真实进度无漂移对齐（支持手动 seek、切歌与偏移即时响应）；
+ * - 绑定前台 RESUMED 生命周期：息屏或退后台即刻 0fps 休眠。
+ */
+@Composable
+internal fun rememberSmoothPositionProvider(
+    positionMsProvider: () -> Long,
+    isPlaying: Boolean,
+    enabled: Boolean = true,
+    alignmentKey: Any? = null,
+    stepMs: Long = 33L
+): LongState {
+    val latestProvider by rememberUpdatedState(positionMsProvider)
+    val smooth = remember(alignmentKey) { mutableLongStateOf(latestProvider()) }
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    val clampedStepMs = stepMs.coerceIn(16L, 100L)
+    LaunchedEffect(isPlaying, enabled, smooth, lifecycleOwner, clampedStepMs) {
+        smooth.longValue = latestProvider()
+        lifecycleOwner.lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
+            if (!isPlaying || !enabled) {
+                snapshotFlow { latestProvider() }.collect { pos ->
+                    smooth.longValue = pos
+                }
+            } else {
+                var lastAnchor = latestProvider()
+                smooth.longValue = lastAnchor
+                var lastMs = android.os.SystemClock.uptimeMillis()
+                while (true) {
+                    delay(clampedStepMs)
+                    val nowMs = android.os.SystemClock.uptimeMillis()
+                    val dt = (nowMs - lastMs).coerceIn(0L, 120L)
+                    lastMs = nowMs
+                    var next = smooth.longValue + dt
+                    val anchor = latestProvider()
+                    if (anchor != lastAnchor) {
+                        lastAnchor = anchor
+                        val jump = anchor - next
+                        next = if (jump in -180L..320L) {
+                            maxOf(next, anchor)
+                        } else {
+                            anchor
+                        }
+                    }
+                    smooth.longValue = next
+                }
             }
         }
     }
@@ -1827,6 +1919,22 @@ fun InlineLyrics(
 }
 
 @Composable
+internal fun rememberTopBarIconSize(prefs: Prefs): MutableState<com.sonance.player.data.TopBarIconSize> {
+    val size = remember(prefs) { mutableStateOf(prefs.topBarIconSize) }
+    DisposableEffect(prefs) {
+        size.value = prefs.topBarIconSize
+        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == null || Prefs.isTopBarIconSizeKey(key)) {
+                size.value = prefs.topBarIconSize
+            }
+        }
+        prefs.registerChangeListener(listener)
+        onDispose { prefs.unregisterChangeListener(listener) }
+    }
+    return size
+}
+
+@Composable
 internal fun rememberPlayerCoverLyricFontSp(prefs: Prefs): MutableState<Int> {
     val sizeSp = remember(prefs) { mutableIntStateOf(prefs.playerCoverLyricFontSizeSp) }
     DisposableEffect(prefs) {
@@ -1945,7 +2053,7 @@ private const val SCROLL_HAPTIC_WINDOW_MS = 1_500L
 @Composable
 internal fun SyncedLyrics(
     lines: List<LyricLine>,
-    positionMs: Long,
+    positionMs: Long = 0L,
     isPlaying: Boolean,
     fontSizeSp: Int,
     onSeek: (Long) -> Unit,
@@ -1972,19 +2080,32 @@ internal fun SyncedLyrics(
     seekEnabled: Boolean = true,
     timelineOffsetMs: Long = 0L,
     scrollHaptic: Boolean = true,
-    binaryPalette: BinaryLyricPalette? = null
+    binaryPalette: BinaryLyricPalette? = null,
+    positionMsProvider: (() -> Long)? = null
 ) {
     val skin = LocalSkin.current
     val density = LocalDensity.current
     val context = LocalContext.current
     val listState = rememberLazyListState()
-    val current = remember(positionMs, lines) { lines.indexAt(positionMs) }
-    val smoothPos = rememberSmoothPosition(
-        positionMs,
-        isPlaying,
-        enabled = remember(lines) { lines.any { it.segments != null } },
-        alignmentKey = timelineOffsetMs
-    )
+    val hasSegments = remember(lines) { lines.any { it.segments != null } }
+    val smoothPos = if (positionMsProvider != null) {
+        rememberSmoothPositionProvider(
+            positionMsProvider = positionMsProvider,
+            isPlaying = isPlaying,
+            enabled = hasSegments,
+            alignmentKey = timelineOffsetMs
+        )
+    } else {
+        rememberSmoothPosition(
+            positionMs,
+            isPlaying,
+            enabled = hasSegments,
+            alignmentKey = timelineOffsetMs
+        )
+    }
+    val current by remember(lines, smoothPos) {
+        androidx.compose.runtime.derivedStateOf { lines.indexAt(smoothPos.longValue) }
+    }
 
     val scope = rememberCoroutineScope()
     var pendingSeek by remember { mutableStateOf<Pair<Int, Long>?>(null) }
@@ -1997,7 +2118,7 @@ internal fun SyncedLyrics(
     }
 
     val lastTouch = remember { longArrayOf(0L) }
-    val needsReturn = remember { booleanArrayOf(false) }
+    val returnJob = remember { arrayOfNulls<kotlinx.coroutines.Job>(1) }
     val latestCurrent by rememberUpdatedState(effectiveCurrent)
     val latestScrollHaptic by rememberUpdatedState(scrollHaptic)
 
@@ -2008,15 +2129,23 @@ internal fun SyncedLyrics(
         runCatching { listState.animateScrollToItem(effectiveCurrent) }
     }
 
-    // 5 秒到点自动回位。只靠 LaunchedEffect(current) 的话，暂停或当前句很长时
-    // 用户会一直停在翻到的地方；这里每 200ms 检查一次，满 5 秒且列表已停稳就回去。
-    LaunchedEffect(listState) {
-        while (true) {
-            delay(200)
-            if (!needsReturn[0] || listState.isScrollInProgress) continue
-            if (android.os.SystemClock.uptimeMillis() - lastTouch[0] < LYRIC_SCROLL_HOLD_MS) continue
-            needsReturn[0] = false
-            if (latestCurrent >= 0) runCatching { listState.animateScrollToItem(latestCurrent) }
+    // 按需定时回位：仅在用户触摸翻阅后启动一次性 5 秒倒计时，平时 0 轮询唤醒
+    fun scheduleAutoReturn() {
+        returnJob[0]?.cancel()
+        returnJob[0] = scope.launch {
+            while (true) {
+                val remain = LYRIC_SCROLL_HOLD_MS - (android.os.SystemClock.uptimeMillis() - lastTouch[0])
+                if (remain > 0L) {
+                    delay(remain)
+                }
+                if (listState.isScrollInProgress) {
+                    delay(200L)
+                    continue
+                }
+                if (android.os.SystemClock.uptimeMillis() - lastTouch[0] < LYRIC_SCROLL_HOLD_MS) continue
+                if (latestCurrent >= 0) runCatching { listState.animateScrollToItem(latestCurrent) }
+                break
+            }
         }
     }
 
@@ -2049,7 +2178,7 @@ internal fun SyncedLyrics(
                                 val e = awaitPointerEvent(PointerEventPass.Initial)
                                 if (e.changes.any { it.pressed }) {
                                     lastTouch[0] = android.os.SystemClock.uptimeMillis()
-                                    needsReturn[0] = true
+                                    scheduleAutoReturn()
                                 }
                             }
                         }
@@ -2134,7 +2263,7 @@ internal fun SyncedLyrics(
                                     .clip(RoundedCornerShape(8.dp))
                                     .clickable {
                                         lastTouch[0] = 0L
-                                        needsReturn[0] = false
+                                        returnJob[0]?.cancel()
                                         pendingSeek = index to android.os.SystemClock.uptimeMillis()
                                         onSeek(line.timeMs)
                                         scope.launch { runCatching { listState.animateScrollToItem(index) } }
@@ -2406,15 +2535,21 @@ private fun EmptyLyrics(song: Song, onlineEnabled: Boolean, onManualSearch: () -
                 color = skin.text,
                 textAlign = TextAlign.Center
             )
+            val needAllFilesForSidecar = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R &&
+                song.isLocal &&
+                !com.sonance.player.data.SidecarAssetResolver.hasAllFilesAccess()
             Text(
                 if (onlineEnabled) {
-                    "已尝试：① 文件内嵌歌词（ID3 USLT / FLAC LYRICS / M4A ©lyr）\n" +
+                    "已尝试：① 文件内嵌与同文件夹歌词\n" +
                         "② 在线歌词接口（LrcAPI）\n" +
-                        "歌名/歌手标签不准的话，可以手动填一次。"
+                        if (needAllFilesForSidecar) "同文件夹 .lrc 歌词需开启「所有文件访问」权限才能读取。" else "歌名/歌手标签不准的话，可以手动填一次。"
                 } else {
-                    "歌词从音频文件里直接读取（ID3 的 USLT、FLAC 的 LYRICS、M4A 的 ©lyr）。\n" +
-                        "纯本地解析，不联网、不上传。\n" +
-                        "想要联网补歌词，可以到「设置 → 歌词」里打开在线歌词。"
+                    "支持直接读取音频内嵌歌词及同文件夹下的同名 .lrc 歌词。\n" +
+                        if (needAllFilesForSidecar) {
+                            "Android 11+ 读取同文件夹 .lrc 需开启「所有文件访问」权限，授权后即自动匹配。"
+                        } else {
+                            "纯本地解析，不联网、不上传。想要联网补歌词，可到「设置 → 歌词」打开在线歌词。"
+                        }
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = skin.textMuted,
@@ -2431,6 +2566,19 @@ private fun EmptyLyrics(song: Song, onlineEnabled: Boolean, onManualSearch: () -
                     onClick = {
                         val base = Prefs(context).lyricsApiBase
                         LyricsRepository.forget(context, song.title, song.artist, base)
+                    },
+                    filled = false
+                )
+            }
+            if (needAllFilesForSidecar) {
+                PillButton(
+                    label = "授权读取同文件夹歌词",
+                    onClick = {
+                        runCatching {
+                            context.startActivity(
+                                com.sonance.player.data.SidecarAssetResolver.createAllFilesAccessIntent(context)
+                            )
+                        }
                     },
                     filled = false
                 )

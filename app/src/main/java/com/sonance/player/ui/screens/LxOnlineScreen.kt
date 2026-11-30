@@ -334,7 +334,7 @@ fun LxOnlineScreen(
         }
         LxTrackActionDialog(
             track = pendingTrack,
-            downloaded = vm.isLxTrackDownloaded(currentPlatform.id, pendingTrack.remoteId),
+            downloaded = vm.isLxTrackDownloaded(currentPlatform.id, pendingTrack),
             onPlayNow = {
                 actionTrack = null
                 vm.playLxTrackAt(vm.lxSongResults, trackIndex, currentPlatform.id)
@@ -784,7 +784,7 @@ private fun LxSongSearchBody(
                     track = track,
                     thumbUrl = track.coverUrl,
                     sourceLabel = platform.shortLabel,
-                    downloaded = vm.isLxTrackDownloaded(platform.id, track.remoteId),
+                    downloaded = vm.isLxTrackDownloaded(platform.id, track),
                     isCurrent = playerState.mediaId == songId,
                     isPlaying = playerState.isPlaying,
                     onLongClick = { onLongClickTrack(track) },

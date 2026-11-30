@@ -345,6 +345,11 @@ class Prefs(context: Context) {
         get() = sp.getString(KEY_TOP_BAR_ICON_MODE, "icons") ?: "icons"
         set(v) = sp.edit().putString(KEY_TOP_BAR_ICON_MODE, if (v == "menu") "menu" else "icons").apply()
 
+    /** 顶栏图标大小（小 / 中 / 大，默认小；仅影响列表页右上角、播放页顶栏、歌词页右上角、律动柱页右上角）。 */
+    var topBarIconSize: TopBarIconSize
+        get() = TopBarIconSize.fromId(sp.getString(KEY_TOP_BAR_ICON_SIZE, null))
+        set(v) = sp.edit().putString(KEY_TOP_BAR_ICON_SIZE, v.id).apply()
+
     /** 三图标模式下是否显示「视图切换」图标（默认开）。设置图标恒显，不受此开关影响。 */
     var showViewIcon: Boolean
         get() = sp.getBoolean(KEY_SHOW_VIEW_ICON, true)
@@ -584,6 +589,11 @@ class Prefs(context: Context) {
     var inkPlayerShowLyrics: Boolean
         get() = sp.getBoolean(KEY_INK_PLAYER_SHOW_LYRICS, true)
         set(v) = sp.edit().putBoolean(KEY_INK_PLAYER_SHOW_LYRICS, v).apply()
+
+    /** 「宣纸诗画」平板横屏右栏歌词排版对齐（左齐长卷 / 居中雅正），完全独立于手机全屏歌词三种模式 */
+    var inkTabletLyricAlign: InkTabletLyricAlign
+        get() = InkTabletLyricAlign.fromId(sp.getString(KEY_INK_TABLET_LYRIC_ALIGN, null))
+        set(v) = sp.edit().putString(KEY_INK_TABLET_LYRIC_ALIGN, v.id).apply()
 
     /** 「宣纸诗画」播放主界面专属切歌动效（展卷墨雾 / 翻笺轻揭 / 云岚化景） */
     var inkSwitchMotion: InkSwitchMotion
@@ -1977,6 +1987,8 @@ class Prefs(context: Context) {
         private const val KEY_OPEN_PLAYER_ON_LAUNCH = "open_player_on_launch"
         private const val KEY_PAGER_TABS = "pager_tab_ids"
         private const val KEY_TOP_BAR_ICON_MODE = "top_bar_icon_mode"
+        private const val KEY_TOP_BAR_ICON_SIZE = "top_bar_icon_size"
+        fun isTopBarIconSizeKey(key: String?): Boolean = key == KEY_TOP_BAR_ICON_SIZE
         private const val KEY_SHOW_VIEW_ICON = "show_view_icon"
         private const val KEY_SHOW_ONLINE_ICON = "show_online_icon"
         private const val KEY_SHOW_PLAY_MODE_ICON = "show_play_mode_icon"
@@ -2060,6 +2072,7 @@ class Prefs(context: Context) {
         private const val KEY_LYRICS_INK_VARIANT = "lyrics_ink_variant"
         private const val KEY_LYRICS_INK_PAPER = "lyrics_ink_paper"
         private const val KEY_INK_PLAYER_SHOW_LYRICS = "ink_player_show_lyrics"
+        private const val KEY_INK_TABLET_LYRIC_ALIGN = "ink_tablet_lyric_align"
         private const val KEY_INK_SWITCH_MOTION = "ink_switch_motion"
         private const val KEY_APP_KEEP_SCREEN_ON = "app_keep_screen_on"
         private const val KEY_PLAYER_COVER_LYRIC_FONT = "player_cover_lyric_font_sp"
@@ -2069,6 +2082,7 @@ class Prefs(context: Context) {
         const val DEFAULT_PLAYER_COVER_LYRIC_FONT = 17
 
         fun isPlayerCoverLyricFontKey(key: String?): Boolean = key == KEY_PLAYER_COVER_LYRIC_FONT
+        fun isInkTabletLyricAlignKey(key: String?): Boolean = key == KEY_INK_TABLET_LYRIC_ALIGN
         private const val KEY_LYRICS_PLAYBAR = "lyrics_playbar"
         private const val KEY_LYRICS_PLAYBAR_STYLE = "lyrics_playbar_style"
         private const val KEY_LYRICS_OFFSETS = "lyrics_offsets"

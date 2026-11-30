@@ -106,6 +106,28 @@ class LxRuntime(private val context: Context) {
 
     @Volatile
     private var webView: WebView? = null
+    private var webViewPaused: Boolean = false
+    private val idlePauseRunnable = Runnable {
+        if (pendingCalls.isEmpty() && pendingInits.isEmpty() && !webViewPaused) {
+            runCatching { webView?.onPause() }
+            webViewPaused = true
+        }
+    }
+
+    private fun resumeWebViewOnMainLocked(wv: WebView) {
+        mainHandler.removeCallbacks(idlePauseRunnable)
+        if (webViewPaused) {
+            runCatching { wv.onResume() }
+            webViewPaused = false
+        }
+    }
+
+    private fun scheduleIdlePause() {
+        mainHandler.removeCallbacks(idlePauseRunnable)
+        if (pendingCalls.isEmpty() && pendingInits.isEmpty()) {
+            mainHandler.postDelayed(idlePauseRunnable, 3_000L)
+        }
+    }
 
     @Volatile
     private var loadedScriptId: String? = null
@@ -151,6 +173,7 @@ class LxRuntime(private val context: Context) {
         mainHandler.post {
             try {
                 val wv = getOrCreateWebViewLocked()
+                resumeWebViewOnMainLocked(wv)
                 wv.webViewClient = object : WebViewClient() {
                     override fun onPageFinished(view: WebView?, url: String?) {
                         if (!pageReady.isCompleted) pageReady.complete(Unit)
@@ -417,6 +440,7 @@ class LxRuntime(private val context: Context) {
                         Result.failure(IllegalStateException("洛雪运行时尚未初始化"))
                     )
                 } else {
+                    resumeWebViewOnMainLocked(wv)
                     wv.evaluateJavascript(js, null)
                 }
             }
@@ -425,6 +449,7 @@ class LxRuntime(private val context: Context) {
             Result.failure(t)
         } finally {
             pendingCalls.remove(callId)
+            scheduleIdlePause()
         }
     }
 
@@ -450,6 +475,7 @@ class LxRuntime(private val context: Context) {
             if (wv == null) {
                 done.complete("WebView 未就绪")
             } else {
+                resumeWebViewOnMainLocked(wv)
                 wv.evaluateJavascript(js) { _ ->
                     if (!done.isCompleted) done.complete(null)
                 }

@@ -87,8 +87,8 @@ fun LxSheetDetailScreen(
         if (selectedIds.isEmpty()) emptyList()
         else tracks.filter { it.remoteId in selectedIds }
     }
-    val selectedDownloadable = remember(selectedTracks, vm.playlistDownloadDone) {
-        selectedTracks.count { it.playable && !vm.isLxTrackDownloaded(target.platform, it.remoteId) }
+    val selectedDownloadable = remember(selectedTracks, vm.playlistDownloadDone, vm.songs) {
+        selectedTracks.count { it.playable && !vm.isLxTrackDownloaded(target.platform, it) }
     }
 
     Column(modifier = modifier.fillMaxSize()) {
@@ -177,7 +177,7 @@ fun LxSheetDetailScreen(
                             track = track,
                             thumbUrl = track.coverUrl,
                             sourceLabel = sourceLabel,
-                            downloaded = vm.isLxTrackDownloaded(target.platform, track.remoteId),
+                            downloaded = vm.isLxTrackDownloaded(target.platform, track),
                             isCurrent = playerState.mediaId == songId,
                             isPlaying = playerState.isPlaying,
                             selectionMode = selectionMode,
@@ -219,7 +219,7 @@ fun LxSheetDetailScreen(
         }
         LxTrackActionDialog(
             track = pendingTrack,
-            downloaded = vm.isLxTrackDownloaded(target.platform, pendingTrack.remoteId),
+            downloaded = vm.isLxTrackDownloaded(target.platform, pendingTrack),
             onPlayNow = {
                 actionTrack = null
                 vm.playLxTrackAt(vm.lxDetailTracks, index, target.platform)

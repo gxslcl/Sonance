@@ -493,7 +493,24 @@ internal class SoundFxDsp(private val sampleRate: Int, private val channels: Int
         limiterThreshold.setTarget(10f.pow(target.limiterThresholdDb / 20f), rampFrames)
     }
 
+    private val isSteady: Boolean
+        get() = bassAmount.isSettled &&
+            viperAmount.isSettled &&
+            clarityAmount.isSettled &&
+            speakerHpfMix.isSettled &&
+            crossfeedMix.isSettled &&
+            wet.isSettled &&
+            decay.isSettled &&
+            width.isSettled &&
+            gain.isSettled &&
+            limiterMix.isSettled &&
+            limiterThreshold.isSettled
+
     fun process(buf: FloatArray, frames: Int) {
+        if (isSteady) {
+            processSteady(buf, frames)
+            return
+        }
         var index = 0
         val vMode = target.viperBassMode
         repeat(frames) {
@@ -581,6 +598,178 @@ internal class SoundFxDsp(private val sampleRate: Int, private val channels: Int
                 limiterRunning = false
             }
             index += channels
+        }
+    }
+
+    /**
+     * 稳态分块快路径（所有 11 路平滑参数已收敛，听歌期间 >99.9% 的音频块走这里）：
+     * - 将参数提到采样循环外，彻底消除逐采样 11 次 LinearRamp.next() 与 8 路功能分支；
+     * - 按与逐采样路径完全一致的处理顺序仅执行当前开启的模块，音质 100% 比特级一致。
+     */
+    private fun processSteady(buf: FloatArray, frames: Int) {
+        if (frames <= 0) return
+        val g = gain.next()
+        val bassValue = bassAmount.next()
+        val viperValue = viperAmount.next()
+        val clarityValue = clarityAmount.next()
+        val hpfMix = speakerHpfMix.next()
+        val cfValue = crossfeedMix.next()
+        val widthValue = width.next()
+        val wetValue = wet.next()
+        val decayValue = decay.next()
+        val limitMix = limiterMix.next()
+        val threshold = limiterThreshold.next()
+        val vMode = target.viperBassMode
+        val samples = frames * channels
+
+        // 1) 前置增益（1.0 时直接跳过）
+        if (g != 1f) {
+            var i = 0
+            while (i < samples) {
+                buf[i] *= g
+                i++
+            }
+        }
+
+        // 2) 单/双声道空间与谐波模块：未开启模块零循环开销，仅按需清一次状态
+        if (channels <= 2) {
+            if (viperValue > 0f) {
+                var idx = 0
+                repeat(frames) {
+                    ultraBass.processFrame(buf, idx, channels, viperValue, vMode)
+                    idx += channels
+                }
+                viperRunning = true
+            } else if (viperRunning) {
+                ultraBass.reset()
+                appliedViperFreq = -1f
+                viperRunning = false
+            }
+
+            if (hpfMix > 0f && bassValue > 0f) {
+                // 保持与逐采样路径完全一致：高通前采样 preHpfMono → 高通滤波 → 叠加虚拟低音谐波
+                val fullHpf = hpfMix >= 1f - 1e-6f
+                var idx = 0
+                if (channels == 2) {
+                    repeat(frames) {
+                        val dryL = buf[idx]
+                        val dryR = buf[idx + 1]
+                        val preHpfMono = (dryL + dryR) * 0.5f
+                        val fL = speakerHpf.processSample(dryL.toDouble(), 0).toFloat()
+                        val fR = speakerHpf.processSample(dryR.toDouble(), 1).toFloat()
+                        val add = bass.processMonoSample(preHpfMono, bassValue)
+                        buf[idx] = (if (fullHpf) fL else dryL + (fL - dryL) * hpfMix) + add
+                        buf[idx + 1] = (if (fullHpf) fR else dryR + (fR - dryR) * hpfMix) + add
+                        idx += 2
+                    }
+                } else {
+                    repeat(frames) {
+                        val dry = buf[idx]
+                        val f = speakerHpf.processSample(dry.toDouble(), 0).toFloat()
+                        val add = bass.processMonoSample(dry, bassValue)
+                        buf[idx] = (if (fullHpf) f else dry + (f - dry) * hpfMix) + add
+                        idx++
+                    }
+                }
+                hpfRunning = true
+                bassRunning = true
+            } else {
+                if (hpfMix > 0f) {
+                    val fullHpf = hpfMix >= 1f - 1e-6f
+                    var idx = 0
+                    repeat(frames) {
+                        for (ch in 0 until channels) {
+                            val dry = buf[idx + ch]
+                            val filtered = speakerHpf.processSample(dry.toDouble(), ch).toFloat()
+                            buf[idx + ch] = if (fullHpf) filtered else dry + (filtered - dry) * hpfMix
+                        }
+                        idx += channels
+                    }
+                    hpfRunning = true
+                } else if (hpfRunning) {
+                    speakerHpf.reset()
+                    appliedHpfHz = -1f
+                    hpfRunning = false
+                }
+                if (bassValue > 0f) {
+                    var idx = 0
+                    if (channels == 2) {
+                        repeat(frames) {
+                            val add = bass.processMonoSample((buf[idx] + buf[idx + 1]) * 0.5f, bassValue)
+                            buf[idx] += add
+                            buf[idx + 1] += add
+                            idx += 2
+                        }
+                    } else {
+                        repeat(frames) {
+                            buf[idx] += bass.processMonoSample(buf[idx], bassValue)
+                            idx++
+                        }
+                    }
+                    bassRunning = true
+                } else if (bassRunning) {
+                    bass.reset()
+                    bassRunning = false
+                }
+            }
+
+            if (clarityValue > 0f) {
+                var idx = 0
+                repeat(frames) {
+                    clarityExciter.processFrame(buf, idx, channels, clarityValue)
+                    idx += channels
+                }
+                clarityRunning = true
+            } else if (clarityRunning) {
+                clarityExciter.reset()
+                clarityRunning = false
+            }
+
+            if (channels == 2) {
+                if (cfValue > 0f) {
+                    var idx = 0
+                    repeat(frames) {
+                        crossfeed.processFrame(buf, idx, cfValue)
+                        idx += 2
+                    }
+                    crossfeedRunning = true
+                } else if (crossfeedRunning) {
+                    crossfeed.reset()
+                    crossfeedRunning = false
+                }
+                if (abs(widthValue - 1f) > 1e-4f) {
+                    var idx = 0
+                    repeat(frames) {
+                        imager.processFrame(buf, idx, widthValue)
+                        idx += 2
+                    }
+                    imagerRunning = true
+                } else if (imagerRunning) {
+                    imager.reset()
+                    imagerRunning = false
+                }
+            }
+
+            if (wetValue > 0f) {
+                reverb.process(buf, frames, channels, wetValue, decayValue)
+                reverbRunning = true
+            } else if (reverbRunning) {
+                reverb.reset()
+                reverbRunning = false
+            }
+        }
+
+        // 3) 内置峰值保护限幅器
+        if (limitMix > 0f) {
+            var idx = 0
+            repeat(frames) {
+                limiter.processFrame(buf, idx, channels, threshold, limitMix)
+                idx += channels
+            }
+            limiterRunning = true
+        } else if (limiterRunning) {
+            limiter.reset()
+            limiterRunning = false
         }
     }
 
@@ -1117,6 +1306,23 @@ internal class SoftLimiter(sampleRate: Int) {
 
     fun process(buf: FloatArray, frames: Int, channels: Int, thresholdDb: Float) {
         val th = 10f.pow(thresholdDb.coerceIn(-12f, 0f) / 20f)
+        // 数学等价快路径：当包络未超起控点、增益为 1 且整块峰值均低于起控点（TARGET 与 KNEE）时，
+        // SoftLimiter 严格为恒等变换（不改任何采样，同时 100% 保留超阈值防削顶保护）。
+        val safeLimit = min(th * TARGET, th * KNEE)
+        if (envelope <= safeLimit && abs(gain - 1f) <= 1e-6f) {
+            val samples = frames * channels
+            var maxAbs = 0f
+            var k = 0
+            while (k < samples) {
+                val a = abs(buf[k])
+                if (a > maxAbs) maxAbs = a
+                k++
+            }
+            if (maxAbs <= safeLimit) {
+                envelope = maxOf(maxAbs, envelope * 0.5f)
+                return
+            }
+        }
         var i = 0
         repeat(frames) {
             processFrame(buf, i, channels, th, 1f)

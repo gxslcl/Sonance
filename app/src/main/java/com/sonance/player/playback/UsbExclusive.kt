@@ -44,6 +44,23 @@ object UsbExclusive {
     @Volatile
     var onStateChanged: ((Boolean) -> Unit)? = null
 
+    /**
+     * 通知 PlaybackService 同步真全局独占运行态：
+     * - active: 是否处于 USB 独占生效状态；
+     * - device: 当前锁定的 USB DAC 设备（用于 ExoPlayer.setPreferredAudioDevice）；
+     * - forceRebuildTrack: 开关切换或格式重协商后重建 AudioTrack，确保系统 AudioFlinger 立刻切入 BIT_PERFECT 独占通道。
+     */
+    @Volatile
+    var onExclusiveRuntimeChanged: ((active: Boolean, device: AudioDeviceInfo?, forceRebuildTrack: Boolean) -> Unit)? = null
+
+    fun isActive(): Boolean = synchronized(lock) { appliedDeviceId != -1 }
+
+    fun activeDevice(context: Context): AudioDeviceInfo? = synchronized(lock) {
+        if (appliedDeviceId == -1) return@synchronized null
+        val am = context.applicationContext.getSystemService(AudioManager::class.java) ?: return@synchronized null
+        am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).firstOrNull { it.id == appliedDeviceId } ?: usbOutput(am)
+    }
+
     /** 当前实际协商出的输出格式（如 "96kHz / 24bit"）；未生效时为 null。供设置页实时显示。 */
     @Volatile
     var outputFormatLabel: String? = null
@@ -90,6 +107,7 @@ object UsbExclusive {
             clearLocked(app)
             prefs.usbExclusiveEnabled = false
             notifyStateChanged(false)
+            notifyRuntimeChanged(active = false, device = null, forceRebuildTrack = true)
             return@synchronized null
         }
         if (Build.VERSION.SDK_INT < 34) return@synchronized "USB 独占需要 Android 14 及以上系统"
@@ -101,10 +119,12 @@ object UsbExclusive {
         if (err != null) {
             prefs.usbExclusiveEnabled = false
             notifyStateChanged(false)
+            notifyRuntimeChanged(active = false, device = null, forceRebuildTrack = false)
             return@synchronized err
         }
         prefs.usbExclusiveEnabled = true
         notifyStateChanged(true)
+        notifyRuntimeChanged(active = true, device = device, forceRebuildTrack = true)
         watchDevicesLocked(app)
         return@synchronized null
     }
@@ -124,7 +144,10 @@ object UsbExclusive {
         val device = usbOutput(am)
         if (device != null) {
             // 若设备刚完成上电枚举期间偶发报错，不立刻粗暴关闭偏好，等待后续音轨或设备回调重协商
-            applyLocked(app, am, device)
+            val err = applyLocked(app, am, device)
+            if (err == null) {
+                notifyRuntimeChanged(active = true, device = device, forceRebuildTrack = false)
+            }
         }
     }
 
@@ -277,7 +300,10 @@ object UsbExclusive {
             val mixer = AudioMixerAttributes.Builder(chosenFormat)
                 .setMixerBehavior(AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT)
                 .build()
-            am.setPreferredMixerAttributes(streamAttributes(), device, mixer)
+            val accepted = am.setPreferredMixerAttributes(streamAttributes(), device, mixer)
+            if (!accepted) {
+                throw IllegalStateException("系统或当前 USB 设备拒绝了 bit-perfect 独占模式")
+            }
             appliedDeviceId = device.id
             appliedSampleRate = chosenFormat.sampleRate
             appliedEncoding = chosenFormat.encoding
@@ -317,7 +343,9 @@ object UsbExclusive {
                     pendingUnplugCheck = null
                     if (Prefs(app).usbExclusiveEnabled) {
                         val dev = usbOutput(am)
-                        if (dev != null) applyLocked(app, am, dev)
+                        if (dev != null && applyLocked(app, am, dev) == null) {
+                            notifyRuntimeChanged(active = true, device = dev, forceRebuildTrack = true)
+                        }
                     }
                 }
             }
@@ -345,10 +373,13 @@ object UsbExclusive {
                             val dev = usbOutput(am)
                             if (dev != null) {
                                 // DAC 只是重枚举（如切采样率），自动恢复独占
-                                applyLocked(app, am, dev)
+                                if (applyLocked(app, am, dev) == null) {
+                                    notifyRuntimeChanged(active = true, device = dev, forceRebuildTrack = false)
+                                }
                             } else {
                                 Prefs(app).usbExclusiveEnabled = false
                                 notifyStateChanged(false)
+                                notifyRuntimeChanged(active = false, device = null, forceRebuildTrack = false)
                             }
                         }
                     }
@@ -369,6 +400,19 @@ object UsbExclusive {
             listener(enabled)
         } else {
             mainHandler.post { listener(enabled) }
+        }
+    }
+
+    private fun notifyRuntimeChanged(
+        active: Boolean,
+        device: AudioDeviceInfo?,
+        forceRebuildTrack: Boolean
+    ) {
+        val listener = onExclusiveRuntimeChanged ?: return
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            listener(active, device, forceRebuildTrack)
+        } else {
+            mainHandler.post { listener(active, device, forceRebuildTrack) }
         }
     }
 

@@ -232,7 +232,7 @@ private val SETTINGS_MODULES = listOf(
         "列表外观 行样式 封面尺寸 显示序号 显示时长 最近页听歌概览卡 听歌概览 概览卡 字母索引 右侧索引 " +
             "滚动条震动 紧凑 卡片 列表"),
     SettingsModule("topBar", SettingsCategory.APPEARANCE, "顶栏与导航",
-        "顶栏 左上角 右上角 应用名称 改名 名称 logo 图标 无 隐藏名称 隐藏图标 三个图标 三点菜单 竖向三点 " +
+        "顶栏 左上角 右上角 应用名称 改名 名称 logo 图标 图标大小 顶栏图标大小 小中大 无 隐藏名称 隐藏图标 三个图标 三点菜单 竖向三点 " +
             "视图图标 在线图标 设置图标 随机播放图标 封面墙"),
     SettingsModule("iconSet", SettingsCategory.APPEARANCE, "应用内图标风格",
         "应用内图标 图标风格 图标 圆润 线性 填充 双色 图标家族"),
@@ -266,7 +266,7 @@ private val SETTINGS_MODULES = listOf(
     SettingsModule("lyOnline", SettingsCategory.LYRICS_COVER, "在线歌词与缓存",
         "在线歌词 LrcAPI 歌词服务地址 自动获取 清除歌词缓存 源 优先级"),
     SettingsModule("cover", SettingsCategory.LYRICS_COVER, "封面补全与缓存",
-        "封面 在线补全封面 自动补全 iTunes 一键补齐全部封面 一键补齐 手动搜索封面 清除封面缓存"),
+        "封面 在线补全封面 自动补全 iTunes 手动搜索封面 清除封面缓存"),
 
     // ---- 五、曲库与在线 ----
     SettingsModule("scan", SettingsCategory.LIBRARY_ONLINE, "本地扫描与过滤规则",
@@ -2185,7 +2185,7 @@ private fun TopBarAndLaunchSection(vm: SonanceViewModel) {
     }
     SettingsSectionCard(
         title = "顶栏与导航",
-        summary = "$modeSummary · $brandSummary",
+        summary = "$modeSummary · 图标${vm.topBarIconSize.label} · $brandSummary",
         icon = SonanceIcons.Layers
     ) {
         SettingsSwitchRow(
@@ -2245,6 +2245,42 @@ private fun TopBarAndLaunchSection(vm: SonanceViewModel) {
                 checked = vm.showOnlineIcon,
                 onCheckedChange = vm::changeShowOnlineIcon
             )
+        }
+
+        // ---- 顶栏图标大小（小 / 中 / 大，默认小）----
+        Spacer(Modifier.height(16.dp))
+        Text("顶栏图标大小", style = MaterialTheme.typography.titleSmall, color = skin.text)
+        Spacer(Modifier.height(2.dp))
+        Text(
+            "调整列表页右上角、播放页顶栏、歌词页右上角与律动柱页右上角的图标尺寸（当前默认小，其它图标不受影响）。",
+            style = MaterialTheme.typography.bodySmall,
+            color = skin.textMuted
+        )
+        Spacer(Modifier.height(10.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            com.sonance.player.data.TopBarIconSize.entries.forEach { option ->
+                val on = vm.topBarIconSize == option
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (on) skin.accentGlow else skin.surface2)
+                        .border(
+                            width = if (on) 1.dp else 0.dp,
+                            color = if (on) skin.accent else Color.Transparent,
+                            shape = RoundedCornerShape(10.dp)
+                        )
+                        .clickable { vm.changeTopBarIconSize(option) }
+                        .padding(vertical = 9.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        option.label,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (on) skin.accent else skin.textMuted
+                    )
+                }
+            }
         }
 
         // ---- 左上角名称与图标 ----
@@ -3716,6 +3752,38 @@ private fun LyricsOnlineSettingsSection(vm: SonanceViewModel) {
         summary = summary,
         icon = SonanceIcons.Cloud
     ) {
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+            val ctx = LocalContext.current
+            var allFilesGranted by remember {
+                mutableStateOf(com.sonance.player.data.SidecarAssetResolver.hasAllFilesAccess())
+            }
+            val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+            DisposableEffect(lifecycleOwner) {
+                val obs = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                    if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                        allFilesGranted = com.sonance.player.data.SidecarAssetResolver.hasAllFilesAccess()
+                    }
+                }
+                lifecycleOwner.lifecycle.addObserver(obs)
+                onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+            }
+            SettingsActionRow(
+                title = "同文件夹 .lrc 歌词读取权限",
+                subtitle = if (allFilesGranted) {
+                    "已授权「所有文件访问」：同文件夹下的同名 .lrc / .yrc / 封面会自动匹配使用"
+                } else {
+                    "Android 11+ 仅有音频权限时系统会隐藏同目录的 .lrc 文件；开启「所有文件访问」后即可自动匹配同文件夹歌词"
+                },
+                onClick = {
+                    runCatching {
+                        ctx.startActivity(com.sonance.player.data.SidecarAssetResolver.createAllFilesAccessIntent(ctx))
+                    }
+                },
+                actionLabel = if (allFilesGranted) "已开启" else "去授权"
+            )
+            Spacer(Modifier.height(10.dp))
+        }
+
         SettingsSwitchRow(
             title = "在线歌词（LrcAPI）",
             subtitle = "本地内嵌歌词找不到时，联网向歌词接口要一份。默认关闭 —— 打开后才会联网，" +
@@ -3809,57 +3877,6 @@ private fun CoverSettingsSection(vm: SonanceViewModel) {
             checked = vm.onlineCoverEnabled,
             onCheckedChange = { vm.changeOnlineCover(it) }
         )
-
-        // ===== 一键补齐全部封面 =====
-        val batch = vm.coverBatch
-        if (batch == null) {
-            SettingsActionRow(
-                title = "一键补齐全部封面",
-                subtitle = "立刻给曲库里所有还缺封面的歌补一张，点一下就开始（不挑网络）。\n" +
-                    "本地内嵌 / 之前下载过的会自动跳过，只补真正缺的那些；" +
-                    "华语歌建议先打开「在线音乐 → 用网易云补全本地歌」，命中率会高很多。",
-                onClick = { vm.fetchAllMissingCovers() },
-                actionLabel = "开始"
-            )
-        } else {
-            Column(Modifier.padding(vertical = 10.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            "正在补齐封面",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = skin.text
-                        )
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            "${batch.done}/${batch.total} · 已补 ${batch.found} 张" +
-                                if (batch.current.isBlank()) "" else " · ${batch.current}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = skin.textMuted,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    Spacer(Modifier.width(10.dp))
-                    Text(
-                        "停止",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = skin.accent,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(20.dp))
-                            .clickable { vm.cancelCoverBatch() }
-                            .padding(horizontal = 10.dp, vertical = 6.dp)
-                    )
-                }
-                Spacer(Modifier.height(8.dp))
-                LinearProgressIndicator(
-                    progress = { (batch.done.toFloat() / batch.total.toFloat()).coerceIn(0f, 1f) },
-                    modifier = Modifier.fillMaxWidth(),
-                    color = skin.accent,
-                    trackColor = skin.surface3
-                )
-            }
-        }
 
         SettingsActionRow(
             title = "手动搜索封面",

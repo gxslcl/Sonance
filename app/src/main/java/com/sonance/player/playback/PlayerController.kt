@@ -136,6 +136,14 @@ class PlayerController(private val context: Context) {
     private val _state = MutableStateFlow(PlayerUiState())
     val state: StateFlow<PlayerUiState> = _state.asStateFlow()
 
+    /**
+     * 独立高频播放进度流（200ms 步进）：
+     * 与 [state] 剥离，使进度推进不再每 200ms 触发根组件树（SonanceApp → Shell）全树重组。
+     */
+    private val _positionMs = MutableStateFlow(0L)
+    val positionMs: StateFlow<Long> = _positionMs.asStateFlow()
+    val currentPositionMs: Long get() = _positionMs.value
+
     /** 歌曲真正开始播放时回调（用于记录最近播放） */
     var onSongStarted: ((Long) -> Unit)? = null
 
@@ -317,12 +325,18 @@ class PlayerController(private val context: Context) {
         if (visible) {
             val c = controller
             if (c != null) {
-                _state.update {
-                    it.copy(
-                        positionMs = c.currentPosition.coerceAtLeast(0L),
-                        durationMs = if (c.duration > 0) c.duration else it.durationMs,
-                        isPlaying = c.isPlaying
-                    )
+                val pos = c.currentPosition.coerceAtLeast(0L)
+                _positionMs.value = pos
+                val dur = if (c.duration > 0) c.duration else _state.value.durationMs
+                val playing = c.isPlaying
+                if (dur != _state.value.durationMs || playing != _state.value.isPlaying) {
+                    _state.update {
+                        it.copy(
+                            positionMs = pos,
+                            durationMs = dur,
+                            isPlaying = playing
+                        )
+                    }
                 }
             }
         }
@@ -342,11 +356,11 @@ class PlayerController(private val context: Context) {
                 while (isActive && uiVisible) {
                     val c = controller ?: break
                     if (!c.isPlaying) break
-                    _state.update {
-                        it.copy(
-                            positionMs = c.currentPosition.coerceAtLeast(0L),
-                            durationMs = if (c.duration > 0) c.duration else it.durationMs
-                        )
+                    val pos = c.currentPosition.coerceAtLeast(0L)
+                    _positionMs.value = pos
+                    val dur = c.duration
+                    if (dur > 0 && dur != _state.value.durationMs) {
+                        _state.update { it.copy(durationMs = dur) }
                     }
                     delay(200)
                 }
@@ -400,7 +414,9 @@ class PlayerController(private val context: Context) {
                 albumId = meta?.extras?.getLong(EXTRA_ALBUM_ID, -1L) ?: -1L,
                 sourceUri = meta?.extras?.getString(EXTRA_URI),
                 durationMs = resolvedDuration,
-                positionMs = if (id != old.mediaId) 0L else player.currentPosition.coerceAtLeast(0L),
+                positionMs = (if (id != old.mediaId) 0L else player.currentPosition.coerceAtLeast(0L)).also {
+                    _positionMs.value = it
+                },
                 shuffle = shuffleState,
                 repeat = resolveSyncRepeat(player),
                 volume = player.volume,
@@ -865,7 +881,7 @@ class PlayerController(private val context: Context) {
                 songs = songs,
                 index = target,
                 autoplay = _state.value.isPlaying,
-                startPositionMs = _state.value.positionMs,
+                startPositionMs = _positionMs.value,
                 notifyStart = false
             )
             return
@@ -939,6 +955,7 @@ class PlayerController(private val context: Context) {
             abLoopEndMs = end
             abLoopMediaId = curId
             c.seekTo(abLoopStartMs)
+            _positionMs.value = abLoopStartMs
             _state.update {
                 it.copy(
                     positionMs = abLoopStartMs,

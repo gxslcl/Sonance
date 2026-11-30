@@ -233,6 +233,34 @@ class PlaybackAudioFocusManagerTest {
     }
 
     @Test
+    fun `usb exclusive mode ignores external audio focus loss and ducking`() {
+        val harness = FakeFocusHost()
+        val gateway = FakeAudioFocusGateway(grantNext = true)
+        val scheduler = FakeScheduler()
+        val mgr = PlaybackAudioFocusManager(harness, gateway, scheduler, initialAllowMixWithOthers = false)
+
+        mgr.setUsbExclusiveActive(true)
+        harness.playWhenReady = true
+        harness.playbackState = Player.STATE_READY
+        mgr.onPlayWhenReadyChanged(true, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
+
+        // 外部应用（视频/短视频/浏览器）抢占焦点：既不暂停也不压低音量
+        mgr.handleAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS)
+        assertTrue(harness.playWhenReady)
+
+        mgr.handleAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)
+        assertTrue(harness.playWhenReady)
+
+        mgr.handleAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK)
+        assertTrue(harness.duckMultipliers.isEmpty())
+
+        // 关闭 USB 独占后恢复正常焦点响应
+        mgr.setUsbExclusiveActive(false)
+        mgr.handleAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS)
+        assertFalse(harness.playWhenReady)
+    }
+
+    @Test
     fun `session wrapper prepares idle player on play and masks gap pause from listeners`() {
         var gapHolding = false
         var explicitPauseCalls = 0

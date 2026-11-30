@@ -571,6 +571,8 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
         val nextRaw = ExternalStoragePaths.addSafTree(prefs.safScanTrees, uriString, label)
         prefs.safScanTrees = nextRaw
         safScanTrees = ExternalStoragePaths.parseSafScanTrees(nextRaw)
+        LyricsRepository.clear()
+        LyricsRepository.revision.value++
         val scopePath = ExternalStoragePaths.safScopePathOf(uriString)
         updateScanScopeSelection(scanScopeSelection + scopePath)
         val pendingEntry = ScanFolderInfo(
@@ -1189,7 +1191,7 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
         // 会把上次存好的进度抹成 0（那一刻播放器还没连上，positionMs 是 0）。
         if (st.mediaId > 0L && !isExternalSongId(st.mediaId)) {
             prefs.lastSongId = st.mediaId
-            prefs.playPositionMs = st.positionMs.coerceAtLeast(0L)
+            prefs.playPositionMs = player.currentPositionMs.coerceAtLeast(0L)
             prefs.lastPlayedOnline = false
             // 现在播的是本地歌，在线那套存档就用不上了 ——
             // 不清的话恢复时会读到一份过期的在线现场，走错分支
@@ -1211,7 +1213,7 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
             // 进度也存下来。以前这里抹成 0，进程被杀后恢复的歌会**从头开始** ——
             // 听到一半切几次后台回来就回到开头，用户感知就是「播放在中断」。
             // 网易云的取流地址支持 Range 请求，恢复时可以直接摆回这个位置。
-            prefs.playPositionMs = st.positionMs.coerceAtLeast(0L)
+            prefs.playPositionMs = player.currentPositionMs.coerceAtLeast(0L)
         }
         if (st.queueIds.isNotEmpty() && !isExternalSongId(st.mediaId) && st.queueIds.none { isExternalSongId(it) }) {
             if (isRemoteSongId(st.mediaId)) {
@@ -1448,11 +1450,12 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
 
     fun onAppForeground() {
         player.setUiVisible(true)
+        flushListenSeconds()
     }
 
     init {
-        // 收听时长记账：只在曲目或播放态变更时按 elapsedRealtime 结算，
-        // 应用在后台暂停 500ms UI 轮询时照常精确计时，暂停态零定时唤醒。
+        // 收听时长记账：只在曲目或播放态变更（以及退后台/回前台）时按 elapsedRealtime 一次性结算写盘，
+        // 后台播放期间 0 定时唤醒、0 周期性磁盘 I/O，统计精度分毫不差。
         viewModelScope.launch {
             player.state
                 .map { st ->
@@ -1462,22 +1465,7 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
                 .distinctUntilChanged()
                 .collect { (id, playing) ->
                     listenClock.onState(id, playing, SystemClock.elapsedRealtime())
-                }
-        }
-        // 仅在真正播放期间每 30 秒落盘一次，暂停时完全挂起等待状态变更。
-        viewModelScope.launch {
-            player.state
-                .map { it.isPlaying }
-                .distinctUntilChanged()
-                .collectLatest { playing ->
-                    if (playing) {
-                        while (isActive) {
-                            delay(30_000)
-                            flushListenSeconds()
-                        }
-                    } else {
-                        flushListenSeconds()
-                    }
+                    flushListenSeconds()
                 }
         }
     }
@@ -2208,8 +2196,8 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
         if (ids.isNotEmpty()) {
             val deletedSongs = songs.filter { it.id in ids }
             if (deletedSongs.isNotEmpty() && sessionDownloadedEntries.isNotEmpty()) {
-                sessionDownloadedEntries = sessionDownloadedEntries.filterValues { meta ->
-                    deletedSongs.none { deleted ->
+                val removedKeys = sessionDownloadedEntries.filterValues { meta ->
+                    deletedSongs.any { deleted ->
                         OnlineFavorites.matchesTrackFields(
                             titleA = meta.title,
                             artistA = meta.artist,
@@ -2220,6 +2208,13 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
                             displayNameB = deleted.displayName
                         )
                     }
+                }.keys
+                if (removedKeys.isNotEmpty()) {
+                    removedKeys.forEach { prefs.forgetDownloaded(it) }
+                    val nextKeys = prefs.downloadedKeys().toSet()
+                    downloadedKeysSet = nextKeys
+                    downloadedCount = nextKeys.size
+                    sessionDownloadedEntries = sessionDownloadedEntries - removedKeys
                 }
             }
             songs = songs.filter { it.id !in ids }
@@ -2228,6 +2223,7 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
             folders = MediaRepository.groupFolders(songs)
             prefs.songsCacheJson = encodeSongsToJson(songs)
             player.removeSongIds(ids)
+            onDownloadMarkersChanged()
         }
         duplicateReport = null
         clearSelection()
@@ -3410,6 +3406,30 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
         prefs.topBarIconMode = if (icons) "icons" else "menu"
     }
 
+    /** 顶栏图标尺寸档位（小 / 中 / 大，默认小）。 */
+    var topBarIconSize by mutableStateOf(prefs.topBarIconSize)
+        private set
+
+    fun changeTopBarIconSize(size: com.sonance.player.data.TopBarIconSize) {
+        topBarIconSize = size
+        prefs.topBarIconSize = size
+    }
+
+    /** 所有文件访问权限变化检测：用户从系统设置授权返回后立刻清掉侧车 miss 缓存并刷新歌词。 */
+    private var lastAllFilesAccess = com.sonance.player.data.SidecarAssetResolver.hasAllFilesAccess()
+
+    fun onAllFilesAccessMaybeChanged() {
+        val now = com.sonance.player.data.SidecarAssetResolver.hasAllFilesAccess()
+        if (now != lastAllFilesAccess) {
+            lastAllFilesAccess = now
+            LyricsRepository.clear()
+            LyricsRepository.revision.value++
+            if (now) {
+                showToast("已开启同目录歌词与封面读取权限")
+            }
+        }
+    }
+
     /** 三图标模式下是否显示「视图切换」图标。 */
     var showViewIcon by mutableStateOf(prefs.showViewIcon)
         private set
@@ -4133,9 +4153,9 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
                 coverNotice = "这张图片读不出来，换一张试试"
                 return@launch
             }
-            persistCustomCover(app, song, result.first, result.second, writeTag = true)
+            val writeOutcome = persistCustomCover(app, song, result.first, result.second, writeTag = true)
             coverNotice = null
-            showToast("已把选中的图片设为封面")
+            showToast(coverAppliedMessage(writeOutcome))
         }
     }
 
@@ -4146,7 +4166,7 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
         raw: ByteArray,
         bitmap: Bitmap,
         writeTag: Boolean
-    ) {
+    ): CoverTagWriter.Result? {
         ArtworkLoader.invalidateSelected(song.id)
         val version = ArtworkLoader.selectedGeneration(song.id)
         val saved = withContext(Dispatchers.IO) {
@@ -4156,17 +4176,21 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
         }
         if (saved != true) {
             coverNotice = "封面保存失败，请检查设备存储空间后重试"
-            return
+            return null
         }
-        withContext(Dispatchers.IO) {
+        val writeOutcome = withContext(Dispatchers.IO) {
             CoverCache.store(app, OnlineCover.keyOf(song.title, song.artist), raw)
-            if (writeTag && song.isLocal) CoverTagWriter.write(app, song, raw)
+            if (writeTag && song.isLocal) CoverTagWriter.write(app, song, raw) else null
+        }
+        if (writeOutcome is CoverTagWriter.Result.NeedsPermission) {
+            pendingCoverWrite = PendingCoverWrite(song.id, raw, writeOutcome.intentSender)
         }
         ArtworkLoader.invalidateSelected(song.id)
         ArtworkLoader.putOnline(song.id, bitmap.asImageBitmap())
         coverTried.add(song.id)
         player.refreshCurrentArtwork(song)
         refreshCoverCacheStats()
+        return writeOutcome
     }
 
     /** 封面应用后给用户的一句话 —— 写文件的结果不同，说法也该不同 */
@@ -6016,10 +6040,9 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
         val src = OnlineSources.byId(LxPlatform.sourceIdFor(platform)) ?: return
         lxRepo.rememberTrackHints(platform, playableTracks)
         val onlineSongs = playableTracks.map { t ->
-            val mapped = onlineSongMap[remoteSongId(src.id, t.remoteId)] ?: src.toSong(t).also { s ->
+            onlineSongMap[remoteSongId(src.id, t.remoteId)] ?: src.toSong(t).also { s ->
                 onlineSongMap[s.id] = s
             }
-            localCopyOf(mapped) ?: mapped
         }
         onlineRevision++
         viewModelScope.launch {
@@ -6036,9 +6059,19 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
         playLxTrackAt(tracks, firstIdx, platform)
     }
 
+    fun isLxTrackDownloaded(platform: String, track: RemoteTrack): Boolean =
+        OnlineFavorites.isRemoteTrackAvailableLocally(
+            sourceId = LxPlatform.sourceIdFor(platform),
+            track = track,
+            localIndex = localSongIndex,
+            downloadedKeys = downloadedKeysSet,
+            sessionDownloadedKeys = sessionDownloadedEntries.keys
+        )
+
     fun isLxTrackDownloaded(platform: String, remoteId: String): Boolean {
         val key = OnlineDownloader.downloadKeyOf(LxPlatform.sourceIdFor(platform), remoteId) ?: return false
-        return key in prefs.downloadedKeys()
+        if (key in sessionDownloadedEntries) return true
+        return localSongIndex.isLibraryEmpty && key in downloadedKeysSet
     }
 
     /** 正在跑的那次搜索。新的一次会取消它，理由见 [searchOnline] */
@@ -6374,8 +6407,13 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
         val target = onlineSongs.getOrNull(at) ?: return false
         val rid = target.remoteId.orEmpty()
 
-        // 已经存到本地的歌走本地文件，不联网
-        if (localCopyOf(target) == null) {
+        // 已经存到本地且真实文件仍在的歌走本地文件，不联网；文件已被外部删除时自动回退在线流
+        val verifiedLocalTarget = if (target.isLocal) {
+            if (isLocalSongFilePresent(target)) target else null
+        } else {
+            localCopyOf(target)
+        }
+        if (verifiedLocalTarget == null) {
             val url = src.resolveStream(rid, target.durationMs)
             if (url == null) {
                 // 失败原因由音源给出：「未登录」「没会员」「已下架」是三件不同的事，
@@ -6388,12 +6426,17 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
             nowPlayingQuality = null
         }
 
-        val songs = onlineSongs.map { s ->
-            val url = src.streamUrl(s.remoteId.orEmpty())
-            if (url.isNotBlank() && localCopyOf(s) == null) {
-                s.copy(uri = android.net.Uri.parse(url)).also { onlineSongMap[it.id] = it }
-            } else s
-        }.map { localCopyOf(it) ?: it }
+        val songs = onlineSongs.mapIndexed { idx, s ->
+            val local = if (idx == at) verifiedLocalTarget else localCopyOf(s)
+            if (local != null) {
+                local
+            } else {
+                val url = src.streamUrl(s.remoteId.orEmpty())
+                if (url.isNotBlank()) {
+                    s.copy(uri = android.net.Uri.parse(url)).also { onlineSongMap[it.id] = it }
+                } else s
+            }
+        }
         // 入队时立即落盘在线队列 —— 防止用户在 360ms 防抖保存落地前就强杀应用
         onlineSongs.getOrNull(at)?.toStoredOrNull()?.let { stored ->
             prefs.lastOnlineSongJson = storedOnlineSongToJson(stored).toString()
@@ -6569,10 +6612,59 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
      * 找不到时返回 null 而不是硬凑：那说明文件被用户挪走或删了，
      * 退回在线播放（重新取一次流）比播一个找不到文件的本地条目强。
      */
+    private fun isLocalSongFilePresent(song: Song): Boolean {
+        if (!song.isLocal) return false
+        val app = getApplication<Application>()
+        return runCatching {
+            if (song.uri.scheme.equals("file", ignoreCase = true)) {
+                val path = song.uri.path ?: return@runCatching false
+                java.io.File(path).isFile
+            } else {
+                app.contentResolver.openAssetFileDescriptor(song.uri, "r")?.use { true } ?: false
+            }
+        }.getOrDefault(false)
+    }
+
+    private fun evictStaleLocalDownload(localSong: Song?, downloadKey: String?) {
+        var changed = false
+        if (!downloadKey.isNullOrBlank()) {
+            if (downloadKey in downloadedKeysSet || downloadKey in prefs.downloadedKeys()) {
+                prefs.forgetDownloaded(downloadKey)
+                val next = prefs.downloadedKeys().toSet()
+                downloadedKeysSet = next
+                downloadedCount = next.size
+                changed = true
+            }
+            if (downloadKey in sessionDownloadedEntries) {
+                sessionDownloadedEntries = sessionDownloadedEntries - downloadKey
+                changed = true
+            }
+        }
+        if (localSong != null && songs.any { it.id == localSong.id }) {
+            songs = songs.filterNot { it.id == localSong.id }
+            albums = MediaRepository.groupAlbums(songs)
+            artists = MediaRepository.groupArtists(songs)
+            folders = MediaRepository.groupFolders(songs)
+            prefs.songsCacheJson = encodeSongsToJson(songs)
+            player.removeSongIds(setOf(localSong.id))
+            changed = true
+        }
+        if (changed) onDownloadMarkersChanged()
+    }
+
     private fun localCopyOf(song: Song): Song? {
-        val key = OnlineDownloader.downloadKeyOf(song.source, song.remoteId) ?: return null
-        if (key !in prefs.downloadedKeys()) return null
-        return songs.firstOrNull { it.isLocal && it.title == song.title && it.artist == song.artist }
+        val key = OnlineDownloader.downloadKeyOf(song.source, song.remoteId)
+        val matched = songs.firstOrNull { it.isLocal && OnlineFavorites.matchesSong(song, it) }
+        if (matched != null) {
+            if (isLocalSongFilePresent(matched)) return matched
+            // 文件已被用户从文件夹手动删除：立刻清理残留记录与幽灵条目，自动回退在线播放
+            evictStaleLocalDownload(matched, key)
+            return null
+        }
+        if (key != null && songs.isNotEmpty() && (key in downloadedKeysSet || key in sessionDownloadedEntries)) {
+            evictStaleLocalDownload(null, key)
+        }
+        return null
     }
 
     /** 在线歌的缩略图地址（列表用）。没有音源或没有封面时返回 null */
