@@ -44,6 +44,7 @@ Thumbs.db
 /res/
 /.apkx/
 /vinyl-theme-preview/
+/promo/
 
 # ---------- Python（tools 下的辅助脚本）----------
 __pycache__/

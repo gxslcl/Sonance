@@ -25,6 +25,7 @@ import androidx.media3.common.Player
 object PlaybackCommands {
 
     const val PLAY_PAUSE = "sonance.cmd.play_pause"
+    const val PLAY = "sonance.cmd.play"
     const val PREVIOUS = "sonance.cmd.previous"
     const val NEXT = "sonance.cmd.next"
     const val TOGGLE_LYRICS = "sonance.cmd.toggle_lyrics"
@@ -34,6 +35,7 @@ object PlaybackCommands {
     fun execute(player: Player, command: String?) {
         when (command) {
             PLAY_PAUSE -> togglePlay(player)
+            PLAY -> playOnly(player)
             PREVIOUS -> previous(player)
             NEXT -> next(player)
             else -> Unit
@@ -58,6 +60,17 @@ object PlaybackCommands {
             PREVIOUS -> (if (base <= 0) queueSize - 1 else base - 1) to 0L
             else -> base to savedPosMs.coerceAtLeast(0L)
         }
+    }
+
+    /**
+     * 只播不切：蓝牙自动播放用 —— 连接时把暂停的歌续上，已在播则什么都不做
+     * （不能像 [togglePlay] 那样翻转，否则连着蓝牙点下一首歌会被误暂停）。
+     */
+    private fun playOnly(player: Player) {
+        if (player.mediaItemCount == 0) return
+        if (player.playbackState == Player.STATE_IDLE) player.prepare()
+        if (player.playbackState == Player.STATE_ENDED) player.seekToDefaultPosition()
+        if (!player.isPlaying) player.play()
     }
 
     private fun togglePlay(player: Player) {

@@ -174,15 +174,15 @@ private data class SettingsModule(
         title.lowercase().contains(q) || keywords.lowercase().contains(q)
 }
 
-private val SETTINGS_MODULES = listOf(
+private val SETTINGS_MODULES_BASE = listOf(
     SettingsModule("skin", SettingsCategory.APPEARANCE, "外观皮肤",
         "皮肤 主题 换肤 色板 绛唇 象牙 墨黑 青瓷 琥珀 雾蓝 废墟 樱"),
     SettingsModule("shellBg", SettingsCategory.APPEARANCE, "主界面背景与过渡",
         "沉浸式背景 封面 晕染 玻璃 切歌过渡 滑动切换 渐变 渐变时长 不透明度 模糊"),
     SettingsModule("list", SettingsCategory.APPEARANCE, "列表外观与索引",
         "行样式 封面尺寸 显示序号 显示时长 最近页听歌概览卡 字母索引 滚动条震动 紧凑 卡片"),
-    SettingsModule("fontGrid", SettingsCategory.APPEARANCE, "字体大小与歌单布局",
-        "字体 字号 全局字体 放大 缩小 特大 歌单 每行 列数 网格 横屏 车机"),
+    SettingsModule("fontGrid", SettingsCategory.APPEARANCE, "字体大小与网格布局",
+        "字体 字号 全局字体 放大 缩小 特大 歌单 专辑 每行 列数 网格 横屏 车机"),
     SettingsModule("mini", SettingsCategory.APPEARANCE, "底部播放条",
         "播放条 液态玻璃 纯色 极简 进度 环形 数字时间进度 高度 离底部 圆角 左滑 右滑 切歌 音量"),
     SettingsModule("iconSet", SettingsCategory.APPEARANCE, "应用内图标风格",
@@ -223,6 +223,19 @@ private val SETTINGS_MODULES = listOf(
     SettingsModule("donate", SettingsCategory.ABOUT, "支持作者",
         "赞赏 捐赠 微信 二维码 支持")
 )
+
+/** 安卓5版专属模块：自动播放与自启动（modern 包没有这套开关，不进搜索索引）。 */
+private val LEGACY_ONLY_MODULES: List<SettingsModule> =
+    if (BuildConfig.FLAVOR == "legacy") {
+        listOf(
+            SettingsModule("autoStart", SettingsCategory.PLAYBACK, "自动播放与自启动",
+                "自动播放 启动播放 打开应用继续播 开机自启动 开机启动 蓝牙 连接蓝牙 断开 自动暂停 车机 续播")
+        )
+    } else {
+        emptyList()
+    }
+
+private val SETTINGS_MODULES: List<SettingsModule> = SETTINGS_MODULES_BASE + LEGACY_ONLY_MODULES
 
 @Composable
 fun SettingsScreen(
@@ -449,6 +462,7 @@ private fun SettingsModuleContent(
 
         "play" -> PlaybackSettingsSection(vm = vm, onOpenEqualizer = onOpenEqualizer)
         "output" -> AudioOutputSettingsSection(vm = vm, onOpenDlna = onOpenDlna)
+        "autoStart" -> AutoStartSettingsSection(vm = vm)
         "system" -> SystemControlsSection()
         "control" -> PlayControlSettingsSection(vm = vm)
         "visual" -> PlayerVisualsSettingsSection(vm = vm)
@@ -1523,8 +1537,8 @@ private fun FontAndGridSection(vm: SonanceViewModel) {
     val fontOptions = listOf(85 to "小", 100 to "标准", 115 to "大", 130 to "特大")
     val fontLabel = fontOptions.firstOrNull { it.first == vm.fontScalePercent }?.second ?: "标准"
     SettingsSectionCard(
-        title = "字体大小与歌单布局",
-        summary = "字体$fontLabel · 歌单每行 ${vm.playlistGridColumns} 个",
+        title = "字体大小与网格布局",
+        summary = "字体$fontLabel · 歌单/专辑每行 ${vm.playlistGridColumns} 个",
         icon = SonanceIcons.ListView
     ) {
         Text("全局字体大小", style = MaterialTheme.typography.titleSmall, color = skin.text)
@@ -1562,10 +1576,10 @@ private fun FontAndGridSection(vm: SonanceViewModel) {
         }
 
         Spacer(Modifier.height(16.dp))
-        Text("歌单每行个数", style = MaterialTheme.typography.titleSmall, color = skin.text)
+        Text("歌单 / 专辑每行个数", style = MaterialTheme.typography.titleSmall, color = skin.text)
         Spacer(Modifier.height(2.dp))
         Text(
-            "在线歌单与自建歌单的卡片网格。横屏宽屏（如车机 1920×720）建议 3 或 4 个，竖屏手机 2 个最合适。",
+            "在线歌单、自建歌单与专辑页卡片的每行个数，三处一起生效。横屏宽屏（如车机 1920×720）建议 3 或 4 个，竖屏手机 2 个最合适。",
             style = MaterialTheme.typography.bodySmall,
             color = skin.textMuted
         )
@@ -1975,6 +1989,47 @@ private fun AudioOutputSettingsSection(
                 ?: "浏览同一 Wi-Fi 下的 NAS/电脑曲库，或向音箱/电视无线投屏",
             onClick = onOpenDlna,
             actionLabel = if (vm.dlnaActiveRenderer != null) "控制" else "打开"
+        )
+    }
+}
+
+/**
+ * 自动播放与自启动（仅安卓5版）。老车机 / 老手机上把「自动接着播」做成显式开关，
+ * 默认全关：不打开就维持原来的行为（打开应用是暂停态、蓝牙事件不干预播放）。
+ * 三个开关互相独立 —— 自启动只负责把应用打开，要不要接着播由启动自动播放决定。
+ */
+@Composable
+private fun AutoStartSettingsSection(vm: SonanceViewModel) {
+    val summary = buildString {
+        append(if (vm.launchAutoPlay) "启动播" else "启动不播")
+        append(" · 蓝牙")
+        append(if (vm.bluetoothAutoPlay) "连播/断停" else "不干预")
+        append(" · ")
+        append(if (vm.bootAutoStart) "开机打开" else "开机不打开")
+    }
+    SettingsSectionCard(
+        title = "自动播放与自启动",
+        summary = summary,
+        icon = SonanceIcons.Play,
+        badge = if (vm.bootAutoStart || vm.launchAutoPlay) "自动" else null
+    ) {
+        SettingsSwitchRow(
+            title = "启动自动播放",
+            subtitle = "打开应用时自动接着上次的队列与进度继续播放",
+            checked = vm.launchAutoPlay,
+            onCheckedChange = { vm.changeLaunchAutoPlay(it) }
+        )
+        SettingsSwitchRow(
+            title = "蓝牙自动播放",
+            subtitle = "连接蓝牙耳机 / 车机自动继续播放，断开蓝牙自动暂停",
+            checked = vm.bluetoothAutoPlay,
+            onCheckedChange = { vm.changeBluetoothAutoPlay(it) }
+        )
+        SettingsSwitchRow(
+            title = "开机自启动",
+            subtitle = "设备开机后自动打开应用；部分系统还需在系统设置里允许本应用自启动",
+            checked = vm.bootAutoStart,
+            onCheckedChange = { vm.changeBootAutoStart(it) }
         )
     }
 }

@@ -1006,12 +1006,13 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
             return true
         }
         armStartupScroll()
-        // autoplay=false：冷启动就出声很吓人，摆成"暂停在这首歌"等用户按播放。
+        // 默认 autoplay=false（冷启动就出声很吓人，摆成"暂停在这首歌"等用户按播放）；
+        // 安卓5版可在设置开「启动自动播放」→ 打开应用直接接着播。
         // notifyStart=false：这只是把上次的歌摆回来，不该给播放次数 +1。
         player.play(
             songs = restoredQueue,
             index = restoredIndex,
-            autoplay = false,
+            autoplay = prefs.launchAutoPlay,
             // 上次停在哪就摆回哪（配合 persistPlayback 对在线歌存进度）。
             // 地址是当场重新取的（带签名会过期）；流不支持 Range 时最坏退化为从头播。
             startPositionMs = prefs.playPositionMs.coerceAtLeast(0L),
@@ -1108,12 +1109,13 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
 
         playbackRestored = true
         armStartupScroll()
-        // autoplay = false：冷启动就出声很吓人。摆成「暂停在这首歌上」，按播放键才继续。
+        // 默认 autoplay = false：冷启动就出声很吓人，摆成「暂停在这首歌上」等用户按播放；
+        // 安卓5版开「启动自动播放」后打开应用直接接着播。
         // notifyStart = false：这只是把上次的歌摆回来，不该给播放次数 +1。
         player.play(
             songs = queue,
             index = index,
-            autoplay = false,
+            autoplay = prefs.launchAutoPlay,
             startPositionMs = position,
             notifyStart = false,
             isRestore = true
@@ -2613,6 +2615,32 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
     fun changePlayToast(on: Boolean) {
         playToastEnabled = on
         prefs.playToastEnabled = on
+    }
+
+    // ===== 自动播放与自启动（安卓5版设置项，三个开关互相独立）=====
+
+    var launchAutoPlay by mutableStateOf(prefs.launchAutoPlay)
+        private set
+
+    fun changeLaunchAutoPlay(on: Boolean) {
+        launchAutoPlay = on
+        prefs.launchAutoPlay = on
+    }
+
+    var bluetoothAutoPlay by mutableStateOf(prefs.bluetoothAutoPlay)
+        private set
+
+    fun changeBluetoothAutoPlay(on: Boolean) {
+        bluetoothAutoPlay = on
+        prefs.bluetoothAutoPlay = on
+    }
+
+    var bootAutoStart by mutableStateOf(prefs.bootAutoStart)
+        private set
+
+    fun changeBootAutoStart(on: Boolean) {
+        bootAutoStart = on
+        prefs.bootAutoStart = on
     }
 
     var playBtnGlow by mutableStateOf(prefs.playBtnGlow)

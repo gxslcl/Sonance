@@ -105,6 +105,27 @@ class Prefs(context: Context) {
         get() = sp.getBoolean(KEY_PLAY_TOAST, false)
         set(v) = sp.edit().putBoolean(KEY_PLAY_TOAST, v).apply()
 
+    /**
+     * 启动自动播放（安卓5版场景：老车机/老手机开机即听）。
+     * 打开应用时自动接着上次的队列与进度继续播；默认关闭 —— 默认仍是「暂停摆回」。
+     */
+    var launchAutoPlay: Boolean
+        get() = sp.getBoolean(KEY_LAUNCH_AUTO_PLAY, false)
+        set(v) = sp.edit().putBoolean(KEY_LAUNCH_AUTO_PLAY, v).apply()
+
+    /**
+     * 蓝牙自动播放（安卓5版）：连接蓝牙音频设备自动续播，断开自动暂停。
+     * 与 [launchAutoPlay] 互相独立；默认关闭。
+     */
+    var bluetoothAutoPlay: Boolean
+        get() = sp.getBoolean(KEY_BLUETOOTH_AUTO_PLAY, false)
+        set(v) = sp.edit().putBoolean(KEY_BLUETOOTH_AUTO_PLAY, v).apply()
+
+    /** 开机自启动（安卓5版）：开机完成后自动打开应用；要不要接着播由 [launchAutoPlay] 决定。默认关闭。 */
+    var bootAutoStart: Boolean
+        get() = sp.getBoolean(KEY_BOOT_AUTO_START, false)
+        set(v) = sp.edit().putBoolean(KEY_BOOT_AUTO_START, v).apply()
+
     var playBtnColorMode: PlayButtonColorMode
         get() = PlayButtonColorMode.fromId(sp.getString(KEY_PLAY_BTN_COLOR_MODE, null))
         set(v) = sp.edit().putString(KEY_PLAY_BTN_COLOR_MODE, v.id).apply()
@@ -1669,6 +1690,9 @@ class Prefs(context: Context) {
         private const val KEY_CROSSFADE = "crossfade_enabled"
         private const val KEY_CROSSFADE_SEC = "crossfade_sec"
         private const val KEY_PLAY_TOAST = "play_toast_enabled"
+        private const val KEY_LAUNCH_AUTO_PLAY = "launch_auto_play"
+        private const val KEY_BLUETOOTH_AUTO_PLAY = "bluetooth_auto_play"
+        private const val KEY_BOOT_AUTO_START = "boot_auto_start"
         private const val KEY_PLAY_BTN_COLOR_MODE = "play_btn_color_mode"
         private const val KEY_PLAY_BTN_SHAPE = "play_btn_shape"
         private const val KEY_PLAY_BTN_ICON_STYLE = "play_btn_icon_style"

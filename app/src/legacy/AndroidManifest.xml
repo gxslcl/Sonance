@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  legacy（Android 5/6 专版）独有的清单条目，只进安卓5包：
+  - BLUETOOTH / RECEIVE_BOOT_COMPLETED 两个安装时普通权限
+  - 蓝牙自动播放、开机自启动两个接收器
+  modern 包不声明这些组件，也就不会向系统申请这两条权限。
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- 蓝牙 ACL 连接/断开事件（设备名/类别）需要 BLUETOOTH 普通权限；
+         API 31 起系统把它拆成细粒度权限，老系统专版用 maxSdkVersion 封顶 -->
+    <uses-permission
+        android:name="android.permission.BLUETOOTH"
+        android:maxSdkVersion="30" />
+
+    <!-- 开机完成广播：仅用户在设置里打开「开机自启动」时才响应 -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+
+    <application>
+
+        <receiver
+            android:name="com.sonance.player.playback.BootAutostartReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
+
+        <receiver
+            android:name="com.sonance.player.playback.BluetoothAutoPlayReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.bluetooth.device.action.ACL_CONNECTED" />
+                <action android:name="android.bluetooth.device.action.ACL_DISCONNECTED" />
+            </intent-filter>
+        </receiver>
+
+    </application>
+
+</manifest>

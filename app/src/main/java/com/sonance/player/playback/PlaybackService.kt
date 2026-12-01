@@ -524,6 +524,15 @@ class PlaybackService : MediaLibraryService() {
         fun executeWidgetCommand(command: String): Boolean =
             liveService?.executeWithTransitionReset(command) ?: false
 
+        /**
+         * 蓝牙断开自动暂停（安卓5版）：只在服务还活着时暂停。
+         * 进程不在就不做任何事 —— 不能为了「暂停」把服务拉起来，那会恢复队列并起播。
+         */
+        internal fun pausePlaybackForBluetooth() {
+            val svc = liveService ?: return
+            svc.runOnMain { svc.playerOrNull()?.pause() }
+        }
+
         fun hasRestorableSession(context: Context): Boolean {
             val app = context.applicationContext
             if (WidgetState.read(app).hasSong) return true

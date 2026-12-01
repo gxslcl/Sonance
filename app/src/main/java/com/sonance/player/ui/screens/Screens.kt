@@ -913,7 +913,8 @@ fun AlbumGrid(
     val playAllOf = remember(vm) { { songs: List<Song> -> vm.playAll(songs) } }
     LazyVerticalGrid(
         state = gridState,
-        columns = GridCells.Adaptive(158.dp),
+        // 跟随「歌单 / 专辑每行个数」设置（2/3/4）；旧实现 Adaptive(158.dp) 在窄屏上恒为 2 列，设置调了也不生效
+        columns = GridCells.Fixed(vm.playlistGridColumns),
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(
             start = 16.dp,
