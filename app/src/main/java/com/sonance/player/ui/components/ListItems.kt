@@ -129,9 +129,12 @@ fun SongRow(
 
     // 行尾不再放 ⋮：低频操作全部收进长按弹出的动作面板。
     // 长按只在普通态可用；多选态下长按不做事，避免和勾选逻辑打架。
-    val longPressActions: () -> Unit = {
-        actionsOpen = true
-        onLongPressHintUsed?.invoke()
+    val longPressActions = remember(onLongPressHintUsed) {
+        {
+            actionsOpen = true
+            onLongPressHintUsed?.invoke()
+            Unit
+        }
     }
 
     val thumb = (if (compact) 38.dp else 44.dp) * coverScale
@@ -141,41 +144,44 @@ fun SongRow(
         else -> Color.Transparent
     }
     // 行底色与左侧竖笔标全部下沉至 drawBehind 绘制期，列表切歌零重组、零宽度重排卡顿
-    val rowBgState = androidx.compose.animation.animateColorAsState(
-        targetValue = targetRowBg,
-        animationSpec = androidx.compose.animation.core.tween(220, easing = androidx.compose.animation.core.FastOutSlowInEasing),
-        label = "songRowBg"
-    )
-    val inkBarProgressState = androidx.compose.animation.core.animateFloatAsState(
-        targetValue = if (skin.inkTheme && isCurrent) 1f else 0f,
-        animationSpec = androidx.compose.animation.core.tween(220, easing = androidx.compose.animation.core.FastOutSlowInEasing),
-        label = "songInkBar"
-    )
+    val showInkBar = skin.inkTheme && isCurrent
     val titleColor = if (isCurrent) skin.accent else skin.text
+    val baseBodySmall = MaterialTheme.typography.bodySmall
+    val tnumBodySmall = remember(baseBodySmall) { baseBodySmall.copy(fontFeatureSettings = "tnum") }
+    val baseTitleSmall = MaterialTheme.typography.titleSmall
+    val titleStyle = remember(baseTitleSmall, skin.inkTheme) {
+        if (skin.inkTheme) baseTitleSmall.copy(
+            fontFamily = androidx.compose.ui.text.font.FontFamily.Serif,
+            letterSpacing = 0.4.sp
+        ) else baseTitleSmall
+    }
+    val coverKey = remember(song.title, song.artist) { OnlineCover.keyOf(song.title, song.artist) }
+    val coverSeed = remember(song.title, song.artist) { song.title + song.artist }
 
     Row(
         modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(8.dp))
-            .drawBehind {
-                val bg = rowBgState.value
-                if (bg.alpha > 0.001f) {
-                    drawRect(bg)
-                }
-                val barP = inkBarProgressState.value
-                if (barP > 0.01f) {
-                    val barW = 2.5.dp.toPx()
-                    val fullH = (if (compact) 20.dp else 24.dp).toPx()
-                    val curH = fullH * (0.35f + 0.65f * barP)
-                    val topY = (size.height - curH) * 0.5f
-                    drawRoundRect(
-                        color = skin.accent.copy(alpha = barP),
-                        topLeft = androidx.compose.ui.geometry.Offset(3.dp.toPx(), topY),
-                        size = androidx.compose.ui.geometry.Size(barW, curH),
-                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(2.dp.toPx(), 2.dp.toPx())
-                    )
-                }
-            }
+            .then(
+                if (targetRowBg.alpha > 0.001f || showInkBar) {
+                    Modifier.drawBehind {
+                        if (targetRowBg.alpha > 0.001f) {
+                            drawRect(targetRowBg)
+                        }
+                        if (showInkBar) {
+                            val barW = 2.5.dp.toPx()
+                            val fullH = (if (compact) 20.dp else 24.dp).toPx()
+                            val topY = (size.height - fullH) * 0.5f
+                            drawRoundRect(
+                                color = skin.accent,
+                                topLeft = androidx.compose.ui.geometry.Offset(3.dp.toPx(), topY),
+                                size = androidx.compose.ui.geometry.Size(barW, fullH),
+                                cornerRadius = androidx.compose.ui.geometry.CornerRadius(2.dp.toPx(), 2.dp.toPx())
+                            )
+                        }
+                    }
+                } else Modifier
+            )
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = if (!selectionMode) longPressActions else null
@@ -207,7 +213,7 @@ fun SongRow(
                 } else {
                     Text(
                         text = numStr,
-                        style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                        style = tnumBodySmall,
                         color = skin.textMuted,
                         textAlign = TextAlign.Center,
                         maxLines = 1,
@@ -220,14 +226,10 @@ fun SongRow(
 
         val thumbCorner = (if (compact) 6.dp else 7.dp) * coverScale
         val inkSealRed = if (skin.isLight) Color(0xFFB83B2C) else Color(0xFFDE5C4C)
-        val thumbBorderColorState = androidx.compose.animation.animateColorAsState(
-            targetValue = if (skin.inkTheme && isCurrent) skin.accent.copy(alpha = 0.62f) else skin.border,
-            animationSpec = androidx.compose.animation.core.tween(220),
-            label = "songThumbBorder"
-        )
+        val thumbBorderColor = if (skin.inkTheme && isCurrent) skin.accent.copy(alpha = 0.62f) else skin.border
         CoverArt(
             albumId = song.albumId,
-            seed = song.album + song.artist,
+            seed = coverSeed,
             modifier = Modifier
                 .size(thumb)
                 .then(
@@ -237,7 +239,7 @@ fun SongRow(
                             val strokeW = (if (isCurrent) 1.dp else 0.5.dp).toPx()
                             val radiusPx = thumbCorner.toPx()
                             drawRoundRect(
-                                color = thumbBorderColorState.value,
+                                color = thumbBorderColor,
                                 cornerRadius = androidx.compose.ui.geometry.CornerRadius(radiusPx, radiusPx),
                                 style = androidx.compose.ui.graphics.drawscope.Stroke(width = strokeW)
                             )
@@ -250,7 +252,7 @@ fun SongRow(
             sizePx = (200 * coverScale).toInt(),
             sourceUri = song.uri,
             songId = song.id,
-            coverKey = OnlineCover.keyOf(song.title, song.artist)
+            coverKey = coverKey
         )
 
         Spacer(Modifier.width(12.dp))
@@ -268,12 +270,7 @@ fun SongRow(
                 }
                 Text(
                     text = song.title,
-                    style = MaterialTheme.typography.titleSmall.let { st ->
-                        if (skin.inkTheme) st.copy(
-                            fontFamily = androidx.compose.ui.text.font.FontFamily.Serif,
-                            letterSpacing = 0.4.sp
-                        ) else st
-                    },
+                    style = titleStyle,
                     fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Medium,
                     color = titleColor,
                     maxLines = 1,
@@ -282,26 +279,31 @@ fun SongRow(
                 )
             }
             Spacer(Modifier.height(2.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            if (showAlbum && song.album.isNotBlank()) {
+                val subtitleText = remember(song.artist, song.album, skin.textMuted, skin.textDim) {
+                    androidx.compose.ui.text.buildAnnotatedString {
+                        append(song.artist)
+                        append(" · ")
+                        pushStyle(androidx.compose.ui.text.SpanStyle(color = skin.textDim))
+                        append(song.album)
+                        pop()
+                    }
+                }
                 Text(
-                    text = song.artist,
-                    style = MaterialTheme.typography.bodySmall,
+                    text = subtitleText,
+                    style = baseBodySmall,
                     color = skin.textMuted,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false)
+                    overflow = TextOverflow.Ellipsis
                 )
-                if (showAlbum && song.album.isNotBlank()) {
-                    Text(" · ", style = MaterialTheme.typography.bodySmall, color = skin.textMuted)
-                    Text(
-                        text = song.album,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = skin.textDim,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
-                    )
-                }
+            } else {
+                Text(
+                    text = song.artist,
+                    style = baseBodySmall,
+                    color = skin.textMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
 

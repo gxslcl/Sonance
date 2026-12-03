@@ -19,12 +19,9 @@ import java.nio.ByteOrder
 class AudioCodecAndTapFixesTest {
 
     @Test
-    fun `无损与易出静音编码优先 FFmpeg，MP3 与 AAC 保持硬解省电`() {
+    fun `特殊多声道与无硬件支持编码优先 FFmpeg，主力格式保持硬件原生低功耗`() {
         val preferFfmpeg = listOf(
-            MimeTypes.AUDIO_FLAC,
             MimeTypes.AUDIO_ALAC,
-            MimeTypes.AUDIO_VORBIS,
-            MimeTypes.AUDIO_OPUS,
             MimeTypes.AUDIO_AC3,
             MimeTypes.AUDIO_E_AC3,
             MimeTypes.AUDIO_DTS,
@@ -37,6 +34,9 @@ class AudioCodecAndTapFixesTest {
 
         assertFalse("MP3 应保留给硬件 DSP 解码", shouldPreferFfmpegAudioDecoder(MimeTypes.AUDIO_MPEG))
         assertFalse("AAC 应保留给硬件 DSP 解码", shouldPreferFfmpegAudioDecoder(MimeTypes.AUDIO_AAC))
+        assertFalse("FLAC 应优先系统低功耗解码并允许异常回退 FFmpeg", shouldPreferFfmpegAudioDecoder(MimeTypes.AUDIO_FLAC))
+        assertFalse("Vorbis 应优先系统低功耗解码", shouldPreferFfmpegAudioDecoder(MimeTypes.AUDIO_VORBIS))
+        assertFalse("Opus 应优先系统低功耗解码", shouldPreferFfmpegAudioDecoder(MimeTypes.AUDIO_OPUS))
         assertFalse("null mimeType 不应误匹配", shouldPreferFfmpegAudioDecoder(null))
     }
 

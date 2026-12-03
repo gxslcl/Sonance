@@ -362,7 +362,7 @@ class PlayerController(private val context: Context) {
                     if (dur > 0 && dur != _state.value.durationMs) {
                         _state.update { it.copy(durationMs = dur) }
                     }
-                    delay(200)
+                    delay(333)
                 }
             } finally {
                 ticker = null

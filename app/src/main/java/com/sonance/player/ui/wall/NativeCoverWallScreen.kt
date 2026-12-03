@@ -923,10 +923,16 @@ fun NativeCoverWallScreen(
         if (!resumed || !state.isPlaying || focus == null || tuning || !tune.vinyl)
             return@LaunchedEffect
         var last = withFrameNanos { it }
+        var accNs = 0L
         while (isActive) {
             val n = withFrameNanos { it }
-            discAngle = (discAngle + (n - last) / 1e9f * 100f) % 360f
+            val dtNs = (n - last).coerceIn(0L, 100_000_000L)
             last = n
+            accNs += dtNs
+            if (accNs >= 15_500_000L) {
+                discAngle = (discAngle + accNs / 1e9f * 100f) % 360f
+                accNs = 0L
+            }
         }
     }
 

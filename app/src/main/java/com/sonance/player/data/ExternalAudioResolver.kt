@@ -209,10 +209,63 @@ internal object ExternalAudioResolver {
         return ext in LockedFormat.strictAudioExtensions || ext in LockedFormat.plainUnsupportedExtensions
     }
 
+    /**
+     * 修复 Android MediaStore / 旧版标签解析器将 UTF-8 字节误按 ISO-8859-1 / Windows-1252 解码
+     * 导致的日文/中文/全角符号乱码（如 `å¥½ã...` → `好きなように踊りたいの`、`ï½` → `～`）。
+     *
+     * 仅在整串全部可无损映射回单字节且严格 UTF-8 解码成功、字节数收敛并还原出有效非拉丁字符时替换，
+     * 对正常英文、中文、日文、法/德语等零误伤。
+     */
+    fun repairMojibake(raw: String): String {
+        if (raw.isEmpty()) return raw
+        var hasHighByte = false
+        val bytes = ByteArray(raw.length)
+        for (i in raw.indices) {
+            val code = raw[i].code
+            val mapped = when {
+                code in 0x00..0xFF -> {
+                    if (code >= 0x80) hasHighByte = true
+                    code
+                }
+                else -> {
+                    val cp1252 = CP1252_REVERSE[code] ?: return raw
+                    hasHighByte = true
+                    cp1252
+                }
+            }
+            bytes[i] = mapped.toByte()
+        }
+        if (!hasHighByte) return raw
+        val decoded = try {
+            val decoder = Charsets.UTF_8.newDecoder()
+                .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+            decoder.decode(java.nio.ByteBuffer.wrap(bytes)).toString()
+        } catch (_: Throwable) {
+            return raw
+        }
+        if (decoded.length >= raw.length) return raw
+        val hasRecoveredNonLatin = decoded.any { ch ->
+            val cp = ch.code
+            cp >= 0x0370 && cp != 0xFFFD
+        }
+        return if (hasRecoveredNonLatin) decoded else raw
+    }
+
+    private val CP1252_REVERSE: Map<Int, Int> = mapOf(
+        0x20AC to 0x80, 0x201A to 0x82, 0x0192 to 0x83, 0x201E to 0x84,
+        0x2026 to 0x85, 0x2020 to 0x86, 0x2021 to 0x87, 0x02C6 to 0x88,
+        0x2030 to 0x89, 0x0160 to 0x8A, 0x2039 to 0x8B, 0x0152 to 0x8C,
+        0x017D to 0x8E, 0x2018 to 0x91, 0x2019 to 0x92, 0x201C to 0x93,
+        0x201D to 0x94, 0x2022 to 0x95, 0x2013 to 0x96, 0x2014 to 0x97,
+        0x02DC to 0x98, 0x2122 to 0x99, 0x0161 to 0x9A, 0x203A to 0x9B,
+        0x0153 to 0x9C, 0x017E to 0x9E, 0x0178 to 0x9F
+    )
+
     fun sanitizeTitle(rawTitle: String?, displayName: String?): String {
-        val raw = rawTitle?.trim().orEmpty()
+        val raw = repairMojibake(rawTitle?.trim().orEmpty())
         if (raw.isNotEmpty() && !raw.equals("<unknown>", ignoreCase = true)) return raw
-        val fromFile = displayName?.trim()?.substringBeforeLast('.')?.trim().orEmpty()
+        val fromFile = repairMojibake(displayName?.trim()?.substringBeforeLast('.')?.trim().orEmpty())
         return fromFile.ifBlank { "未知曲目" }
     }
 

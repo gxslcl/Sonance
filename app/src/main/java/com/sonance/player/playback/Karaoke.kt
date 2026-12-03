@@ -24,6 +24,11 @@ object KaraokeBus {
     /** true = 伴奏模式（频带中置人声消除），false = 原唱直通 */
     @Volatile
     var enabled: Boolean = false
+        set(value) {
+            if (field == value) return
+            field = value
+            PcmBus.notifyPolicyChanged(immediateDisableOffload = value)
+        }
 }
 
 /**

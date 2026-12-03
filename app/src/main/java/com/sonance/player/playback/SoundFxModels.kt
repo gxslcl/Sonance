@@ -672,15 +672,18 @@ object SoundFxBus {
         private set
 
     fun update(enabled: Boolean, params: SoundFxParams) {
+        val toggled = this.enabled != enabled
         this.enabled = enabled
         this.params = params.clamp()
         revision++
+        if (toggled) PcmBus.notifyPolicyChanged(immediateDisableOffload = enabled)
     }
 
     fun setBypass(value: Boolean) {
         if (bypass == value) return
         bypass = value
         revision++
+        PcmBus.notifyPolicyChanged(immediateDisableOffload = !value && enabled)
     }
 
     @VisibleForTesting

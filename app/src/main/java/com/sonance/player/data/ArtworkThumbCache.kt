@@ -3,9 +3,14 @@ package com.sonance.player.data
 import android.content.Context
 import android.graphics.Bitmap
 import android.util.Log
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -61,6 +66,28 @@ object ArtworkThumbCache {
 
     private val storesSinceTrim = AtomicInteger(0)
     private val clears = CacheClearCoordinator()
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private val storeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
+    private val sha1Local = ThreadLocal.withInitial { MessageDigest.getInstance("SHA-1") }
+    private val hexChars = "0123456789abcdef".toCharArray()
+
+    // 内存文件名索引：首次访问目录时一次性加载，避免大曲库滚动时对不存在的缩略图反复执行磁盘 stat。
+    @Volatile private var indexedDirPath: String? = null
+    private val indexLock = Any()
+    private val existingFiles: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+    private fun ensureIndex(dir: File) {
+        val path = dir.absolutePath
+        if (indexedDirPath == path) return
+        synchronized(indexLock) {
+            if (indexedDirPath == path) return
+            existingFiles.clear()
+            dir.list()?.forEach { name ->
+                if (name.endsWith(EXT)) existingFiles.add(name)
+            }
+            indexedDirPath = path
+        }
+    }
 
     /** 先登记清理屏障，再切到 IO 线程；新读写不会与清理交错。 */
     internal fun prepareClear(): CacheClearCoordinator.Ticket = clears.prepareClear()
@@ -71,36 +98,59 @@ object ArtworkThumbCache {
 
     fun lookup(context: Context, key: String, size: Int): ByteArray? = runCatching {
         awaitClear()
-        val f = fileOf(context, key, size)
-        DurableCacheFile.read(f)?.takeIf { it.isNotEmpty() }?.also {
-            if (System.currentTimeMillis() - f.lastModified() > TOUCH_INTERVAL_MS) {
-                runCatching { f.setLastModified(System.currentTimeMillis()) }
-            }
+        val dir = dirOf(context)
+        ensureIndex(dir)
+        val name = fileNameOf(key, size)
+        if (!existingFiles.contains(name)) return@runCatching null
+        val f = File(dir, name)
+        val bytes = DurableCacheFile.read(f)?.takeIf { it.isNotEmpty() }
+        if (bytes == null) {
+            existingFiles.remove(name)
+            return@runCatching null
         }
+        if (System.currentTimeMillis() - f.lastModified() > TOUCH_INTERVAL_MS) {
+            runCatching { f.setLastModified(System.currentTimeMillis()) }
+        }
+        bytes
     }.getOrNull()
 
-    /** 只看在不在，不读内容 —— 给 [ArtworkLoader.load] 的短路判断用（省一次完整读文件） */
+    /** 只看在不在，不读内容 —— 走内存目录索引，O(1) 无磁盘 stat。 */
     fun exists(context: Context, key: String, size: Int): Boolean = runCatching {
         awaitClear()
-        val f = fileOf(context, key, size)
-        f.exists() && f.length() > 0L
+        val dir = dirOf(context)
+        ensureIndex(dir)
+        existingFiles.contains(fileNameOf(key, size))
     }.getOrDefault(false)
+
+    /** 后台低优异步压缩落盘：绝不占用前台封面解码并发闸门。 */
+    fun storeAsync(context: Context, key: String, size: Int, bitmap: Bitmap, expectedGeneration: Long) {
+        val app = context.applicationContext
+        storeScope.launch {
+            store(app, key, size, bitmap, expectedGeneration)
+        }
+    }
 
     fun store(context: Context, key: String, size: Int, bitmap: Bitmap, expectedGeneration: Long) {
         runCatching {
             awaitClear()
             if (currentGeneration() != expectedGeneration) return@runCatching
+            if (bitmap.isRecycled) return@runCatching
             val dir = dirOf(context)
+            ensureIndex(dir)
+            val name = fileNameOf(key, size)
             val toSave = if (size > MAX_STORE_PX) downscale(bitmap, MAX_STORE_PX) else bitmap
-            val out = ByteArrayOutputStream()
-            if (!toSave.compress(Bitmap.CompressFormat.JPEG, QUALITY, out)) return@runCatching
+            val out = ByteArrayOutputStream(16 * 1024)
+            val compressed = runCatching { toSave.compress(Bitmap.CompressFormat.JPEG, QUALITY, out) }.getOrDefault(false)
+            if (toSave !== bitmap) runCatching { toSave.recycle() }
+            if (!compressed) return@runCatching
             val written = ifCurrent(expectedGeneration) {
-                DurableCacheFile.write(fileOf(context, key, size), out.toByteArray())
+                DurableCacheFile.write(File(dir, name), out.toByteArray())
             } ?: return@runCatching
             if (!written) {
                 Log.w(TAG, "写封面缩略图失败：无法安全替换文件")
                 return@runCatching
             }
+            existingFiles.add(name)
             if (storesSinceTrim.incrementAndGet() >= TRIM_EVERY &&
                 storesSinceTrim.getAndSet(0) >= TRIM_EVERY) {
                 trim(dir)
@@ -122,16 +172,30 @@ object ArtworkThumbCache {
     }
 
     fun remove(context: Context, key: String, size: Int) {
-        runCatching { DurableCacheFile.delete(fileOf(context, key, size)) }
+        runCatching {
+            val dir = dirOf(context)
+            val name = fileNameOf(key, size)
+            DurableCacheFile.delete(File(dir, name))
+            existingFiles.remove(name)
+        }
     }
 
     fun removeIfUnchanged(context: Context, key: String, size: Int, bytes: ByteArray) {
-        runCatching { DurableCacheFile.deleteIfUnchanged(fileOf(context, key, size), bytes) }
+        runCatching {
+            val dir = dirOf(context)
+            val name = fileNameOf(key, size)
+            if (DurableCacheFile.deleteIfUnchanged(File(dir, name), bytes)) {
+                existingFiles.remove(name)
+            }
+        }
     }
 
     internal fun clear(context: Context, ticket: CacheClearCoordinator.Ticket) {
         clears.completeClear(ticket) {
-            runCatching { dirOf(context).listFiles()?.filter { it.name.endsWith(EXT) }?.forEach { DurableCacheFile.delete(it) } }
+            runCatching {
+                dirOf(context).listFiles()?.filter { it.name.endsWith(EXT) }?.forEach { DurableCacheFile.delete(it) }
+                existingFiles.clear()
+            }
         }
     }
 
@@ -143,27 +207,36 @@ object ArtworkThumbCache {
      * 必须哈希：键里含专辑 id 或整个 content:// URI，URI 直接当文件名既不合法也太长。
      * 尺寸档也要进键 —— 256 档和 1024 档是两张不同的图。
      */
-    private fun fileOf(context: Context, key: String, size: Int): File {
-        val md = MessageDigest.getInstance("SHA-1")
+    private fun fileNameOf(key: String, size: Int): String {
+        val md = sha1Local.get()!!
+        md.reset()
         val bytes = md.digest("$key|$size".toByteArray(Charsets.UTF_8))
-        val sb = StringBuilder(bytes.size * 2)
-        for (b in bytes) sb.append(String.format("%02x", b.toInt() and 0xFF))
-        return File(dirOf(context), "$sb$EXT")
+        val out = CharArray(bytes.size * 2 + EXT.length)
+        var i = 0
+        for (b in bytes) {
+            val v = b.toInt() and 0xFF
+            out[i++] = hexChars[v ushr 4]
+            out[i++] = hexChars[v and 0x0F]
+        }
+        for (c in EXT) out[i++] = c
+        return String(out)
     }
+
+    private fun fileOf(context: Context, key: String, size: Int): File =
+        File(dirOf(context), fileNameOf(key, size))
 
     /** 先按条数、再按体积收：条数上限挡住小文件堆积，体积上限挡住个别大文件 */
     private fun trim(dir: File) {
         val files = dir.listFiles()?.filter { it.name.endsWith(EXT) } ?: return
         var over = files.size - MAX_FILES
         var total = files.sumOf { it.length() }
-        // 绝大多数情况都在限额内 —— 先算总量再决定要不要排序。
-        // 排序是 O(n log n)，几千个文件上每存一张就排一次会很肉疼。
         if (over <= 0 && total <= MAX_BYTES) return
         val byAge = files.sortedBy { it.lastModified() }
         for (f in byAge) {
             if (over <= 0 && total <= MAX_BYTES) break
             val len = f.length()
             if (DurableCacheFile.delete(f)) {
+                existingFiles.remove(f.name)
                 total -= len
                 over--
             }

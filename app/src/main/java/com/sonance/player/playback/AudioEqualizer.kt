@@ -129,12 +129,14 @@ object EqBus {
         private set
 
     fun update(enabled: Boolean, gainsDb: FloatArray) {
+        val toggled = this.enabled != enabled
         this.enabled = enabled
         this.gainsDb = FloatArray(EQ_BAND_COUNT) {
             val value = gainsDb.getOrElse(it) { 0f }
             if (value.isFinite()) value.coerceIn(EQ_MIN_DB, EQ_MAX_DB) else 0f
         }
         revision++
+        if (toggled) PcmBus.notifyPolicyChanged(immediateDisableOffload = enabled)
     }
 
     /** 单测用：把总线复位，避免用例之间互相污染 */

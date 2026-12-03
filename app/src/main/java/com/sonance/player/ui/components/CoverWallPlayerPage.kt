@@ -55,7 +55,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -247,17 +251,27 @@ internal fun CoverWallPlayerPage(
         }
     }
 
-    // 用 state 对象原地传递旋转角，仅在 Canvas 绘制阶段读取，彻底避免 120Hz 全页重组抢占滑页/切歌帧率
+    // 用 state 对象原地传递旋转角，绑定前台 STARTED 生命周期并封顶 60fps：
+    // 退后台/息屏 0fps 休眠，120Hz 高刷屏减半 RenderThread/hwuiTask 阴影重绘负载。
     val discAngleState = remember { mutableFloatStateOf(0f) }
     val spinActive = isPlaying && !coveredByQueue && !coveredByVinyl
-    LaunchedEffect(spinActive) {
+    val wallLifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(spinActive, wallLifecycleOwner) {
         if (!spinActive) return@LaunchedEffect
-        var last = withFrameNanos { it }
-        while (true) {
-            val now = withFrameNanos { it }
-            val dt = ((now - last) / 1_000_000_000f).coerceIn(0f, 0.05f)
-            last = now
-            discAngleState.floatValue = (discAngleState.floatValue + dt * WALL_VINYL_DEG_PER_SEC) % 360f
+        wallLifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            var last = withFrameNanos { it }
+            var accNs = 0L
+            while (true) {
+                val now = withFrameNanos { it }
+                val dtNs = (now - last).coerceIn(0L, 100_000_000L)
+                last = now
+                accNs += dtNs
+                if (accNs >= 15_500_000L) {
+                    val dt = (accNs / 1_000_000_000f).coerceIn(0f, 0.05f)
+                    discAngleState.floatValue = (discAngleState.floatValue + dt * WALL_VINYL_DEG_PER_SEC) % 360f
+                    accNs = 0L
+                }
+            }
         }
     }
 
@@ -537,10 +551,11 @@ private fun WallSwitchCoverSlot(
     val cornerPx = 10f * density
 
     Box(Modifier.fillMaxSize()) {
-        // 整块无裁切 Canvas，彻底避免投影与左右露边被容器边界切出四角黑边/多余阴影
+        // 整块无裁切 Canvas + 独立 graphicsLayer 隔离脏区，避免旋转时整页重录绘制命令
         Canvas(
             Modifier
                 .fillMaxSize()
+                .graphicsLayer()
                 .onCoverGesture(onLongPress = onOpenCover, onTap = {})
         ) {
             val sidePx = side.toPx()

@@ -1430,11 +1430,27 @@ fun FullPlayer(
                 rootTopLeft = it.positionInRoot()
                 if (it.size != rootSizePx) rootSizePx = it.size
             }
-            // 晕染画在**整页背景层**：这一层天然包含顶栏和状态栏，颜色能一路覆盖上去。
-            // （之前画在封面那一层，被分页器裁掉了顶栏部分，所以顶部一直缺一块。）
-            .drawBehind {
-                if (customPlayerImage != null) return@drawBehind
-                if (isCoverWallDarkBg) {
+    ) {
+        // 独立底层晕染画布 + graphicsLayer 脏区隔离：
+        // - 呼吸与切歌晕染仅作用于此底层 RenderNode，绝不牵连上层封面/歌词/按钮重录绘制命令；
+        // - 非 AROUND 模式下将 glowBreath 移至 graphicsLayer.alpha，呼吸期 0 Canvas 重绘、纯 GPU 合成！
+        if (customPlayerImage == null) {
+            val layerBreathAlpha = !isCoverWallDarkBg && !isInkScrollLayout && glowMode != GlowMode.AROUND
+            Box(
+                Modifier
+                    .matchParentSize()
+                    .graphicsLayer {
+                        if (layerBreathAlpha) {
+                            val effective = (glowStrength * glowBreath.floatValue).coerceIn(0f, 1f)
+                            alpha = if (glowBakeStrength > 0f) {
+                                (effective / glowBakeStrength).coerceIn(0f, 1f)
+                            } else {
+                                0f
+                            }
+                        }
+                    }
+                    .drawBehind {
+                        if (isCoverWallDarkBg) {
                     val glowColor = animatedWallColorState.value
                     drawRect(
                         Brush.verticalGradient(
@@ -1526,20 +1542,14 @@ fun FullPlayer(
                 // 裁在 AnimatedVisibility 的 modifier 上会因为顺序问题裁在变换之外，
                 // 滑出时照样能看见。
                 clipRect {
-                    // 呼吸只在这里读一次：位图已按「峰值浓度」烘好，
-                    // 绘制阶段只按 alpha 缩放，绝不重烘（见 glowBakeStrength 的说明）。
-                    val breath = glowBreath.floatValue
-                    val effective = (glowStrength * breath).coerceIn(0f, 1f)
-                    // AROUND 走径向 Brush，可以直接把强度乘进去；
-                    // 其它模式靠 draw alpha 从「带余量」的烘焙浓度里往回收。
-                    val strengthArg = if (glowMode == GlowMode.AROUND) effective else glowStrength
-                    val alphaScale = if (glowMode == GlowMode.AROUND) {
-                        1f
-                    } else if (glowBakeStrength > 0f) {
-                        (effective / glowBakeStrength).coerceIn(0f, 1f)
+                    // 非 AROUND 模式已由外层 graphicsLayer.alpha 承载呼吸（0 Canvas 重绘）；
+                    // AROUND 走径向 Brush 动态半径，保留在绘制期读取 glowBreath。
+                    val strengthArg = if (glowMode == GlowMode.AROUND) {
+                        (glowStrength * glowBreath.floatValue).coerceIn(0f, 1f)
                     } else {
-                        0f
+                        glowStrength
                     }
+                    val alphaScale = 1f
 
                     if (useSmoothGlow) {
                         @Suppress("UNUSED_VARIABLE")
@@ -1680,7 +1690,8 @@ fun FullPlayer(
                     }
                 }
             }
-    ) {
+            )
+        }
         val currentSong = queue.getOrNull(activeQueueIndex)
         customPlayerImage?.let { bgImg ->
             Box(Modifier.matchParentSize().clipToBounds()) {

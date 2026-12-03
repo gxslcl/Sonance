@@ -1367,7 +1367,7 @@ class MediaRepository(private val context: Context) {
     }
 
     private fun sanitize(v: String?): String {
-        val s = v?.trim().orEmpty()
+        val s = ExternalAudioResolver.repairMojibake(v?.trim().orEmpty())
         return if (s.isEmpty() || s == "<unknown>") UNKNOWN_ARTIST else s
     }
 

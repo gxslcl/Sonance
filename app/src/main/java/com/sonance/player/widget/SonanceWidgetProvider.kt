@@ -935,7 +935,7 @@ internal object WidgetRenderer {
         val scale = minOf(2.0f, WidgetSizing.MAX_BG_W_PX.toFloat() / maxSide.toFloat())
         val wPx = (widthDp * scale).toInt().coerceIn(144, WidgetSizing.MAX_BG_W_PX)
         val hPx = (heightDp * scale).toInt().coerceIn(80, WidgetSizing.MAX_BG_H_PX)
-        val key = "bg_v3|${palette.isLiquidGlass}|${palette.isCoverTint}|${palette.isLight}|${palette.bgTopLeft}|${palette.bgBottomRight}|$wPx|$hPx"
+        val key = "bg_v4|${palette.isLiquidGlass}|${palette.isCoverTint}|${palette.isLight}|${palette.bgTopLeft}|${palette.bgBottomRight}|$wPx|$hPx"
         decorCache.get(key)?.let { return it }
 
         val out = Bitmap.createBitmap(wPx, hPx, Bitmap.Config.ARGB_8888)
@@ -983,60 +983,50 @@ internal object WidgetRenderer {
         }
 
         if (palette.isLiquidGlass) {
-            // 1) 凸面水滴顶部透镜反射高光（苹果液态玻璃的核心立体水光感，非扁平磨砂）
-            canvas.save()
-            canvas.scale(1.65f, 0.68f, fullW * 0.34f, 0f)
-            val lensHighlight = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                shader = RadialGradient(
-                    fullW * 0.34f, 0f, maxOf(fullW * 0.44f, fullH * 0.78f),
-                    intArrayOf(0x62FFFFFF, 0x24FFFFFF, 0x00FFFFFF),
-                    floatArrayOf(0f, 0.46f, 1f),
+            // ColorOS 17 灵动流体玻璃（方案 B）：
+            // 1) 顶部柔光镜面幕 + 底部微弱通透护底（保证清透水光的同时确保白字清晰可读）
+            val fluidVeil = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = LinearGradient(
+                    0f, 0f, 0f, fullH,
+                    intArrayOf(0x3EFFFFFF, 0x10FFFFFF, 0x00FFFFFF, 0x1A000000),
+                    floatArrayOf(0f, 0.30f, 0.62f, 1f),
                     Shader.TileMode.CLAMP
                 )
             }
-            canvas.drawRect(-fullW, -fullH, fullW * 2f, fullH * 2f, lensHighlight)
+            canvas.drawRect(0f, 0f, fullW, fullH, fluidVeil)
+
+            // 2) 顶部柔和弧面反光（轻盈水润感，不生硬）
+            canvas.save()
+            canvas.scale(1.8f, 0.62f, fullW * 0.42f, 0f)
+            val topCaustic = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = RadialGradient(
+                    fullW * 0.42f, 0f, maxOf(fullW * 0.46f, fullH * 0.74f),
+                    intArrayOf(0x46FFFFFF, 0x18FFFFFF, 0x00FFFFFF),
+                    floatArrayOf(0f, 0.48f, 1f),
+                    Shader.TileMode.CLAMP
+                )
+            }
+            canvas.drawRect(-fullW, -fullH, fullW * 2f, fullH * 2f, topCaustic)
             canvas.restore()
 
-            // 2) 斜向流动水光焦散带（清澈玻璃面掠光）
-            val liquidSweep = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                shader = LinearGradient(
-                    0f, 0f, fullW * 0.92f, fullH,
-                    intArrayOf(0x28FFFFFF, 0x06FFFFFF, 0x00FFFFFF, 0x16FFFFFF, 0x26FFFFFF),
-                    floatArrayOf(0f, 0.24f, 0.56f, 0.82f, 1f),
-                    Shader.TileMode.CLAMP
-                )
-            }
-            canvas.drawRect(0f, 0f, fullW, fullH, liquidSweep)
-
-            // 3) 底部内沿折光回弹（光线穿过曲面玻璃后在底缘聚光）
-            val bottomBounce = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                shader = LinearGradient(
-                    0f, fullH * 0.76f, 0f, fullH,
-                    intArrayOf(0x00FFFFFF, 0x14FFFFFF, 0x36FFFFFF),
-                    floatArrayOf(0f, 0.60f, 1f),
-                    Shader.TileMode.CLAMP
-                )
-            }
-            canvas.drawRect(0f, fullH * 0.76f, fullW, fullH, bottomBounce)
-
-            // 4) 内层极细冷暖色散折射边（模拟厚玻璃边缘的光学厚度与轻微色散）
-            val innerInset = maxOf(2.4f, 1.35f * scale)
+            // 3) 内层柔和白光描边（玻璃厚度微光）
+            val innerInset = maxOf(2.2f, 1.3f * scale)
             val innerRect = RectF(innerInset, innerInset, fullW - innerInset, fullH - innerInset)
             val innerRadius = (cornerPx - innerInset * 0.7f).coerceAtLeast(4f)
-            val dispersionPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            val innerGlowStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 style = Paint.Style.STROKE
-                strokeWidth = maxOf(1.6f, 1.15f * scale)
+                strokeWidth = maxOf(1.4f, 1.0f * scale)
                 shader = LinearGradient(
-                    0f, 0f, fullW, fullH,
-                    intArrayOf(0x4AD4EEFF, 0x10FFFFFF, 0x0C000000, 0x14FFFFFF, 0x38FFE8D2),
-                    floatArrayOf(0f, 0.28f, 0.52f, 0.76f, 1f),
+                    0f, 0f, 0f, fullH,
+                    intArrayOf(0x52FFFFFF, 0x14FFFFFF, 0x26FFFFFF),
+                    floatArrayOf(0f, 0.50f, 1f),
                     Shader.TileMode.CLAMP
                 )
             }
-            canvas.drawRoundRect(innerRect, innerRadius, innerRadius, dispersionPaint)
+            canvas.drawRoundRect(innerRect, innerRadius, innerRadius, innerGlowStroke)
 
-            // 5) 外层锐利高光玻璃棱边（左上主高光 + 右下反光 + 侧肩通透衰减）
-            val rimW = maxOf(1.6f, 1.05f * scale)
+            // 4) 外层清晰柔白流体棱边（顶沿亮白 + 侧边通透 + 底沿柔和反光）
+            val rimW = maxOf(1.5f, 1.0f * scale)
             val rimInset = rimW * 0.55f
             val rimRect = RectF(rimInset, rimInset, fullW - rimInset, fullH - rimInset)
             val rimRadius = (cornerPx - rimInset * 0.5f).coerceAtLeast(4f)
@@ -1044,16 +1034,14 @@ internal object WidgetRenderer {
                 style = Paint.Style.STROKE
                 strokeWidth = rimW
                 shader = LinearGradient(
-                    0f, 0f, fullW, fullH,
+                    0f, 0f, fullW * 0.35f, fullH,
                     intArrayOf(
-                        0xEBFFFFFF.toInt(),
-                        0x88FFFFFF.toInt(),
-                        0x20FFFFFF,
-                        0x18FFFFFF,
-                        0x6EFFFFFF,
-                        0xC4FFFFFF.toInt()
+                        0xC2FFFFFF.toInt(),
+                        0x66FFFFFF,
+                        0x30FFFFFF,
+                        0x78FFFFFF
                     ),
-                    floatArrayOf(0f, 0.17f, 0.44f, 0.62f, 0.84f, 1f),
+                    floatArrayOf(0f, 0.28f, 0.65f, 1f),
                     Shader.TileMode.CLAMP
                 )
             }

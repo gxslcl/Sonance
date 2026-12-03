@@ -40,8 +40,10 @@ import androidx.media3.exoplayer.DecoderReuseEvaluation
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.analytics.AnalyticsListener
+import androidx.media3.common.TrackSelectionParameters
 import androidx.media3.exoplayer.audio.AudioOffloadSupport
 import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioOffloadSupportProvider
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -210,7 +212,7 @@ class PlaybackService : MediaLibraryService() {
         //    audioProcessorChain（导致均衡器、音效、卡拉OK 和频谱全失效）。关闭后 SonanceAudioProcessor 已
         //    通过 PcmCodec 原生解码 16/24/32/Float 并在内部全程 32/64 位处理。
         val audioSink = DefaultAudioSink.Builder(this)
-            .setAudioOffloadSupportProvider { _, _ -> AudioOffloadSupport.DEFAULT_UNSUPPORTED }
+            .setAudioOffloadSupportProvider(DefaultAudioOffloadSupportProvider(this))
             .setEnableFloatOutput(false)
             .setAudioProcessors(arrayOf<AudioProcessor>(audioProcessor))
             .build()
@@ -245,6 +247,10 @@ class PlaybackService : MediaLibraryService() {
         exoPlayer = player
 
         syncDspAndPlayerModesIfCold(player)
+        PcmBus.onPipelinePolicyChanged = { immediateDisable ->
+            scheduleAudioOffloadSync(immediate = immediateDisable)
+        }
+        syncAudioOffloadPolicy(player)
 
         val sessionActivity = PendingIntent.getActivity(
             this,
@@ -300,6 +306,7 @@ class PlaybackService : MediaLibraryService() {
         }
         UsbExclusive.onExclusiveRuntimeChanged = { active, device, forceRebuildTrack ->
             syncUsbExclusiveRuntime(active, device, forceRebuildTrack)
+            scheduleAudioOffloadSync(immediate = active)
         }
         UsbExclusive.syncWithPrefs(this)
         if (UsbExclusive.isActive()) {
@@ -1406,7 +1413,56 @@ class PlaybackService : MediaLibraryService() {
             if (p != null && p.isPlaying) {
                 scheduleNextPlaybackTick(p)
             }
+            exoPlayer?.let { syncAudioOffloadPolicy(it) }
         }
+    }
+
+    private var lastAudioOffloadEnabled: Boolean? = null
+    private val pendingAudioOffloadSync = Runnable {
+        exoPlayer?.let { syncAudioOffloadPolicy(it) }
+    }
+
+    private fun scheduleAudioOffloadSync(immediate: Boolean) {
+        mainHandler.removeCallbacks(pendingAudioOffloadSync)
+        if (immediate) {
+            mainHandler.post(pendingAudioOffloadSync)
+        } else {
+            // 释放频谱/关闭音效后防抖 1.5s 再切入硬件 Offload，避免页面快速滑动或连点开关反复切换音频链路
+            mainHandler.postDelayed(pendingAudioOffloadSync, 1_500L)
+        }
+    }
+
+    private fun shouldEnableAudioOffload(player: ExoPlayer): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return false
+        if (EqBus.enabled) return false
+        if (SoundFxBus.enabled && !SoundFxBus.bypass) return false
+        if (KaraokeBus.enabled) return false
+        if (UsbExclusive.isActive()) return false
+        if (PcmBus.hasConsumers) return false
+        val params = player.playbackParameters
+        return params.speed == 1f && params.pitch == 1f
+    }
+
+    private fun syncAudioOffloadPolicy(player: ExoPlayer) {
+        val wantOffload = shouldEnableAudioOffload(player)
+        if (lastAudioOffloadEnabled == wantOffload) return
+        lastAudioOffloadEnabled = wantOffload
+        val offloadPrefs = TrackSelectionParameters.AudioOffloadPreferences.Builder()
+            .setAudioOffloadMode(
+                if (wantOffload) {
+                    TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_ENABLED
+                } else {
+                    TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_DISABLED
+                }
+            )
+            .setIsGaplessSupportRequired(false)
+            .setIsSpeedChangeSupportRequired(false)
+            .build()
+        player.trackSelectionParameters = player.trackSelectionParameters
+            .buildUpon()
+            .setAudioOffloadPreferences(offloadPrefs)
+            .build()
+        android.util.Log.i("SonanceAudio", "硬件 AudioOffload 切换: enabled=$wantOffload")
     }
 
     private fun drainWidgetSync() {
@@ -2378,6 +2434,8 @@ class PlaybackService : MediaLibraryService() {
         pendingBtRecovery?.let { mainHandler.removeCallbacks(it) }
         pendingBtRecovery = null
         UsbExclusive.onExclusiveRuntimeChanged = null
+        PcmBus.onPipelinePolicyChanged = null
+        mainHandler.removeCallbacks(pendingAudioOffloadSync)
         pendingBtPause?.let { mainHandler.removeCallbacks(it) }
         pendingBtPause = null
         audioDeviceCallback?.let { cb ->
@@ -2420,16 +2478,13 @@ class PlaybackService : MediaLibraryService() {
  * [DefaultRenderersFactory.buildAudioSink]。
  */
 /**
- * 对已知在部分 OEM 硬件 MediaCodec（MTK / 高通 / 部分定制 ROM）上容易“不报错却解码出纯静音”
- * 或私有封装异常的格式，优先走内置 FFmpeg 软解；常见低功耗硬件解码主力（MP3 / AAC 等）
- * 仍保留给硬件 DSP，兼顾省电与兼容。
+ * 对已知在硬件 MediaCodec 上普遍缺少原生支持或易出现私有封装异常的编码（ALAC / 多声道 AC3/DTS / AMR 等），
+ * 优先走内置 FFmpeg 软解；常见低功耗主力格式（MP3 / AAC / FLAC / Vorbis / Opus）保留给系统硬件/原生解码器
+ * 以大幅降低前后台听歌 CPU 占用与发热，异常时仍由 `setEnableDecoderFallback(true)` 自动回退 FFmpeg。
  */
 internal fun shouldPreferFfmpegAudioDecoder(mimeType: String?): Boolean {
     val mime = mimeType?.trim()?.lowercase(java.util.Locale.ROOT) ?: return false
-    return mime == MimeTypes.AUDIO_FLAC ||
-        mime == MimeTypes.AUDIO_ALAC ||
-        mime == MimeTypes.AUDIO_VORBIS ||
-        mime == MimeTypes.AUDIO_OPUS ||
+    return mime == MimeTypes.AUDIO_ALAC ||
         mime == MimeTypes.AUDIO_MPEG_L2 ||
         mime == MimeTypes.AUDIO_AC3 ||
         mime == MimeTypes.AUDIO_E_AC3 ||

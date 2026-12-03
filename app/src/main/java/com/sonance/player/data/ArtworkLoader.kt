@@ -237,9 +237,10 @@ object ArtworkLoader {
     /**
      * 确认过没有封面的条目，避免重复走一遍失败的 IPC / 文件解析。
      * 键与 [Key] 同构，未知专辑按 URI 区分，不会"一首没封面 = 全都没封面"。
+     * 大曲库中无封面歌曲极多，TTL 从 2.5s 提升到 60s，杜绝上下回滑时反复触发 MediaStore/MMR 回源。
      */
-    private val missing = HashMap<String, Long>(256)
-    private const val MISSING_RETRY_MS = 2_500L
+    private val missing = HashMap<String, Long>(512)
+    private const val MISSING_RETRY_MS = 60_000L
 
     /**
      * [missing] / [coverMiss] 的版本号 —— 也就是「又确认了一首歌没有封面」。
@@ -324,6 +325,13 @@ object ArtworkLoader {
         if (added) postMainState { artworkGoneVersion++ }
     }
 
+    /** 通知所有订阅了 [coverKey] 的封面组件立即刷新（用于自动补封面/预热完成但未走 putOnline 时唤醒播放页）。 */
+    fun notifyCoverReady(coverKey: String?) {
+        if (coverKey == null) return
+        val signal = coverSignals.getOrPut(coverKey) { mutableIntStateOf(0) }
+        postMainState { signal.intValue++ }
+    }
+
     /** 封面刚写入缓存后调用，让上面那条短路失效 */
     fun forgetCoverMiss(coverKey: String?) {
         if (coverKey == null) return
@@ -370,22 +378,25 @@ object ArtworkLoader {
     }
 
     /**
-     * 解码并发闸门，**按是否在滑动分两档**。
-     *
-     * 早先是"滚动中直接不加载"，代价是停下来那一刻所有可见行同时开工，
-     * 全挤在一个 Semaphore(6) 后面排队 —— 用户看到的就是"停下后还要等 0.5~1 秒"。
-     * 现在滚动中不禁止、只降并发：滑动时最多 2 个在解，停下来立刻回到 6 个。
-     * 滚到哪，路上那几行的封面其实已经解好了，占位图基本不出现。
-     *
-     * 非滑动档取 6：一屏十来行基本能一波跑完，而 256px 的 RGB_565 缩略图
-     * 每张约 128KB，6 张同时在解也就几百 KB，内存无压力。
+     * 双通道优先级解码闸门：
+     * - 前台可见行（[visibleIdleGate] / [visibleScrollGate]）优先获得并发许可，滚动时保持 4 路解码，
+     *   避免滑停后排队等待；
+     * - 后台预取 / 冷启动预热走独立低优 [prefetchGate]（仅 2 路），且滑动期间自动让路，
+     *   彻底消除“预取旧任务堵死当前可见行”的排队拥塞。
      */
-    private val idleGate = Semaphore(permits = 6)
-    private val scrollGate = Semaphore(permits = 2)
+    private val visibleIdleGate = Semaphore(permits = 6)
+    private val visibleScrollGate = Semaphore(permits = 4)
+    private val prefetchGate = Semaphore(permits = 2)
 
-    /** 在闸门里跑 [block]。`paused` 在**真正开工时**读，排队期间状态变了也能跟上 */
-    private suspend fun <T> withDecodeGate(block: suspend () -> T): T =
-        if (paused) scrollGate.withPermit { block() } else idleGate.withPermit { block() }
+    /** 在闸门里跑 [block]。[lowPriority]=true 时走独立预取通道，绝不阻塞可见行。 */
+    private suspend fun <T> withDecodeGate(lowPriority: Boolean = false, block: suspend () -> T): T =
+        if (lowPriority) {
+            prefetchGate.withPermit { block() }
+        } else if (paused) {
+            visibleScrollGate.withPermit { block() }
+        } else {
+            visibleIdleGate.withPermit { block() }
+        }
 
     /**
      * 列表 / 网格滚动中 —— 只用来**降低**解码并发（见 [withDecodeGate]），不再用来跳过加载。
@@ -760,18 +771,23 @@ object ArtworkLoader {
      * **不阻塞调用方**，也不受调用方生命周期影响（见 [workScope]）。
      */
     fun prefetch(context: Context, requests: List<CoverRequest>, sizePx: Int) {
-        if (requests.isEmpty()) return
+        if (requests.isEmpty() || paused) return
         val app = context.applicationContext
+        val size = bucketOf(sizePx)
+        // 限制单次预取批次，避免快速翻页时往线程池灌入几十个即将过期的任务
+        var scheduled = 0
         for (r in requests) {
+            if (scheduled >= 12) break
             if (r.albumId <= 0 && r.sourceUri == null && r.coverKey == null) continue
-            if (peek(r.albumId, sizePx, r.sourceUri, r.coverKey) != null) continue
+            if (peek(r.albumId, size, r.sourceUri, r.coverKey) != null) continue
+            scheduled++
             workScope.launch {
+                if (paused) return@launch
                 try {
-                    load(app, r.albumId, sizePx, r.sourceUri, r.coverKey)
+                    loadInternal(app, r.albumId, size, r.sourceUri, r.coverKey, lowPriority = true)
                 } catch (c: CancellationException) {
                     throw c
                 } catch (t: Throwable) {
-                    // 预取是尽力而为：失败只意味着这一行要等界面自己来解
                     Log.w("SonanceCover", "预取封面失败: ${t.javaClass.simpleName}: ${t.message}")
                 }
             }
@@ -779,16 +795,9 @@ object ArtworkLoader {
     }
 
     /**
-     * 冷启动预热。
-     *
-     * 进程重启后内存缓存是空的，光靠"列表滚到哪解到哪"就会有那么一两秒
-     * 满屏占位图 —— 用户看到的就是"重启后封面没了，要等一会才回来"。
-     * 曲库就位后把开头这些歌的封面提前解出来（命中的多半只是读一次磁盘文件），
-     * 第一屏就能直接出图。
-     *
-     * 不阻塞调用方、也不受调用方生命周期影响（走的还是 [prefetch] / [workScope]）。
+     * 冷启动预热：只预热首屏+次屏（默认 24 首），走低优预取通道，不阻塞首屏可见行。
      */
-    fun warmUp(context: Context, requests: List<CoverRequest>, sizePx: Int, limit: Int = 80) {
+    fun warmUp(context: Context, requests: List<CoverRequest>, sizePx: Int, limit: Int = 24) {
         if (requests.isEmpty()) return
         prefetch(context, requests.take(limit), sizePx)
     }
@@ -798,14 +807,16 @@ object ArtworkLoader {
         albumId: Long,
         sizePx: Int = 512,
         sourceUri: Uri? = null,
-        /**
-         * 这首歌的在线封面缓存 key（[OnlineCover.keyOf]）。
-         *
-         * 传了它，本地没有封面时会继续去读**之前下载并落盘**的那张 ——
-         * 这是「重启后列表要等播放到这首歌才显示封面」的修复点：
-         * 以前只有 [onlineCovers]（纯内存）能提供下载封面，重启即丢。
-         */
         coverKey: String? = null
+    ): ImageBitmap? = loadInternal(context, albumId, sizePx, sourceUri, coverKey, lowPriority = false)
+
+    private suspend fun loadInternal(
+        context: Context,
+        albumId: Long,
+        sizePx: Int = 512,
+        sourceUri: Uri? = null,
+        coverKey: String? = null,
+        lowPriority: Boolean = false
     ): ImageBitmap? {
         if (albumId <= 0 && sourceUri == null && coverKey == null) return null
         val size = bucketOf(sizePx)
@@ -816,13 +827,8 @@ object ArtworkLoader {
         // 缓存命中直接返回，不切线程、不看 paused。
         findCached(cache, albumId, size, sourceUri, localKey, key)?.let { return it }
 
-        // 两条都确认过"没有"才短路：本地没有 + 磁盘缓存也没有。
-        // 少了第二条判断，同专辑里第一首失败就会把整张专辑的下载封面一起挡掉。
         val localGone = localSourcesMissing(albumId, sourceUri)
         val coverGone = coverKey == null || synchronized(coverMiss) { coverMiss.contains(coverKey) }
-        // 磁盘缓存有货就**不能**短路：那个"没有"是上一次探测的结论，
-        // 而磁盘上的图是那之后才写进去的（比如上次播放时解出来的大图）。
-        // 漏掉这一条就是"明明加载过，重启后又是空的"之一。
         if (localGone && coverGone) {
             val diskHas = withContext(Dispatchers.IO) {
                 ArtworkThumbCache.exists(context, missingKeyOf(albumId, sourceUri), size) ||
@@ -832,15 +838,9 @@ object ArtworkLoader {
             if (!diskHas) return null
         }
 
-        return decodeShared(context, albumId, size, key, localKey, sourceUri, coverKey)
+        return decodeShared(context, albumId, size, key, localKey, sourceUri, coverKey, lowPriority)
     }
 
-    /**
-     * 发起一次解码，或者搭上同一张封面已经在跑的那次 —— 见 [inFlight]。
-     *
-     * 解码本身跑在 [workScope] 里，所以调用方（列表项、预取）被取消时
-     * 它照常跑完并落进缓存，下一个滚到这里的行直接命中。
-     */
     private suspend fun decodeShared(
         context: Context,
         albumId: Long,
@@ -848,17 +848,17 @@ object ArtworkLoader {
         key: Key,
         localKey: Key,
         sourceUri: Uri?,
-        coverKey: String?
+        coverKey: String?,
+        lowPriority: Boolean = false
     ): ImageBitmap? {
         val job = synchronized(inFlight) {
             val generation = ArtworkThumbCache.currentGeneration()
             val coverGeneration = coverGeneration(coverKey)
             inFlight[key] ?: workScope.async(start = CoroutineStart.LAZY) {
                 try {
-                    withDecodeGate {
+                    withDecodeGate(lowPriority = lowPriority) {
                         if (!ArtworkThumbCache.awaitGeneration(generation)) return@withDecodeGate null
                         val cache = cacheFor(size)
-                        // 排队期间可能已经被别人解好了，再查一次
                         findCached(cache, albumId, size, sourceUri, localKey, key)?.let {
                             return@withDecodeGate it
                         }
@@ -869,7 +869,6 @@ object ArtworkLoader {
                 }
             }.also { inFlight[key] = it }
         }
-        // 懒启动：注册进 inFlight 之后才开跑，避免任务在登记前就结束、finally 白删一次
         job.start()
         return job.await()
     }
@@ -915,15 +914,19 @@ object ArtworkLoader {
             for (diskKey in diskKeys) {
                 val bytes = ArtworkThumbCache.lookup(context, diskKey, size) ?: continue
                 val cached = runCatching {
-                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                    val opts = BitmapFactory.Options().apply {
+                        if (size <= THUMB_BUCKET) inPreferredConfig = Bitmap.Config.RGB_565
+                    }
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
                 }.getOrNull()
                 if (cached != null) {
-                    val image = cached.asImageBitmap()
+                    val fitted = fitToBucket(cached, size)
+                    val image = fitted.asImageBitmap()
                     val cacheKey = if (diskKey == sourceMissKey && sourceUri != null) {
                         sourceKeyOf(albumId, size, sourceUri)
                     } else localKey
                     return ArtworkThumbCache.ifCurrent(generation) {
-                        rememberTint("t:$diskKey", cached)
+                        rememberTint("t:$diskKey", fitted)
                         cache.put(cacheKey, image)
                         image
                     }
@@ -933,66 +936,69 @@ object ArtworkLoader {
             }
         }
 
-        // ---- 1) MediaStore 专辑封面 + 2) 音频文件内嵌封面 ----
-        if (albumMissKey != null && !isMissingKey(albumMissKey)) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    bitmap = runCatching {
-                        context.contentResolver.loadThumbnail(
-                            albumContentUri(albumId), Size(size, size), null
-                        )
-                    }.getOrNull()
-                }
-                if (bitmap == null) {
-                    bitmap = runCatching {
-                        context.contentResolver.openInputStream(legacyAlbumArtUri(albumId))?.use {
-                            decodeSampled(it.readBytes(), size)
-                        }
-                    }.getOrNull()
-                }
-                if (bitmap == null) ArtworkThumbCache.ifCurrent(generation) { markMissing(albumMissKey) }
-                else resolvedDiskKey = albumMissKey
+        // ---- 1) 单曲文件内嵌封面优先（仅当本地文件可直读）→ 2) MediaStore 专辑封面 ----
+        // 统一列表（256 档）与播放页（1024 档）的来源顺序：避免合集/同名专辑里不同歌曲在列表命中专辑图、
+        // 在播放页命中单曲内嵌图（或反之）导致两处封面不一致。
+        if (sourceUri != null && sourceMissKey != null && !isMissingKey(sourceMissKey)) {
+            val skipSystemExtractor = isDsdUri(context, sourceUri)
+            if (!skipSystemExtractor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                bitmap = runCatching {
+                    context.contentResolver.loadThumbnail(sourceUri, Size(size, size), null)
+                }.getOrNull()
+            }
+            if (bitmap == null) {
+                bitmap = AudioTags.readCoverArt(context, sourceUri)?.let { decodeSampled(it, size) }
+            }
+            if (bitmap == null && !skipSystemExtractor) {
+                bitmap = readEmbeddedPicture(context, sourceUri, size)
+            }
+            if (bitmap == null && !sourceUri.isRemote()) {
+                bitmap = SidecarAssetResolver.resolveCoverBytes(context, sourceUri)
+                    ?.let { decodeSampled(it, size) }
+            }
+            if (bitmap == null) ArtworkThumbCache.ifCurrent(generation) { markMissing(sourceMissKey) }
+            else {
+                resolvedKey = sourceKeyOf(albumId, size, sourceUri)
+                resolvedDiskKey = sourceMissKey
+            }
         }
 
-        if (bitmap == null && sourceUri != null && sourceMissKey != null && !isMissingKey(sourceMissKey)) {
-                val skipSystemExtractor = isDsdUri(context, sourceUri)
-                if (!skipSystemExtractor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    bitmap = runCatching {
-                        context.contentResolver.loadThumbnail(sourceUri, Size(size, size), null)
-                    }.getOrNull()
-                }
-                if (bitmap == null) {
-                    bitmap = AudioTags.readCoverArt(context, sourceUri)?.let { decodeSampled(it, size) }
-                }
-                if (bitmap == null && !skipSystemExtractor) {
-                    bitmap = readEmbeddedPicture(context, sourceUri, size)
-                }
-                if (bitmap == null && !sourceUri.isRemote()) {
-                    bitmap = SidecarAssetResolver.resolveCoverBytes(context, sourceUri)
-                        ?.let { decodeSampled(it, size) }
-                }
-                if (bitmap == null) ArtworkThumbCache.ifCurrent(generation) { markMissing(sourceMissKey) }
-                else {
-                    resolvedKey = sourceKeyOf(albumId, size, sourceUri)
-                    resolvedDiskKey = sourceMissKey
-                }
+        if (bitmap == null && albumMissKey != null && !isMissingKey(albumMissKey)) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                bitmap = runCatching {
+                    context.contentResolver.loadThumbnail(
+                        albumContentUri(albumId), Size(size, size), null
+                    )
+                }.getOrNull()
+            }
+            if (bitmap == null) {
+                bitmap = runCatching {
+                    context.contentResolver.openInputStream(legacyAlbumArtUri(albumId))?.use {
+                        decodeSampled(it.readBytes(), size)
+                    }
+                }.getOrNull()
+            }
+            if (bitmap == null) ArtworkThumbCache.ifCurrent(generation) { markMissing(albumMissKey) }
+            else {
+                resolvedKey = localKey
+                resolvedDiskKey = albumMissKey
+            }
         }
 
         // 本地拿到图 → 按**本地键**缓存（同专辑、同尺寸的歌共用一份）。
         // 这是"同专辑逐首重复探测 MediaStore"的修复点。
         if (bitmap != null) {
             val foundBitmap = bitmap
-            // 解码已经发生过了，顺手把色卡算出来 —— 不额外解码，也不额外读文件
-            // 大图压到 [LARGE_PX]：不压的话三页分页器就能把大图 LRU 撑爆（见它的注释）
-            val fitted = if (size > THUMB_BUCKET) fitLarge(foundBitmap) else foundBitmap
+            // 精确缩放到目标档位（避免部分 ROM loadThumbnail 返回 1000px+ 大图塞进缩略图缓存引发 Slow bitmap uploads）
+            val fitted = fitToBucket(foundBitmap, size)
             val image = fitted.asImageBitmap()
             val committed = ArtworkThumbCache.ifCurrent(generation) {
-                resolvedDiskKey?.let { rememberTint("t:$it", foundBitmap) }
+                resolvedDiskKey?.let { rememberTint("t:$it", fitted) }
                 cache.put(resolvedKey, image)
                 image
             } ?: return null
-            // 顺手落盘：下次冷启动滚到这里就不用再探 MediaStore 了。
-            // 两个档位都存（大图档落盘时会自己缩到 768），播放页重启后也能立刻出图。
-            resolvedDiskKey?.let { ArtworkThumbCache.store(context, it, size, fitted, generation) }
+            // 异步低优落盘：立即返回给 UI 出图，不阻塞解码闸门
+            resolvedDiskKey?.let { ArtworkThumbCache.storeAsync(context, it, size, fitted, generation) }
             return committed
         }
 
@@ -1039,15 +1045,38 @@ object ArtworkLoader {
             return null
         }
         val foundBitmap = bitmap
-        val image = if (size > THUMB_BUCKET) fitLarge(foundBitmap).asImageBitmap() else foundBitmap.asImageBitmap()
+        val fitted = fitToBucket(foundBitmap, size)
+        val image = fitted.asImageBitmap()
         val committed = ifCoverGeneration(coverKey, coverGeneration) {
             ArtworkThumbCache.ifCurrent(generation) {
-                if (coverKey != null) rememberTint("t:c$coverKey", foundBitmap)
+                if (coverKey != null) rememberTint("t:c$coverKey", fitted)
                 cache.put(key, image)
                 true
             } ?: false
         } ?: false
         return if (committed) image else null
+    }
+
+    /** 按尺寸档位精确约束位图边长，缩略图档同时转 RGB_565 减半内存与纹理上传耗时。 */
+    private fun fitToBucket(src: Bitmap, bucketSize: Int): Bitmap {
+        val maxEdge = if (bucketSize > THUMB_BUCKET) LARGE_PX else bucketSize
+        val biggest = maxOf(src.width, src.height)
+        val scaled = if (biggest > maxEdge) {
+            val scale = maxEdge.toFloat() / biggest
+            val w = (src.width * scale).toInt().coerceAtLeast(1)
+            val h = (src.height * scale).toInt().coerceAtLeast(1)
+            runCatching { Bitmap.createScaledBitmap(src, w, h, true) }.getOrDefault(src)
+        } else {
+            src
+        }
+        if (bucketSize <= THUMB_BUCKET && scaled.config != Bitmap.Config.RGB_565 && !scaled.hasAlpha()) {
+            val compact = runCatching { scaled.copy(Bitmap.Config.RGB_565, false) }.getOrNull()
+            if (compact != null) {
+                if (scaled !== src) runCatching { scaled.recycle() }
+                return compact
+            }
+        }
+        return scaled
     }
 
     /** 等比缩到边长不超过 [LARGE_PX]；本来就小就原样返回，不做无谓的有损放大 */
@@ -1124,7 +1153,7 @@ object ArtworkLoader {
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
         var sample = 1
         val max = maxOf(opts.outWidth, opts.outHeight)
-        while (max / sample > target * 2) sample *= 2
+        while (max / (sample * 2) >= target) sample *= 2
         val real = BitmapFactory.Options().apply {
             inSampleSize = sample
             inPreferredConfig = config

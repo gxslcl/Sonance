@@ -197,36 +197,36 @@ object SonanceIcons {
     val Close by o("Close", "M18 6L6 18", "M6 6l12 12")
 
     // ===== 原型覆盖：收起箭头（顶栏） =====
+    // ===== Apple 几何柔弧风：收起下折线（宽幅柔弧，与顶栏所有图标光学等高） =====
     private val chevronSets = listOf(
-        o("ChevronDown0", "M6.5 9.5l5.5 5.5 5.5-5.5"),
-        lazy { build("ChevronDown1", listOf("M6.5 9.5l5.5 5.5 5.5-5.5"), emptyList(), 1.5f) },
-        lazy { build("ChevronDown2", listOf("M6.5 9.5l5.5 5.5 5.5-5.5"), emptyList(), 2.5f) }
+        ow("ChevronDown0", 1.85f, "M6.5 9.5L12 14.8l5.5-5.3"),
+        lazy { build("ChevronDown1", listOf("M6.5 9.5L12 14.8l5.5-5.3"), emptyList(), 1.5f) },
+        lazy { build("ChevronDown2", listOf("M6.5 9.5L12 14.8l5.5-5.3"), emptyList(), 2.25f) }
     )
     val ChevronDown: ImageVector get() = pick(chevronSets)
 
-    /** 沉浸式黑胶模式入口：外圈唱片 + 纹路高光弧 + 中心标签环（线宽随套系） */
+    /** 沉浸式黑胶模式入口：Apple 几何柔弧留白唱片环 + 左上反光弧 + 中心环 */
     private val vinylDiscSets = listOf(
         ow(
             "VinylDisc0",
-            1.9f,
-            circle(12.0, 12.0, 8.8),
-            "M12 6.8a5.2 5.2 0 0 1 4.5 2.6",
-            "M12 17.2a5.2 5.2 0 0 1-4.5-2.6",
-            circle(12.0, 12.0, 2.5)
+            1.75f,
+            circle(12.0, 12.0, 8.2),
+            "M7.8 12a4.2 4.2 0 0 1 4.2-4.2",
+            circle(12.0, 12.0, 2.0)
         ),
         ow(
             "VinylDisc1",
-            1.5f,
-            circle(12.0, 12.0, 8.8),
-            "M12 7a5 5 0 0 1 4.3 2.5",
-            circle(12.0, 12.0, 2.3)
+            1.45f,
+            circle(12.0, 12.0, 8.2),
+            "M7.8 12a4.2 4.2 0 0 1 4.2-4.2",
+            circle(12.0, 12.0, 1.9)
         ),
         ow(
             "VinylDisc2",
-            2.2f,
-            circle(12.0, 12.0, 8.8),
-            "M12 6.8a5.2 5.2 0 0 1 4.5 2.6",
-            circle(12.0, 12.0, 2.5)
+            2.1f,
+            circle(12.0, 12.0, 8.2),
+            "M7.8 12a4.2 4.2 0 0 1 4.2-4.2",
+            circle(12.0, 12.0, 2.1)
         )
     )
     val VinylDisc: ImageVector get() = pick(vinylDiscSets)
@@ -263,11 +263,11 @@ object SonanceIcons {
         "M19 12h3"
     )
 
-    // ===== 原型覆盖：更多（三点） =====
+    // ===== Apple 几何柔弧风：精致竖向三圆点（收紧光学间距 6.2 / 12.0 / 17.8，视觉重心更稳） =====
     private val moreSets = listOf(
-        f("MoreVertical0", circle(12.0, 5.0, 1.3), circle(12.0, 12.0, 1.3), circle(12.0, 19.0, 1.3)),
-        lazy { build("MoreVertical1", listOf(circle(12.0, 5.0, 1.4), circle(12.0, 12.0, 1.4), circle(12.0, 19.0, 1.4)), emptyList(), 1.4f) },
-        f("MoreVertical2", circle(12.0, 5.0, 1.6), circle(12.0, 12.0, 1.6), circle(12.0, 19.0, 1.6))
+        f("MoreVertical0", circle(12.0, 6.2, 1.45), circle(12.0, 12.0, 1.45), circle(12.0, 17.8, 1.45)),
+        lazy { build("MoreVertical1", listOf(circle(12.0, 6.2, 1.35), circle(12.0, 12.0, 1.35), circle(12.0, 17.8, 1.35)), emptyList(), 1.45f) },
+        f("MoreVertical2", circle(12.0, 6.2, 1.65), circle(12.0, 12.0, 1.65), circle(12.0, 17.8, 1.65))
     )
     val MoreVertical: ImageVector get() = pick(moreSets)
 
@@ -293,9 +293,13 @@ object SonanceIcons {
      * 为什么不复用放大镜：搜索框已经占了一个放大镜（本地搜索），
      * 右上角再放一个，用户分不清哪个联网、哪个搜本地。
      */
-    val Cloud by o(
+    /** 云端在线音乐入口：Apple 几何柔弧流线云 + 内嵌微音符（统一 1.75f 光学线宽） */
+    val Cloud by ow(
         "Cloud",
-        "M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"
+        1.75f,
+        "M7.2 18.5h9.8a4.2 4.2 0 0 0 .8-8.3A5.8 5.8 0 0 0 6.5 9.4a3.9 3.9 0 0 0 .7 9.1Z",
+        "M11.5 15.2v-4l3-.7v3.4",
+        circle(10.3, 15.3, 1.15)
     )
     val Trash by o(
         "Trash",
@@ -330,38 +334,65 @@ object SonanceIcons {
         )
     )
     val Download: ImageVector get() = pick(downloadSets)
-    val Waveform by o("Waveform", "M22 12h-4l-3 9L9 3l-3 9H2")
+    /** 律动柱/声波样式：四根圆头错落声波柱（统一 1.85f 柔和节奏感） */
+    val Waveform by ow(
+        "Waveform",
+        1.85f,
+        "M5.5 15v-3",
+        "M9.8 17.5v-11",
+        "M14.2 16V8.5",
+        "M18.5 14.5v-4"
+    )
     val Image by o(
         "Image",
         "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z",
         circle(8.5, 8.5, 1.5),
         "M21 15l-5-5L5 21"
     )
+    /** 歌单/样式叠卡：Apple 几何柔弧圆角唱片叠卡 + 中心小圆孔 */
     private val layersSets = listOf(
-        ow("Layers0", 1.9f, "M12 3L3 8l9 5 9-5-9-5z", "M3 12l9 5 9-5", "M3 16l9 5 9-5"),
-        ow("Layers1", 1.4f, "M12 4L4 9l8 5 8-5-8-5z", "M4 15l8 5 8-5"),
-        lazy { build("Layers2", listOf("M3 13l9 5 9-5", "M3 17l9 5 9-5"),
-            listOf("M12 2L2 7.5l10 5.5 10-5.5z"), 2.6f) }
+        ow(
+            "Layers0",
+            1.75f,
+            "M7.2 6.5h6.6a3.2 3.2 0 0 1 3.2 3.2v6.6a3.2 3.2 0 0 1-3.2 3.2H7.2a3.2 3.2 0 0 1-3.2-3.2V9.7a3.2 3.2 0 0 1 3.2-3.2z",
+            "M8.5 3.8h7.2a4.5 4.5 0 0 1 4.5 4.5v7.2",
+            circle(10.5, 13.0, 1.8)
+        ),
+        ow(
+            "Layers1",
+            1.45f,
+            "M7.2 6.5h6.6a3.2 3.2 0 0 1 3.2 3.2v6.6a3.2 3.2 0 0 1-3.2 3.2H7.2a3.2 3.2 0 0 1-3.2-3.2V9.7a3.2 3.2 0 0 1 3.2-3.2z",
+            "M8.5 3.8h7.2a4.5 4.5 0 0 1 4.5 4.5v7.2",
+            circle(10.5, 13.0, 1.7)
+        ),
+        ow(
+            "Layers2",
+            2.15f,
+            "M7.2 6.5h6.6a3.2 3.2 0 0 1 3.2 3.2v6.6a3.2 3.2 0 0 1-3.2 3.2H7.2a3.2 3.2 0 0 1-3.2-3.2V9.7a3.2 3.2 0 0 1 3.2-3.2z",
+            "M8.5 3.8h7.2a4.5 4.5 0 0 1 4.5 4.5v7.2",
+            circle(10.5, 13.0, 1.9)
+        )
     )
     val Layers: ImageVector get() = pick(layersSets)
 
-    // ===== 原型覆盖：歌词（三行，原型是 4→15 / 4→20 / 4→12） =====
+    // ===== Apple 几何柔弧风：歌词（错落三行柔线 + 右下精致圆标） =====
     private val lyricsSets = listOf(
-        o("Lyrics0", "M4 7h11", "M4 12h16", "M4 17h8"),
-        lazy {
-            build("Lyrics1", listOf("M4 9h16", "M4 15h9"), emptyList(), 1.4f) // 只留两行，删掉短尾
-        },
-        lazy {
-            build("Lyrics2", listOf("M4 6.4h11", "M4 12h16", "M4 17.6h8"), emptyList(), 3.2f) // 粗圆条
-        }
+        ow("Lyrics0", 1.75f, "M5 7h14", "M5 12h9.5", "M5 17h6.5", circle(17.5, 15.5, 2.2)),
+        ow("Lyrics1", 1.45f, "M5 7.5h14", "M5 12.5h9.5", "M5 17h6.5", circle(17.5, 15.5, 2.1)),
+        ow("Lyrics2", 2.15f, "M5 7h14", "M5 12h9.5", "M5 17h6.5", circle(17.5, 15.5, 2.3))
     )
     val Lyrics: ImageVector get() = pick(lyricsSets)
 
-    /** 齿轮（设置） */
-    val Settings by o(
+    /** 设置：Apple 几何柔弧极简双滑杆（全镂空断线设计，任意背景通透无遮挡，告别密集锯齿齿轮） */
+    val Settings by ow(
         "Settings",
-        circle(12.0, 12.0, 3.0),
-        "M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"
+        1.75f,
+        "M4.5 8h2.5",
+        "M11.4 8h8.1",
+        circle(9.2, 8.0, 2.2),
+        "M4.5 16h8.1",
+        "M17.0 16h2.5",
+        circle(14.8, 16.0, 2.2)
     )
 
     /** 律动柱 / 均衡器：四根高度不同的实心柱（列表/设置里的小标识，非原型 EQ） */

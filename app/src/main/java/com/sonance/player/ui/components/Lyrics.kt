@@ -78,12 +78,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -92,6 +94,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -2020,8 +2023,11 @@ private fun buildKaraokeText(
 }
 
 /**
- * 当前行有逐字片段时才走这里 —— 它自己读 [smoothPos]，所以每帧只重组这**一行**
- * 文本，不会带着整面歌词（[FullscreenThemedLyrics] / [SyncedLyrics]）一起重组。
+ * 零重组逐字歌词渲染器：
+ * - 底层绘制未唱色文本，顶层叠加同排版已唱色文本；
+ * - 仅在换行/换字号时执行 1 次文本测量并缓存 [TextLayoutResult]；
+ * - 播放推进期间仅在顶层 `drawWithContent` 绘制期读取 [smoothPos]，按字符精确边界做逐行
+ *   `clipRect` 像素级平滑扫色，彻底消除每秒 30 次 Compose 重组、`AnnotatedString` 分配与 `TextLayout` 重排。
  */
 @Composable
 internal fun KaraokeLineText(
@@ -2035,19 +2041,121 @@ internal fun KaraokeLineText(
     textAlign: TextAlign = TextAlign.Start,
     style: TextStyle = TextStyle.Default
 ) {
-    val pos = smoothPos.longValue
-    val text = remember(line, pos, unsungColor, sungColor) {
-        buildKaraokeText(line, pos, unsungColor, sungColor)
+    val segments = line.segments
+    if (segments.isNullOrEmpty()) {
+        Text(
+            text = line.text,
+            fontSize = fontSize,
+            lineHeight = lineHeight,
+            fontWeight = fontWeight,
+            color = sungColor,
+            textAlign = textAlign,
+            style = style
+        )
+        return
     }
-    Text(
-        text = text,
-        fontSize = fontSize,
-        lineHeight = lineHeight,
-        fontWeight = fontWeight,
-        color = unsungColor,
-        textAlign = textAlign,
-        style = style
-    )
+
+    // 预计算每个字符的起止毫秒表（只在换行时算 1 次，绘制期 O(log n) 零分配查询）
+    val timeline = remember(line) {
+        val fullText = StringBuilder()
+        val starts = ArrayList<Long>()
+        val ends = ArrayList<Long>()
+        for (k in segments.indices) {
+            val seg = segments[k]
+            val segStart = seg.timeMs
+            val segEnd = (segments.getOrNull(k + 1)?.timeMs ?: (segStart + KARAOKE_TAIL_MS))
+                .coerceAtLeast(segStart + 1L)
+            val txt = seg.text
+            if (txt.isEmpty()) continue
+            val span = segEnd - segStart
+            val len = txt.length
+            for (ci in 0 until len) {
+                fullText.append(txt[ci])
+                starts.add(segStart + span * ci / len)
+                ends.add((segStart + span * (ci + 1) / len).coerceAtLeast(segStart + span * ci / len + 1L))
+            }
+        }
+        Triple(fullText.toString(), starts.toLongArray(), ends.toLongArray())
+    }
+    val displayText = timeline.first
+    val charStarts = timeline.second
+    val charEnds = timeline.third
+    var layoutResult by remember(displayText, fontSize, lineHeight, fontWeight, textAlign, style) {
+        mutableStateOf<TextLayoutResult?>(null)
+    }
+
+    Box {
+        Text(
+            text = displayText,
+            fontSize = fontSize,
+            lineHeight = lineHeight,
+            fontWeight = fontWeight,
+            color = unsungColor,
+            textAlign = textAlign,
+            style = style,
+            onTextLayout = { layoutResult = it }
+        )
+        Text(
+            text = displayText,
+            fontSize = fontSize,
+            lineHeight = lineHeight,
+            fontWeight = fontWeight,
+            color = sungColor,
+            textAlign = textAlign,
+            style = style,
+            modifier = Modifier
+                .graphicsLayer()
+                .drawWithContent {
+                    val layout = layoutResult ?: return@drawWithContent
+                    val pos = smoothPos.longValue
+                    val totalChars = charStarts.size
+                    if (totalChars == 0) return@drawWithContent
+                    if (pos <= charStarts[0]) return@drawWithContent
+                    if (pos >= charEnds[totalChars - 1]) {
+                        drawContent()
+                        return@drawWithContent
+                    }
+
+                    // 二分查找当前时间所落字符索引
+                    var lo = 0
+                    var hi = totalChars - 1
+                    var curIdx = 0
+                    while (lo <= hi) {
+                        val mid = (lo + hi) ushr 1
+                        if (charStarts[mid] <= pos) {
+                            curIdx = mid
+                            lo = mid + 1
+                        } else {
+                            hi = mid - 1
+                        }
+                    }
+
+                    val charStart = charStarts[curIdx]
+                    val charEnd = charEnds[curIdx]
+                    val rawFrac = ((pos - charStart).toFloat() / (charEnd - charStart).coerceAtLeast(1L)).coerceIn(0f, 1f)
+                    val frac = rawFrac * rawFrac * (3f - 2f * rawFrac)
+                    val curLine = layout.getLineForOffset(curIdx.coerceAtMost(displayText.length - 1))
+
+                    // 1) 当前行之前的整行直接全部揭示
+                    if (curLine > 0) {
+                        val prevBottom = layout.getLineBottom(curLine - 1)
+                        clipRect(left = 0f, top = 0f, right = size.width, bottom = prevBottom) {
+                            this@drawWithContent.drawContent()
+                        }
+                    }
+                    // 2) 当前行按字符精确边界平滑扫过
+                    val box = layout.getBoundingBox(curIdx.coerceAtMost(displayText.length - 1))
+                    val revealX = (box.left + (box.right - box.left) * frac).coerceIn(0f, size.width)
+                    val lineTop = layout.getLineTop(curLine)
+                    val lineBottom = layout.getLineBottom(curLine)
+                    if (revealX > 0f && lineBottom > lineTop) {
+                        clipRect(left = 0f, top = lineTop, right = revealX, bottom = lineBottom) {
+                            this@drawWithContent.drawContent()
+                        }
+                    }
+                }
+        )
+    }
 }
 
 /* ============================================================

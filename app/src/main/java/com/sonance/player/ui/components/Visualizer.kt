@@ -892,8 +892,14 @@ private fun VisualizerCanvas(
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             var lastNanos = 0L
             var settledTicks = 0
+            // 封顶 60fps（15.5ms 最小间隔）：在 120Hz 高刷屏上隔帧推进，RenderThread/hwuiTask 负载减半，
+            // 同时高于 25~40Hz 的真实 FFT 采样率，肉眼观感完全丝滑。
+            val minFrameIntervalNs = 15_500_000L
             while (true) {
                 withFrameNanos { nanos ->
+                    if (lastNanos != 0L && nanos - lastNanos < minFrameIntervalNs) {
+                        return@withFrameNanos
+                    }
                     val dt = if (lastNanos == 0L) {
                         1f / 60f
                     } else {

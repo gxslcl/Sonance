@@ -163,37 +163,38 @@ data class WidgetAuraPalette(
             val hShift = (h + 16f) % 360f
 
             if (isLiquidGlass) {
-                // 苹果 iOS 26 风格液态玻璃：高通透水光玻璃本体（alpha 76..110，彻底告别 78% 暗灰磨砂雾感），
-                // 极淡环境折射染色 + 清晰晶莹的高光棱边（borderColor 用于外缘折光描边）。
-                val glassSat = if (isGray) 0f else (rawSat * 0.22f).coerceAtMost(0.20f)
-                val glowSat = if (isGray) 0f else (rawSat * 0.42f).coerceAtMost(0.36f)
+                // ColorOS 17 灵动流体玻璃（方案 B）：
+                // 清透亮白高透玻璃本体（L=0.93..0.96, alpha 42..70，彻底告别暗棕磨砂）+
+                // 封面主色柔和微光漫射 + 柔和柔白内高光描边 + 纯白高对比主播放键。
+                val glassSat = if (isGray) 0f else (rawSat * 0.16f).coerceAtMost(0.14f)
+                val glowSat = if (isGray) 0f else (rawSat * 0.48f).coerceAtMost(0.42f)
                 return WidgetAuraPalette(
                     isLight = false,
                     isGrayscale = isGray,
                     hueDeg = if (isGray) 0f else h,
                     appliedSat = glassSat,
-                    bgTopLeft = hslToArgb(h, glassSat * 0.65f, 0.28f, 82),
-                    bgMid = hslToArgb(h, glassSat * 0.55f, 0.16f, 96),
-                    bgBottomRight = hslToArgb(hShift, glassSat * 0.70f, 0.12f, 110),
-                    glowTopLeft = if (isGray) 0x26FFFFFF else hslToArgb(h, glowSat, 0.66f, 52),
-                    glowBottomRight = if (isGray) 0x1AFFFFFF else hslToArgb(hShift, glowSat * 0.85f, 0.58f, 40),
-                    topSheen = 0x8CFFFFFF.toInt(),
-                    borderColor = 0xD8FFFFFF.toInt(),
+                    bgTopLeft = hslToArgb(h, glassSat * 0.35f, 0.96f, 70),
+                    bgMid = hslToArgb(h, glassSat * 0.25f, 0.93f, 42),
+                    bgBottomRight = hslToArgb(hShift, glassSat * 0.35f, 0.95f, 58),
+                    glowTopLeft = if (isGray) 0x28FFFFFF else hslToArgb(h, glowSat, 0.74f, 60),
+                    glowBottomRight = if (isGray) 0x16FFFFFF else hslToArgb(hShift, glowSat * 0.70f, 0.72f, 30),
+                    topSheen = 0x5CFFFFFF,
+                    borderColor = 0xB8FFFFFF.toInt(),
                     textPrimary = 0xFFFFFFFF.toInt(),
-                    textSecondary = 0xD6FFFFFF.toInt(),
-                    textDim = 0x9EFFFFFF.toInt(),
-                    pillBg = 0x30FFFFFF,
-                    pillBorder = 0x62FFFFFF,
-                    playBtnBg = 0xDCF6FAFF.toInt(),
-                    playBtnFg = if (isGray) 0xFF10151E.toInt() else hslToArgb(h, min(0.32f, glassSat + 0.10f), 0.16f, 255),
-                    accentBar = if (isGray) 0xE0FFFFFF.toInt() else hslToArgb(h, min(0.50f, glassSat + 0.28f), 0.78f, 255),
-                    trackBg = 0x4CFFFFFF,
-                    trackFill = 0xFFFFFFFF.toInt(),
-                    placeholderBgTop = hslToArgb(h, if (isGray) 0f else glassSat * 0.7f, 0.30f, 138),
-                    placeholderBgBottom = hslToArgb(hShift, if (isGray) 0f else glassSat * 0.7f, 0.18f, 156),
-                    placeholderStroke = 0x55FFFFFF,
-                    placeholderIconTint = 0xDEFFFFFF.toInt(),
-                    coverStroke = 0x58FFFFFF,
+                    textSecondary = 0xDCFFFFFF.toInt(),
+                    textDim = 0xA8FFFFFF.toInt(),
+                    pillBg = 0x3DFFFFFF,
+                    pillBorder = 0x5AFFFFFF,
+                    playBtnBg = 0xEBFFFFFF.toInt(),
+                    playBtnFg = 0xFF14181F.toInt(),
+                    accentBar = if (isGray) 0xE6FFFFFF.toInt() else hslToArgb(h, min(0.48f, glassSat + 0.28f), 0.80f, 255),
+                    trackBg = 0x48FFFFFF,
+                    trackFill = 0xF5FFFFFF.toInt(),
+                    placeholderBgTop = hslToArgb(h, if (isGray) 0f else glassSat * 0.6f, 0.36f, 118),
+                    placeholderBgBottom = hslToArgb(hShift, if (isGray) 0f else glassSat * 0.6f, 0.22f, 136),
+                    placeholderStroke = 0x58FFFFFF,
+                    placeholderIconTint = 0xE6FFFFFF.toInt(),
+                    coverStroke = 0x52FFFFFF,
                     isLiquidGlass = true,
                     isCoverTint = false
                 )

@@ -131,27 +131,44 @@ object CoverCache {
         }
     }
 
+    @Volatile private var selectedDirHasAny: Boolean? = null
+
+    /** 快速判断磁盘上是否存在任何手选封面，绝大多数未手选用户列表滚动直接 0 协程 0 IO 短路。 */
+    fun hasAnySelectedCovers(context: Context): Boolean {
+        selectedDirHasAny?.let { return it }
+        val dir = java.io.File(context.applicationContext.filesDir, SELECTED_DIR)
+        val has = runCatching { dir.isDirectory && (dir.list()?.isNotEmpty() == true) }.getOrDefault(false)
+        selectedDirHasAny = has
+        return has
+    }
+
     /** 手选封面独立存储；保存成功后才允许界面报告已更新。 */
     fun storeSelected(context: Context, songId: Long, sourceUri: Uri?, bytes: ByteArray): Boolean {
         val saved = selectedStore(context).store(songId, sourceUri?.toString(), bytes)
+        if (saved) selectedDirHasAny = true
         if (!saved) Log.w(TAG, "保存手选封面失败：无法安全写入")
         return saved
     }
 
     fun lookupSelected(context: Context, songId: Long, sourceUri: Uri?): ByteArray? {
+        if (!hasAnySelectedCovers(context)) return null
         return selectedStore(context).lookup(songId, sourceUri?.toString())
     }
 
     fun hasSelected(context: Context, songId: Long, sourceUri: Uri?): Boolean {
+        if (!hasAnySelectedCovers(context)) return false
         return selectedStore(context).exists(songId, sourceUri?.toString())
     }
 
     fun migrateSelectedIfAbsent(context: Context, songId: Long, sourceUri: Uri?, bytes: ByteArray): Boolean {
-        return selectedStore(context).migrateIfAbsent(songId, sourceUri?.toString(), bytes)
+        val ok = selectedStore(context).migrateIfAbsent(songId, sourceUri?.toString(), bytes)
+        if (ok) selectedDirHasAny = true
+        return ok
     }
 
     fun removeSelected(context: Context, songId: Long, sourceUri: Uri?) {
         selectedStore(context).remove(songId, sourceUri?.toString())
+        selectedDirHasAny = null
     }
 
     fun remove(context: Context, key: String?) {

@@ -144,7 +144,7 @@ fun CoverArt(
     // sizePx 也进 key：尺寸档变了要重新 peek，否则播放页会拿到列表留下的缩略图。
     // peekAny（不是 peek）：本尺寸档没现成的就先用缩略图档那份顶上，
     // 免得播放页在解码 900px 的那几百毫秒里先闪一张占位图。
-    val exactCached = remember(albumId, sizePx, sourceUri, coverKey, resetVersion) {
+    val exactCached = remember(albumId, sizePx, sourceUri, coverKey, coverRevision, resetVersion) {
         ArtworkLoader.peek(albumId, sizePx, sourceUri, coverKey)
     }
     var bitmap by remember(albumId, sizePx, sourceUri, songId, coverKey, resetVersion) {
@@ -166,7 +166,9 @@ fun CoverArt(
     // （见 withDecodeGate），界面这边只管发起。
     LaunchedEffect(albumId, sizePx, sourceUri, songId, coverKey, coverRevision, selectedRevision, resetVersion) {
         val legacyPinned = songId > 0L && !prefs.pinnedCoverUrl(songId).isNullOrBlank()
-        val checkSelected = selected == null && ArtworkLoader.mayHaveSelected(songId, legacyPinned)
+        val checkSelected = selected == null &&
+            ArtworkLoader.mayHaveSelected(songId, legacyPinned) &&
+            (legacyPinned || com.sonance.player.data.CoverCache.hasAnySelectedCovers(context))
         if (checkSelected) {
             val chosen = ArtworkLoader.loadSelected(context, albumId, sizePx, sourceUri, songId, coverKey, legacyPinned)
             if (chosen != null) {
@@ -183,8 +185,9 @@ fun CoverArt(
             }
             return@LaunchedEffect
         }
-        // 精准尺寸内存缓存已命中：直接复用，0 协程 / 0 信号量 / 0 磁盘 stat！
+        // 精准尺寸内存缓存已命中：直接同步给 bitmap 并复用，0 协程 / 0 信号量 / 0 磁盘 stat！
         if (exactCached != null) {
+            if (bitmap !== exactCached) bitmap = exactCached
             if (sizePx >= 512) {
                 LaunchCoverSnapshot.saveCoverDebounced(context, songId, exactCached)
             }
@@ -199,19 +202,12 @@ fun CoverArt(
             return@LaunchedEffect
         }
         if (albumId <= 0 && sourceUri == null && coverKey == null) return@LaunchedEffect
-        // 只在拿到图时赋值：load() 返回 null 只代表"这次没取到"（可能因为这张
-        // 确实没有封面），**不能**拿它去覆盖已有的图 —— 早先这么写会让
-        // 滚动时封面闪回占位图。
         val loaded = ArtworkLoader.load(context, albumId, sizePx, sourceUri, coverKey)
         if (loaded != null) {
             bitmap = loaded
             if (sizePx >= 512) {
                 LaunchCoverSnapshot.saveCoverDebounced(context, songId, loaded)
             }
-        } else {
-            // 临时媒体服务/文件读失败不视为永久无图；可见行稍后重试一次。
-            delay(2_800)
-            ArtworkLoader.load(context, albumId, sizePx, sourceUri, coverKey)?.let { bitmap = it }
         }
     }
 
@@ -267,10 +263,7 @@ fun PlaceholderCover(seed: String, showMark: Boolean = true, modifier: Modifier 
                 4 -> drawDotGrid(accent)
                 else -> drawSunburst(accent)
             }
-        }
-        if (showMark) {
-            // 中心的小圆点，保持和品牌图标一致的识别度
-            Canvas(Modifier.fillMaxSize()) {
+            if (showMark) {
                 val r = size.minDimension * 0.055f
                 drawCircle(
                     color = accent.copy(alpha = 0.55f),

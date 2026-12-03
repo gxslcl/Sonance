@@ -97,8 +97,8 @@ class WidgetAuraPaletteTest {
         assertFalse(glass.isLight)
         assertFalse(glass.isCoverTint)
         val midAlpha = (glass.bgMid ushr 24) and 0xFF
-        assertTrue("Expected clear translucent liquid glass mid alpha, got $midAlpha", midAlpha in 70..120)
-        assertTrue("Liquid glass must have crisp specular rim alpha", ((glass.borderColor ushr 24) and 0xFF) >= 180)
+        assertTrue("Expected clear translucent fluid glass mid alpha, got $midAlpha", midAlpha in 32..80)
+        assertTrue("Liquid glass must have crisp specular rim alpha", ((glass.borderColor ushr 24) and 0xFF) >= 160)
     }
 
     @Test

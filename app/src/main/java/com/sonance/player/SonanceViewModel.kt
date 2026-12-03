@@ -3900,7 +3900,16 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
                     !prefs.pinnedCoverUrl(song.id).isNullOrBlank())
                     ?: ArtworkLoader.load(app, song.albumId, 320, song.uri, key)
             }
-            if (local != null) return@launch
+            if (local != null) {
+                // 若播放页正在等待大图（900px）或此前因并发竞争显示占位图，顺手预热大图并唤醒播放页 CoverArt 立刻刷新
+                if (ArtworkLoader.peek(song.albumId, 900, song.uri, key) == null) {
+                    withContext(Dispatchers.IO) {
+                        ArtworkLoader.load(app, song.albumId, 900, song.uri, key)
+                    }
+                }
+                ArtworkLoader.notifyCoverReady(key)
+                return@launch
+            }
 
             val bytes = withContext(Dispatchers.IO) {
                 when (val hit = CoverCache.lookup(app, key)) {
@@ -9680,7 +9689,16 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
         val cachedJson = prefs.songsCacheJson
         if (!cachedJson.isNullOrBlank()) {
             runCatching {
-                val list = decodeSongsFromJson(cachedJson)
+                val list = decodeSongsFromJson(cachedJson).map { song ->
+                    val fixedTitle = ExternalAudioResolver.repairMojibake(song.title)
+                    val fixedArtist = ExternalAudioResolver.repairMojibake(song.artist)
+                    val fixedAlbum = ExternalAudioResolver.repairMojibake(song.album)
+                    if (fixedTitle != song.title || fixedArtist != song.artist || fixedAlbum != song.album) {
+                        song.copy(title = fixedTitle, artist = fixedArtist, album = fixedAlbum)
+                    } else {
+                        song
+                    }
+                }
                 if (list.isNotEmpty()) {
                     val visible = filterHidden(list)
                     // 排序键与歌曲缓存配套落盘：冷启动第一帧就是拼音序，

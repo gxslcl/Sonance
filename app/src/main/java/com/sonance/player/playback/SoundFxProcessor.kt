@@ -217,7 +217,9 @@ internal class SoundChainDsp(private val sampleRate: Int, private val channels: 
                 index += channels
             }
         }
-        fx.process(buf, frames)
+        if (!fx.isNeutral) {
+            fx.process(buf, frames)
+        }
         // 无论用户是否启用更早介入的峰值保护，最终 PCM 都不应发生硬削顶。
         safety.process(buf, frames, channels, -0.1f)
         // 旁通或渐入淡出过渡期间混合原始 PCM；稳态湿声跳过无意义的干湿缓冲复制与 lerp

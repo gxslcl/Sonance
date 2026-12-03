@@ -127,12 +127,22 @@ object PcmBus {
 
     private val activeConsumers = AtomicInteger(0)
 
+    /** 音频管线策略变更通知（消费者归零/恢复，或 EQ/音效/卡拉OK 开关变更），供 PlaybackService 同步硬件 AudioOffload。 */
+    @Volatile
+    var onPipelinePolicyChanged: ((Boolean) -> Unit)? = null
+
+    fun notifyPolicyChanged(immediateDisableOffload: Boolean) {
+        onPipelinePolicyChanged?.invoke(immediateDisableOffload)
+    }
+
     /** 仅当封面呼吸页或律动柱真正可见时才开启逐缓冲 PCM 复制与 RMS 计算。 */
     val hasConsumers: Boolean
         get() = activeConsumers.get() > 0
 
     fun acquireConsumer() {
-        activeConsumers.incrementAndGet()
+        if (activeConsumers.incrementAndGet() == 1) {
+            onPipelinePolicyChanged?.invoke(true)
+        }
     }
 
     fun releaseConsumer() {
@@ -141,6 +151,7 @@ object PcmBus {
             ready = false
             rms = 0f
             lastWriteAtMs = 0L
+            onPipelinePolicyChanged?.invoke(false)
         }
     }
 }
