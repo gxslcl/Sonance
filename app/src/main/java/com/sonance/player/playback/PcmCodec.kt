@@ -35,6 +35,13 @@ internal object PcmCodec {
             encoding == C.ENCODING_PCM_32BIT ||
             encoding == C.ENCODING_PCM_FLOAT
 
+    fun isTapSupportedEncoding(encoding: Int): Boolean =
+        isSupportedEncoding(encoding) ||
+            encoding == C.ENCODING_PCM_8BIT ||
+            encoding == C.ENCODING_PCM_16BIT_BIG_ENDIAN ||
+            encoding == C.ENCODING_PCM_24BIT_BIG_ENDIAN ||
+            encoding == C.ENCODING_PCM_32BIT_BIG_ENDIAN
+
     /**
      * Reads [samples] interleaved PCM samples from [inputBuffer] into normalized [-1, 1] floats.
      * Supports 16/24/32-bit signed integer PCM and 32-bit float PCM.
@@ -91,7 +98,24 @@ internal object PcmCodec {
     }
 
     /**
+     * Non-destructively reads [frames] frames of [channels] channels to mono float into [dstMono]
+     * without mutating [inputBuffer]'s position or limit.
+     */
+    fun readToMonoFloat(
+        inputBuffer: ByteBuffer,
+        dstMono: FloatArray,
+        frames: Int,
+        channels: Int,
+        encoding: Int
+    ): Float {
+        if (frames <= 0 || channels <= 0) return 0f
+        val dup = inputBuffer.duplicate().order(inputBuffer.order())
+        return readChunkToMonoAndSumSq(dup, dstMono, frames, channels, encoding)
+    }
+
+    /**
      * Reads [frames] frames of [channels] channels and averages each frame to mono float.
+     * Supports all tap encodings including 8-bit unsigned and big-endian PCM.
      * Returns accumulated squared sum of mono samples for zero-extra-pass RMS computation.
      */
     fun readChunkToMonoAndSumSq(
@@ -101,6 +125,7 @@ internal object PcmCodec {
         channels: Int,
         encoding: Int
     ): Float {
+        if (frames <= 0 || channels <= 0) return 0f
         val invCh = 1f / channels
         val littleEndian = inputBuffer.order() == ByteOrder.LITTLE_ENDIAN
         var sumSq = 0f
@@ -109,27 +134,7 @@ internal object PcmCodec {
             var chSum = 0f
             var c = 0
             while (c < channels) {
-                val sample = when (encoding) {
-                    C.ENCODING_PCM_16BIT -> inputBuffer.short * INV_16
-                    C.ENCODING_PCM_24BIT -> {
-                        val b0 = inputBuffer.get()
-                        val b1 = inputBuffer.get()
-                        val b2 = inputBuffer.get()
-                        val v = if (littleEndian) {
-                            (b0.toInt() and 0xFF) or
-                                ((b1.toInt() and 0xFF) shl 8) or
-                                (b2.toInt() shl 16)
-                        } else {
-                            (b0.toInt() shl 16) or
-                                ((b1.toInt() and 0xFF) shl 8) or
-                                (b2.toInt() and 0xFF)
-                        }
-                        v * INV_24
-                    }
-                    C.ENCODING_PCM_32BIT -> inputBuffer.int * INV_32
-                    C.ENCODING_PCM_FLOAT -> inputBuffer.float
-                    else -> 0f
-                }
+                val sample = readSingleSampleToFloat(inputBuffer, encoding, littleEndian)
                 chSum += sample
                 c++
             }
@@ -139,6 +144,47 @@ internal object PcmCodec {
             i++
         }
         return sumSq
+    }
+
+    private fun readSingleSampleToFloat(
+        buf: ByteBuffer,
+        encoding: Int,
+        bufferLittleEndian: Boolean
+    ): Float = when (encoding) {
+        C.ENCODING_PCM_8BIT -> ((buf.get().toInt() and 0xFF) - 128) / 128f
+        C.ENCODING_PCM_16BIT -> buf.short * INV_16
+        C.ENCODING_PCM_16BIT_BIG_ENDIAN -> {
+            val b0 = buf.get().toInt()
+            val b1 = buf.get().toInt() and 0xFF
+            ((b0 shl 8) or b1).toShort() * INV_16
+        }
+        C.ENCODING_PCM_24BIT -> readInt24(buf, bufferLittleEndian) * INV_24
+        C.ENCODING_PCM_24BIT_BIG_ENDIAN -> readInt24(buf, littleEndian = false) * INV_24
+        C.ENCODING_PCM_32BIT -> buf.int * INV_32
+        C.ENCODING_PCM_32BIT_BIG_ENDIAN -> {
+            val b0 = buf.get().toInt()
+            val b1 = buf.get().toInt() and 0xFF
+            val b2 = buf.get().toInt() and 0xFF
+            val b3 = buf.get().toInt() and 0xFF
+            ((b0 shl 24) or (b1 shl 16) or (b2 shl 8) or b3) * INV_32
+        }
+        C.ENCODING_PCM_FLOAT -> buf.float
+        else -> 0f
+    }
+
+    private fun readInt24(buf: ByteBuffer, littleEndian: Boolean): Int {
+        val b0 = buf.get()
+        val b1 = buf.get()
+        val b2 = buf.get()
+        return if (littleEndian) {
+            (b0.toInt() and 0xFF) or
+                ((b1.toInt() and 0xFF) shl 8) or
+                (b2.toInt() shl 16)
+        } else {
+            (b0.toInt() shl 16) or
+                ((b1.toInt() and 0xFF) shl 8) or
+                (b2.toInt() and 0xFF)
+        }
     }
 
     /**

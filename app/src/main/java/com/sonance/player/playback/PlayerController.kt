@@ -632,14 +632,21 @@ class PlayerController(private val context: Context) {
             failPrefix = "发布锁屏歌词失败"
         ) { current ->
             val curExtras = current.mediaMetadata.extras
+            val desiredOplusConfig = if (json != null) LockScreenLyrics.EXTRA_VALUE_OPLUS_CONFIG else null
             if (curExtras?.getString(LockScreenLyrics.EXTRA_KEY) == json &&
+                curExtras?.getString(LockScreenLyrics.EXTRA_KEY_OPLUS_CONFIG) == desiredOplusConfig &&
                 curExtras?.getString(LockScreenLyrics.EXTRA_KEY_VIVO_WHOLE) == lrcText
             ) {
                 return@updateCurrentMediaMetadata null
             }
             val extras = android.os.Bundle(curExtras ?: android.os.Bundle())
-            if (json == null) extras.remove(LockScreenLyrics.EXTRA_KEY)
-            else extras.putString(LockScreenLyrics.EXTRA_KEY, json)
+            if (json == null) {
+                extras.remove(LockScreenLyrics.EXTRA_KEY)
+                extras.remove(LockScreenLyrics.EXTRA_KEY_OPLUS_CONFIG)
+            } else {
+                extras.putString(LockScreenLyrics.EXTRA_KEY, json)
+                extras.putString(LockScreenLyrics.EXTRA_KEY_OPLUS_CONFIG, LockScreenLyrics.EXTRA_VALUE_OPLUS_CONFIG)
+            }
             if (lrcText.isNullOrBlank()) {
                 extras.remove(LockScreenLyrics.EXTRA_KEY_VIVO_WHOLE)
                 extras.remove(LockScreenLyrics.EXTRA_KEY_GENERIC_LYRIC)
@@ -1422,8 +1429,12 @@ class PlayerController(private val context: Context) {
                     player.playerError != null
                 )
                 player.addMediaItem(index + 1, updated)
-                player.seekTo(index + 1, resumePos)
-                player.removeMediaItem(index)
+                if (index + 1 < player.mediaItemCount) {
+                    player.seekTo(index + 1, resumePos)
+                }
+                if (index in 0 until player.mediaItemCount) {
+                    player.removeMediaItem(index)
+                }
                 if (player.playbackState == Player.STATE_IDLE) {
                     player.prepare()
                 }

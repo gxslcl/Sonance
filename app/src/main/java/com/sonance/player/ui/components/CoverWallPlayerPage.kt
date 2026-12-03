@@ -100,7 +100,9 @@ import kotlinx.coroutines.withContext
 private const val WALL_VINYL_DEG_PER_SEC = 28f
 private val WALL_TEXT_PRIMARY = Color(0xFFF3F3F7)
 
-private val proceduralWallArtCache = object : LruCache<String, Bitmap>(32) {}
+private val proceduralWallArtCache = object : LruCache<String, Bitmap>(12) {}
+
+internal fun clearProceduralWallArtCache() = proceduralWallArtCache.evictAll()
 private val wallPaintersByDensity = HashMap<Int, WallCardPainter>()
 
 private fun sharedWallCardPainter(density: Float): WallCardPainter {

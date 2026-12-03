@@ -86,10 +86,25 @@ object UsbExclusive {
 
     private fun usbOutput(am: AudioManager): AudioDeviceInfo? =
         runCatching {
-            am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).firstOrNull {
+            val usbDevices = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).filter {
                 it.type == AudioDeviceInfo.TYPE_USB_DEVICE || it.type == AudioDeviceInfo.TYPE_USB_HEADSET
             }
+            if (usbDevices.size <= 1) return@runCatching usbDevices.firstOrNull()
+            usbDevices.maxByOrNull { dev ->
+                val hasBitPerfect = Build.VERSION.SDK_INT >= 34 && runCatching {
+                    am.getSupportedMixerAttributes(dev).any {
+                        it.mixerBehavior == AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT
+                    }
+                }.getOrDefault(false)
+                scoreUsbDevice(
+                    isUsbDevice = dev.type == AudioDeviceInfo.TYPE_USB_DEVICE,
+                    hasBitPerfect = hasBitPerfect
+                )
+            }
         }.getOrNull()
+
+    internal fun scoreUsbDevice(isUsbDevice: Boolean, hasBitPerfect: Boolean): Int =
+        (if (hasBitPerfect) 100 else 0) + (if (isUsbDevice) 10 else 0)
 
     /**
      * 设置开关入口。成功返回 null；失败返回原因（UI 拿去 toast），
@@ -209,6 +224,26 @@ object UsbExclusive {
         applyLocked(app, am, device)
     }
 
+    internal fun scoreBitPerfectCandidate(
+        sampleRate: Int,
+        desiredRate: Int,
+        followSource: Boolean,
+        encodingMatchesDesired: Boolean,
+        encodingRank: Int,
+        channelMatchesDesired: Boolean
+    ): Int {
+        var score = when {
+            sampleRate == desiredRate -> 10_000
+            !followSource && sampleRate == desiredRate * 2 -> 3_000
+            sampleRate == 48_000 || sampleRate == 44_100 -> 1_000
+            !followSource && sampleRate > desiredRate -> 500
+            else -> 0
+        }
+        score += if (encodingMatchesDesired) 500 else encodingRank * 80
+        if (channelMatchesDesired) score += 200
+        return score
+    }
+
     private fun applyLocked(context: Context, am: AudioManager, device: AudioDeviceInfo): String? {
         if (Build.VERSION.SDK_INT < 34) return "USB 独占需要 Android 14 及以上系统"
         return runCatching {
@@ -226,45 +261,83 @@ object UsbExclusive {
                     .filter { it.mixerBehavior == AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT }
             }.getOrDefault(emptyList())
 
-            val bestSupported = supportedBitPerfect.maxByOrNull { attr ->
+            val rankedSupported = supportedBitPerfect.sortedByDescending { attr ->
                 val f = attr.format
-                var score = 0
-                // 跟随源策略不给「更高采样率」加分：宁可回落到 44.1/48k 也不升频
-                score += when {
-                    f.sampleRate == desiredRate -> 10_000
-                    !followSource && f.sampleRate == desiredRate * 2 -> 3_000
-                    f.sampleRate == 48_000 || f.sampleRate == 44_100 -> 1_000
-                    !followSource && f.sampleRate > desiredRate -> 500
-                    else -> 0
-                }
-                score += if (f.encoding == desiredEnc) 500 else encodingRank(f.encoding) * 80
-                if (f.channelMask == desiredChannelMask) score += 200
-                score
+                scoreBitPerfectCandidate(
+                    sampleRate = f.sampleRate,
+                    desiredRate = desiredRate,
+                    followSource = followSource,
+                    encodingMatchesDesired = f.encoding == desiredEnc,
+                    encodingRank = encodingRank(f.encoding),
+                    channelMatchesDesired = f.channelMask == desiredChannelMask
+                )
             }
 
-            val chosenFormat = if (bestSupported != null) {
-                val f = bestSupported.format
-                val targetRate = if (f.sampleRate == AudioFormat.SAMPLE_RATE_UNSPECIFIED) desiredRate else f.sampleRate
-                val targetEnc = if (f.encoding == AudioFormat.ENCODING_INVALID) desiredEnc else f.encoding
-                val targetMask = if (f.channelMask == AudioFormat.CHANNEL_INVALID) desiredChannelMask else f.channelMask
+            if (appliedDeviceId != -1 && appliedDeviceId != device.id) {
+                runCatching {
+                    val prev = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+                        .firstOrNull { it.id == appliedDeviceId }
+                    if (prev != null) am.clearPreferredMixerAttributes(streamAttributes(), prev)
+                }
+            }
+
+            if (rankedSupported.isNotEmpty()) {
+                val top = rankedSupported.first()
+                val topFormat = top.format
+                val topRate = if (topFormat.sampleRate == AudioFormat.SAMPLE_RATE_UNSPECIFIED) desiredRate else topFormat.sampleRate
+                val topEnc = if (topFormat.encoding == AudioFormat.ENCODING_INVALID) desiredEnc else topFormat.encoding
                 if (device.id == appliedDeviceId &&
-                    targetRate == appliedSampleRate &&
-                    targetEnc == appliedEncoding &&
+                    topRate == appliedSampleRate &&
+                    topEnc == appliedEncoding &&
                     lastTrackChannels == appliedChannels
                 ) {
                     return@runCatching
                 }
-                AudioFormat.Builder()
-                    .setEncoding(targetEnc)
-                    .setSampleRate(targetRate)
-                    .setChannelMask(targetMask)
-                    .build()
+
+                var appliedFormat: AudioFormat? = null
+                for (candidate in rankedSupported.take(3)) {
+                    val f = candidate.format
+                    val hasCompleteFormat =
+                        f.sampleRate != AudioFormat.SAMPLE_RATE_UNSPECIFIED &&
+                            f.encoding != AudioFormat.ENCODING_INVALID &&
+                            f.channelMask != AudioFormat.CHANNEL_INVALID
+                    val targetFormat = if (hasCompleteFormat) {
+                        f
+                    } else {
+                        AudioFormat.Builder()
+                            .setEncoding(if (f.encoding == AudioFormat.ENCODING_INVALID) desiredEnc else f.encoding)
+                            .setSampleRate(if (f.sampleRate == AudioFormat.SAMPLE_RATE_UNSPECIFIED) desiredRate else f.sampleRate)
+                            .setChannelMask(if (f.channelMask == AudioFormat.CHANNEL_INVALID) desiredChannelMask else f.channelMask)
+                            .build()
+                    }
+                    // 参数完整时直接复用系统白名单返回的 AudioMixerAttributes，避免二次构建失配
+                    val mixer = if (hasCompleteFormat) {
+                        candidate
+                    } else {
+                        AudioMixerAttributes.Builder(targetFormat)
+                            .setMixerBehavior(AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT)
+                            .build()
+                    }
+                    if (am.setPreferredMixerAttributes(streamAttributes(), device, mixer)) {
+                        appliedFormat = targetFormat
+                        break
+                    }
+                }
+
+                val finalFormat = appliedFormat
+                    ?: throw IllegalStateException("系统混音器拒绝了 bit-perfect 请求（${topRate}Hz），请暂停其他音频应用或重插 USB 设备重试")
+
+                appliedDeviceId = device.id
+                appliedSampleRate = finalFormat.sampleRate
+                appliedEncoding = finalFormat.encoding
+                appliedChannels = lastTrackChannels
+                updateOutputLabelLocked()
             } else {
                 val rates = runCatching { device.sampleRates }.getOrDefault(intArrayOf())
                 val rate = when {
                     rates.contains(desiredRate) -> desiredRate
-                    rates.contains(44100) -> 44100
                     rates.contains(48000) -> 48000
+                    rates.contains(44100) -> 44100
                     rates.isNotEmpty() -> rates[0]
                     else -> desiredRate
                 }
@@ -282,33 +355,24 @@ object UsbExclusive {
                 ) {
                     return@runCatching
                 }
-                AudioFormat.Builder()
+                val chosenFormat = AudioFormat.Builder()
                     .setEncoding(enc)
                     .setSampleRate(rate)
                     .setChannelMask(desiredChannelMask)
                     .build()
-            }
-
-            if (appliedDeviceId != -1 && appliedDeviceId != device.id) {
-                runCatching {
-                    val prev = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
-                        .firstOrNull { it.id == appliedDeviceId }
-                    if (prev != null) am.clearPreferredMixerAttributes(streamAttributes(), prev)
+                val mixer = AudioMixerAttributes.Builder(chosenFormat)
+                    .setMixerBehavior(AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT)
+                    .build()
+                val accepted = am.setPreferredMixerAttributes(streamAttributes(), device, mixer)
+                if (!accepted) {
+                    throw IllegalStateException("当前手机系统或该 USB 设备未开放 bit-perfect 直通支持")
                 }
+                appliedDeviceId = device.id
+                appliedSampleRate = chosenFormat.sampleRate
+                appliedEncoding = chosenFormat.encoding
+                appliedChannels = lastTrackChannels
+                updateOutputLabelLocked()
             }
-
-            val mixer = AudioMixerAttributes.Builder(chosenFormat)
-                .setMixerBehavior(AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT)
-                .build()
-            val accepted = am.setPreferredMixerAttributes(streamAttributes(), device, mixer)
-            if (!accepted) {
-                throw IllegalStateException("系统或当前 USB 设备拒绝了 bit-perfect 独占模式")
-            }
-            appliedDeviceId = device.id
-            appliedSampleRate = chosenFormat.sampleRate
-            appliedEncoding = chosenFormat.encoding
-            appliedChannels = lastTrackChannels
-            updateOutputLabelLocked()
         }.exceptionOrNull()?.let { "USB 独占开启失败：${it.message ?: "设备不支持"}" }
     }
 

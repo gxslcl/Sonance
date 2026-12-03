@@ -25,6 +25,12 @@ object LockScreenLyrics {
     /** 写进 `MediaMetadata` extras 的键名，**不能改** —— ColorOS / OPlus 系统认这个名字 */
     const val EXTRA_KEY = "lyricInfo"
 
+    /** 包名不在系统音乐白名单时，ColorOS / OPlus 需同时看到此键才会读取 `lyricInfo` */
+    const val EXTRA_KEY_OPLUS_CONFIG = "oplus.media.config"
+
+    /** [EXTRA_KEY_OPLUS_CONFIG] 固定启用值 */
+    const val EXTRA_VALUE_OPLUS_CONFIG = "1"
+
     /** vivo OriginOS（原子随身听 / JoviInCar / 原子通道）读取的整段 LRC 歌词键名 */
     const val EXTRA_KEY_VIVO_WHOLE = "ucar.media.metadata.LYRICS_WHOLE"
 

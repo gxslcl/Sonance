@@ -165,7 +165,16 @@ object ArtworkLoader {
     /** 按**字节**算上限，不是按条数 —— 80 张 900px 位图能吃掉一百多 MB */
     private val maxBytes: Int = run {
         val heap = Runtime.getRuntime().maxMemory()
-        (heap / 8L).coerceIn(8L * 1024 * 1024, 48L * 1024 * 1024).toInt()
+        (heap / 10L).coerceIn(8L * 1024 * 1024, 28L * 1024 * 1024).toInt()
+    }
+
+    private fun postMainState(block: () -> Unit) {
+        val mainLooper = runCatching { android.os.Looper.getMainLooper() }.getOrNull()
+        if (mainLooper == null || mainLooper.thread === Thread.currentThread()) {
+            block()
+        } else {
+            android.os.Handler(mainLooper).post(block)
+        }
     }
 
     /**
@@ -275,7 +284,7 @@ object ArtworkLoader {
             val previous = missing.put(key, now + MISSING_RETRY_MS)
             previous == null || previous <= now
         }
-        if (added) artworkGoneVersion++
+        if (added) postMainState { artworkGoneVersion++ }
     }
 
     /**
@@ -312,17 +321,18 @@ object ArtworkLoader {
 
     private fun markCoverMiss(key: String) {
         val added = synchronized(coverMiss) { coverMiss.add(key) }
-        if (added) artworkGoneVersion++
+        if (added) postMainState { artworkGoneVersion++ }
     }
 
     /** 封面刚写入缓存后调用，让上面那条短路失效 */
     fun forgetCoverMiss(coverKey: String?) {
         if (coverKey == null) return
         val version = coverVersions.getOrPut(coverKey) { java.util.concurrent.atomic.AtomicInteger() }
+        var removedMiss = false
         synchronized(version) {
             version.incrementAndGet()
             // 从「没有」变回「可能有」，晕染那边也要重新判断
-            if (synchronized(coverMiss) { coverMiss.remove(coverKey) }) artworkGoneVersion++
+            removedMiss = synchronized(coverMiss) { coverMiss.remove(coverKey) }
             forgetTint("t:c$coverKey")
             // 已有的下载封面可能被手动更新；不能继续从内存拿到旧图。
             listOf(thumbCache, largeCache).forEach { cache ->
@@ -330,7 +340,10 @@ object ArtworkLoader {
             }
         }
         val signal = coverSignals.getOrPut(coverKey) { mutableIntStateOf(0) }
-        synchronized(signal) { signal.intValue++ }
+        postMainState {
+            if (removedMiss) artworkGoneVersion++
+            signal.intValue++
+        }
     }
 
     private fun coverGeneration(key: String?): Int =
@@ -383,12 +396,12 @@ object ArtworkLoader {
      */
     var paused: Boolean by mutableStateOf(false)
 
-    /** onlineCovers 的上限：缩紧到 32 张（约 50MB 封顶）并按 LRU 淘汰，防止 Native Heap 飙升 */
-    private const val MAX_ONLINE = 32
+    /** onlineCovers 的上限：缩紧到 16 张并按 LRU 淘汰，防止 Native Heap 飙升 */
+    private const val MAX_ONLINE = 16
 
     /** 在线补的封面：songId -> 位图。值为 null 表示"确认没有"，避免重复请求 */
     val onlineCovers: MutableMap<Long, ImageBitmap?> = Collections.synchronizedMap(
-        object : LinkedHashMap<Long, ImageBitmap?>(40, 0.75f, true) {
+        object : LinkedHashMap<Long, ImageBitmap?>(24, 0.75f, true) {
             override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, ImageBitmap?>?): Boolean =
                 size > MAX_ONLINE
         }
@@ -422,15 +435,16 @@ object ArtworkLoader {
             onlineCovers[songId] = bitmap
         }
         val signal = onlineSignals.getOrPut(songId) { mutableIntStateOf(0) }
-        synchronized(signal) { signal.intValue++ }
+        postMainState { signal.intValue++ }
     }
 
     fun clearOnlineCovers() {
         synchronized(onlineCovers) {
             onlineCovers.clear()
         }
-        onlineSignals.values.forEach { signal ->
-            synchronized(signal) { signal.intValue++ }
+        val signals = onlineSignals.values.toList()
+        postMainState {
+            signals.forEach { it.intValue++ }
         }
     }
 
@@ -477,11 +491,17 @@ object ArtworkLoader {
     private fun rememberTint(key: String, bitmap: Bitmap) {
         if (tints.containsKey(key)) return
         val tint = extractTint(bitmap) ?: return
-        tints[key] = tint
+        postMainState {
+            if (!tints.containsKey(key)) {
+                tints[key] = tint
+            }
+        }
     }
 
     private fun forgetTint(key: String) {
-        if (tints.remove(key) != null) artworkGoneVersion++
+        postMainState {
+            if (tints.remove(key) != null) artworkGoneVersion++
+        }
     }
 
     /**
@@ -1127,9 +1147,11 @@ object ArtworkLoader {
         synchronized(missing) { missing.clear() }
         synchronized(coverMiss) { coverMiss.clear() }
         // 色卡也要清：封面缓存都清了，按旧封面算出来的颜色自然也不作数了
-        tints.clear()
-        artworkGoneVersion++
-        cacheResetVersion++
+        postMainState {
+            tints.clear()
+            artworkGoneVersion++
+            cacheResetVersion++
+        }
         clearOnlineCovers()
         SidecarAssetResolver.clear()
         val app = context.applicationContext
@@ -1137,17 +1159,36 @@ object ArtworkLoader {
     }
 
     fun trimMemory(level: Int) {
-        if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
-            largeCache.trimToSize(largeCache.maxSize() / 3)
-            synchronized(onlineCovers) {
-                while (onlineCovers.size > 8) {
-                    val firstKey = onlineCovers.keys.firstOrNull() ?: break
-                    onlineCovers.remove(firstKey)
-                }
+        when {
+            level >= ComponentCallbacks2.TRIM_MEMORY_MODERATE ||
+                level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL -> {
+                thumbCache.evictAll()
+                largeCache.evictAll()
+                synchronized(onlineCovers) { onlineCovers.clear() }
+            }
+            level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND -> {
+                largeCache.evictAll()
+                thumbCache.trimToSize(thumbCache.maxSize() / 3)
+                trimOnlineCoversTo(4)
+            }
+            level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN -> {
+                largeCache.trimToSize(largeCache.maxSize() / 4)
+                trimOnlineCoversTo(6)
+            }
+            level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW -> {
+                largeCache.trimToSize(largeCache.maxSize() / 2)
+                thumbCache.trimToSize(thumbCache.maxSize() / 2)
+                trimOnlineCoversTo(8)
             }
         }
-        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
-            thumbCache.trimToSize(thumbCache.maxSize() / 2)
+    }
+
+    private fun trimOnlineCoversTo(maxKeep: Int) {
+        synchronized(onlineCovers) {
+            while (onlineCovers.size > maxKeep) {
+                val firstKey = onlineCovers.keys.firstOrNull() ?: break
+                onlineCovers.remove(firstKey)
+            }
         }
     }
 }

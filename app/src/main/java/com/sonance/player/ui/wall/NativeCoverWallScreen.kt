@@ -170,8 +170,11 @@ fun NativeCoverWallScreen(
     val engine = remember { WallEngine(tune).apply { markInput(wallNow()) } }
     val painter = remember(d) { WallCardPainter(d) }
     val cache = remember {
-        object : LruCache<String, Bitmap>(64 * 1024 * 1024) {
-            override fun sizeOf(key: String, value: Bitmap) = value.byteCount
+        val maxWallCacheBytes = (Runtime.getRuntime().maxMemory() / 12L)
+            .coerceIn(12L * 1024 * 1024, 32L * 1024 * 1024)
+            .toInt()
+        object : LruCache<String, Bitmap>(maxWallCacheBytes) {
+            override fun sizeOf(key: String, value: Bitmap) = value.byteCount.coerceAtLeast(1)
         }
     }
     val wake = remember { Channel<Unit>(Channel.CONFLATED) }

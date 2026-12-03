@@ -141,6 +141,10 @@ class DlnaClient(private val context: Context) {
     ): Result<Unit> = withContext(Dispatchers.IO) {
         val svc = device.avTransportService
             ?: return@withContext Result.failure(IllegalStateException("该设备不支持 AVTransport 投屏"))
+        // 部分电视 DMR（TCL / 雷鸟 / 小电视 / WMP）在切歌前未 Stop 会卡在 TRANSITIONING，先尽力发一次 Stop
+        val stopSoap = DlnaXmlParser.buildSimpleTransportSoap(svc.serviceType, "Stop")
+        runCatching { postSoap(svc.controlUrl, svc.serviceType, "Stop", stopSoap) }
+
         val metadata = DlnaXmlParser.buildDidlAudioMetadata(
             title = title,
             artist = artist,
@@ -156,14 +160,28 @@ class DlnaClient(private val context: Context) {
             currentUri = mediaUrl,
             metadataXml = metadata
         )
-        postSoap(svc.controlUrl, svc.serviceType, "SetAVTransportURI", setUriSoap)
-            .onFailure { return@withContext Result.failure(it) }
+        var setUriRes = postSoap(svc.controlUrl, svc.serviceType, "SetAVTransportURI", setUriSoap)
+        if (setUriRes.isFailure) {
+            // 某些严苛电视对 DIDL-Lite 元数据格式返回 714/501，自动降级为空元数据重试一次
+            val fallbackSoap = DlnaXmlParser.buildSetAvTransportUriSoap(
+                serviceType = svc.serviceType,
+                currentUri = mediaUrl,
+                metadataXml = ""
+            )
+            setUriRes = postSoap(svc.controlUrl, svc.serviceType, "SetAVTransportURI", fallbackSoap)
+        }
+        setUriRes.onFailure { return@withContext Result.failure(it) }
 
+        // 给电视端预留短准备窗口，避免 Play 抢在 URI 挂载前到达导致一直缓冲
+        runCatching { Thread.sleep(140L) }
         val playSoap = DlnaXmlParser.buildSimpleTransportSoap(
             serviceType = svc.serviceType,
             actionName = "Play",
             extraParams = mapOf("Speed" to "1")
         )
+        val firstPlay = postSoap(svc.controlUrl, svc.serviceType, "Play", playSoap)
+        if (firstPlay.isSuccess) return@withContext Result.success(Unit)
+        runCatching { Thread.sleep(320L) }
         postSoap(svc.controlUrl, svc.serviceType, "Play", playSoap).map { }
     }
 

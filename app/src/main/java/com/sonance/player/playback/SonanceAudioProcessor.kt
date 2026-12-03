@@ -1,5 +1,6 @@
 package com.sonance.player.playback
 
+import android.os.SystemClock
 import android.util.Log
 import androidx.media3.common.C
 import androidx.media3.common.audio.AudioProcessor
@@ -41,7 +42,7 @@ class SonanceAudioProcessor : BaseAudioProcessor() {
         val enc = inputAudioFormat.encoding
         val ch = inputAudioFormat.channelCount
         val sr = inputAudioFormat.sampleRate
-        if (!PcmCodec.isSupportedEncoding(enc) || ch !in 1..32 || sr <= 0) {
+        if (!PcmCodec.isTapSupportedEncoding(enc) || ch !in 1..32 || sr <= 0) {
             sampleRate = 0
             channels = 0
             encoding = C.ENCODING_INVALID
@@ -49,6 +50,7 @@ class SonanceAudioProcessor : BaseAudioProcessor() {
             vocalLpf = null
             dsp = null
             monoScratch = FloatArray(0)
+            resetTapBus()
             Log.w(TAG, "统一音频链路：不支持的编码 $enc / ${ch}ch @ ${sr}Hz，直接旁路")
             return inputAudioFormat
         }
@@ -57,7 +59,8 @@ class SonanceAudioProcessor : BaseAudioProcessor() {
         channels = ch
         encoding = enc
 
-        if (ch == 2) {
+        val dspSupported = PcmCodec.isSupportedEncoding(enc)
+        if (dspSupported && ch == 2) {
             vocalHpf = DoubleBiquad(1).apply { setCoeffs(BiquadDesign.highPass(160.0, sr)) }
             vocalLpf = DoubleBiquad(1).apply { setCoeffs(BiquadDesign.lowPass(4800.0, sr)) }
         } else {
@@ -65,7 +68,7 @@ class SonanceAudioProcessor : BaseAudioProcessor() {
             vocalLpf = null
         }
 
-        dsp = SoundChainDsp(sr, ch)
+        dsp = if (dspSupported) SoundChainDsp(sr, ch) else null
         appliedFxRevision = -1L
         appliedEqRevision = -1L
 
@@ -73,7 +76,7 @@ class SonanceAudioProcessor : BaseAudioProcessor() {
         monoScratch = FloatArray(tapFrames)
         PcmBus.sampleRate = sr
         PcmBus.channels = ch
-        Log.i(TAG, "统一音频链路就绪: ${sr}Hz ${ch}ch enc=$enc")
+        Log.i(TAG, "统一音频链路就绪: ${sr}Hz ${ch}ch enc=$enc dsp=$dspSupported")
         return inputAudioFormat
     }
 
@@ -162,7 +165,10 @@ class SonanceAudioProcessor : BaseAudioProcessor() {
         ditherSeed = 0x517CC1B7
         appliedFxRevision = -1L
         appliedEqRevision = -1L
-        resetTapBus()
+        // seek / 切歌时会 flush 缓冲：只清环形区，保留 ready 状态避免频谱闪断或误报“未取到实时频谱”
+        PcmBus.ring.reset()
+        PcmBus.rms = 0f
+        PcmBus.lastWriteAtMs = 0L
     }
 
     override fun onReset() {
@@ -207,6 +213,7 @@ class SonanceAudioProcessor : BaseAudioProcessor() {
         PcmBus.ready = false
         PcmBus.buffersSeen = 0L
         PcmBus.rms = 0f
+        PcmBus.lastWriteAtMs = 0L
     }
 
     private fun tapByteBuffer(buffer: ByteBuffer, frames: Int) {
@@ -256,6 +263,7 @@ class SonanceAudioProcessor : BaseAudioProcessor() {
 
     private fun publishTapMetrics(sumSq: Float, counted: Int) {
         if (counted > 0) PcmBus.rms = sqrt(sumSq / counted)
+        PcmBus.lastWriteAtMs = SystemClock.elapsedRealtime()
         PcmBus.buffersSeen++
         if (!PcmBus.ready) {
             PcmBus.ready = true

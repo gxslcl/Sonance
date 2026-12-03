@@ -358,6 +358,9 @@ object SonanceWidgets {
         )
         val changed = WidgetState.write(app, snap)
         val sig = WidgetState.artworkSignature(snap)
+        val trackChanged = snap.mediaId != previous.mediaId ||
+            snap.title != previous.title ||
+            snap.artist != previous.artist
         val artworkChanged = !snap.sameArtwork(previous) || lastFullRenderedSig != sig
         val needFullRefresh = changed || lastFullRenderedSig != sig
         if (needFullRefresh && hasAnyWidgets(app)) {
@@ -365,8 +368,44 @@ object SonanceWidgets {
                 pendingBackgroundSync = true
             } else {
                 pendingBackgroundSync = false
-                scheduleFullRefresh(app, delayMs = if (artworkChanged) 0L else 60L)
+                if (trackChanged) {
+                    // 第一阶段（<15ms）：不等待封面 I/O 解码，先增量把新歌名/歌手/播放态立刻推到桌面
+                    pushInstantTrackMeta(app, snap)
+                }
+                scheduleFullRefresh(app, delayMs = if (artworkChanged || trackChanged) 0L else 40L)
             }
+        }
+    }
+
+    /** 切歌瞬间先用轻量级 partiallyUpdateAppWidget 把歌名、歌手与旧词清空立刻推上桌面，零 I/O 阻塞。 */
+    private fun pushInstantTrackMeta(context: Context, snap: WidgetState.Snapshot) {
+        val manager = AppWidgetManager.getInstance(context) ?: return
+        val titleText = if (snap.hasSong) snap.title else context.getString(R.string.widget_idle_title)
+        val artistText = when {
+            !snap.hasSong -> context.getString(R.string.widget_idle_subtitle)
+            snap.artist.isNotBlank() -> snap.artist
+            else -> context.getString(R.string.app_name)
+        }
+        WidgetStyle.entries.forEach { style ->
+            val ids = widgetIds(manager, context, style)
+            if (ids.isEmpty()) return@forEach
+            val views = RemoteViews(context.packageName, style.layoutId)
+            views.setTextViewText(R.id.widget_title, titleText)
+            views.setTextViewText(R.id.widget_artist, artistText)
+            if (style.hasMiniCover) {
+                views.setTextViewText(R.id.widget_lyric_song_title, titleText)
+                views.setTextViewText(R.id.widget_lyric_song_artist, artistText)
+            } else if (style.hasAccentBar) {
+                views.setTextViewText(
+                    R.id.widget_lyric_song_title,
+                    if (snap.hasSong) "${snap.title} · 词" else artistText
+                )
+            }
+            views.setTextViewText(R.id.widget_lyric_prev, "")
+            views.setTextViewText(R.id.widget_lyric_cur, "♪")
+            views.setTextViewText(R.id.widget_lyric_next, artistText)
+            views.setTextViewText(R.id.widget_time_cur, "0:00")
+            runCatching { manager.partiallyUpdateAppWidget(ids, views) }
         }
     }
 
@@ -537,31 +576,38 @@ private fun formatTime(totalSec: Int): String {
  */
 internal object WidgetRenderer {
 
-    private val decorCache = LruCache<String, Bitmap>(40)
+    private val decorCache = LruCache<String, Bitmap>(12)
 
     fun clearDecorCache() = decorCache.evictAll()
 
-    fun resolveAppearanceStyle(context: Context): Pair<Boolean, Boolean> {
+    internal data class ResolvedAppearance(
+        val isLight: Boolean,
+        val isLiquidGlass: Boolean,
+        val isCoverTint: Boolean
+    )
+
+    fun resolveAppearanceStyle(context: Context): ResolvedAppearance {
         return when (WidgetState.readAppearance(context)) {
-            WidgetAppearance.DARK -> false to false
-            WidgetAppearance.LIGHT -> true to false
-            WidgetAppearance.LIQUID_GLASS -> false to true
+            WidgetAppearance.DARK -> ResolvedAppearance(isLight = false, isLiquidGlass = false, isCoverTint = false)
+            WidgetAppearance.LIGHT -> ResolvedAppearance(isLight = true, isLiquidGlass = false, isCoverTint = false)
+            WidgetAppearance.COVER_TINT -> ResolvedAppearance(isLight = false, isLiquidGlass = false, isCoverTint = true)
+            WidgetAppearance.LIQUID_GLASS -> ResolvedAppearance(isLight = false, isLiquidGlass = true, isCoverTint = false)
             WidgetAppearance.FOLLOW_SKIN -> {
                 val skinId = Prefs(context).skinId
                 val isLight = runCatching { Skins.byId(skinId).isLight }.getOrDefault(false)
-                isLight to false
+                ResolvedAppearance(isLight = isLight, isLiquidGlass = false, isCoverTint = false)
             }
         }
     }
 
-    fun resolveIsLight(context: Context): Boolean = resolveAppearanceStyle(context).first
+    fun resolveIsLight(context: Context): Boolean = resolveAppearanceStyle(context).isLight
 
     fun resolveCurrentPalette(
         context: Context,
         snap: WidgetState.Snapshot,
         extractIfMissing: Boolean
     ): WidgetAuraPalette {
-        val (isLight, isLiquidGlass) = resolveAppearanceStyle(context)
+        val styleMode = resolveAppearanceStyle(context)
         val sig = WidgetState.artworkSignature(snap)
         val (hit, savedRgb) = WidgetState.readExtractedRgb(context, sig)
         val rawRgb = when {
@@ -570,7 +616,12 @@ internal object WidgetRenderer {
             extractIfMissing -> WidgetCover.extractRawRgb(context, snap)
             else -> null
         }
-        return WidgetAuraPalette.fromRgb(rawRgb, isLight = isLight, isLiquidGlass = isLiquidGlass)
+        return WidgetAuraPalette.fromRgb(
+            rawRgb = rawRgb,
+            isLight = styleMode.isLight,
+            isLiquidGlass = styleMode.isLiquidGlass,
+            isCoverTint = styleMode.isCoverTint
+        )
     }
 
     fun render(
@@ -583,7 +634,10 @@ internal object WidgetRenderer {
         val snap = WidgetState.read(context)
         val live = WidgetState.readLive(context)
         val prefs = Prefs(context)
-        val (isLight, isLiquidGlass) = resolveAppearanceStyle(context)
+        val styleMode = resolveAppearanceStyle(context)
+        val isLight = styleMode.isLight
+        val isLiquidGlass = styleMode.isLiquidGlass
+        val isCoverTint = styleMode.isCoverTint
         val lyricOn = style.supportsLyricToggle && WidgetState.isLyricOn(context, widgetId)
         val views = RemoteViews(context.packageName, style.layoutId)
 
@@ -602,9 +656,10 @@ internal object WidgetRenderer {
             WidgetSizing.computeCoverPx(miniDp, style.miniCoverPx, density).coerceAtMost(144)
         } else 0
 
-        // ---- 1. 封面解码（仅读一次） + 克制莫兰迪配色提取 ----
+        // ---- 1. 封面解码（仅读一次） + 配色提取 ----
         val coverStroke = when {
-            isLiquidGlass -> 0x33FFFFFF
+            isLiquidGlass -> 0x58FFFFFF
+            isCoverTint -> 0x32FFFFFF
             isLight -> 0x1A151822
             else -> 0x26FFFFFF
         }
@@ -616,7 +671,12 @@ internal object WidgetRenderer {
             coverBundle != null -> coverBundle.rawRgb
             else -> WidgetCover.extractRawRgb(context, snap)
         }
-        val palette = WidgetAuraPalette.fromRgb(rawRgb, isLight = isLight, isLiquidGlass = isLiquidGlass)
+        val palette = WidgetAuraPalette.fromRgb(
+            rawRgb = rawRgb,
+            isLight = isLight,
+            isLiquidGlass = isLiquidGlass,
+            isCoverTint = isCoverTint
+        )
 
         views.setInt(
             R.id.widget_root,
@@ -863,67 +923,59 @@ internal object WidgetRenderer {
         )
     }
 
-    private val frostedGrainBitmap: Bitmap by lazy {
-        val size = 64
-        val pixels = IntArray(size * size)
-        var seed = 0x517CC1B7
-        for (i in pixels.indices) {
-            seed = seed * 1664525 + 1013904223
-            val v = (seed ushr 24) and 0xFF
-            // 细微黑白雾面散射颗粒，营造重度磨砂液态玻璃的雾度层次
-            pixels[i] = if ((seed and 1) == 0) {
-                val a = (6 + (v % 13))
-                (a shl 24) or 0x00FFFFFF
-            } else {
-                val a = (5 + (v % 10))
-                a shl 24
-            }
-        }
-        Bitmap.createBitmap(pixels, size, size, Bitmap.Config.ARGB_8888)
-    }
-
     /**
-     * STYLE A 克制莫兰迪磨砂 / 苹果风液态玻璃底图：
-     * - 常规深色/浅色：低饱和斜向烟熏/白磨砂底色 + 收敛辉光 + 顶沿柔光；
-     * - 液态玻璃：半透明雾面基底（透出桌面壁纸）+ 广域高模糊漫射光晕 + 弧面斜向折射高光 + 磨砂雾粒层，无任何硬边框。
+     * STYLE A 卡片底图渲染器：
+     * - 常规深色 / 浅色：克制莫兰迪底色 + 收敛辉光 + 顶沿柔光；
+     * - 压暗封面取色（COVER_TINT）：沉稳压暗专辑主色渐变 + 双侧漫射氛围光 + 柔润染色描边；
+     * - 苹果风液态玻璃（LIQUID_GLASS）：高通透晶莹水光玻璃本体（零粗颗粒磨砂噪点）+
+     *   顶部凸面镜弧形高光 + 底部折光回弹 + 双层光学折射棱边（外层锐利高光棱 + 内层极细冷暖色散边）。
      */
     private fun renderAuraBackground(palette: WidgetAuraPalette, widthDp: Int, heightDp: Int): Bitmap {
         val maxSide = maxOf(widthDp, heightDp).coerceAtLeast(1)
         val scale = minOf(2.0f, WidgetSizing.MAX_BG_W_PX.toFloat() / maxSide.toFloat())
         val wPx = (widthDp * scale).toInt().coerceIn(144, WidgetSizing.MAX_BG_W_PX)
         val hPx = (heightDp * scale).toInt().coerceIn(80, WidgetSizing.MAX_BG_H_PX)
-        val key = "bg_noborder|${palette.isLiquidGlass}|${palette.isLight}|${palette.bgTopLeft}|${palette.bgBottomRight}|$wPx|$hPx"
+        val key = "bg_v3|${palette.isLiquidGlass}|${palette.isCoverTint}|${palette.isLight}|${palette.bgTopLeft}|${palette.bgBottomRight}|$wPx|$hPx"
         decorCache.get(key)?.let { return it }
 
         val out = Bitmap.createBitmap(wPx, hPx, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(out)
         val fullW = wPx.toFloat()
         val fullH = hPx.toFloat()
+        val cornerPx = (22f * scale).coerceAtMost(minOf(fullW, fullH) * 0.48f)
 
         val basePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = LinearGradient(
                 0f, 0f, fullW, fullH,
                 intArrayOf(palette.bgTopLeft, palette.bgMid, palette.bgBottomRight),
-                floatArrayOf(0f, 0.54f, 1f),
+                floatArrayOf(0f, 0.50f, 1f),
                 Shader.TileMode.CLAMP
             )
         }
         canvas.drawRect(0f, 0f, fullW, fullH, basePaint)
 
-        val glow1Radius = if (palette.isLiquidGlass) maxOf(fullW, fullH) * 1.15f else maxOf(fullW, fullH) * 0.72f
+        val glow1Radius = when {
+            palette.isLiquidGlass -> maxOf(fullW, fullH) * 0.92f
+            palette.isCoverTint -> maxOf(fullW, fullH) * 0.86f
+            else -> maxOf(fullW, fullH) * 0.72f
+        }
         val glow1 = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = RadialGradient(
-                fullW * 0.18f, fullH * 0.24f, glow1Radius,
+                fullW * 0.16f, fullH * 0.22f, glow1Radius,
                 palette.glowTopLeft, 0x00000000, Shader.TileMode.CLAMP
             )
         }
         canvas.drawRect(0f, 0f, fullW, fullH, glow1)
 
         if (Color.alpha(palette.glowBottomRight) > 0) {
-            val glow2Radius = if (palette.isLiquidGlass) maxOf(fullW, fullH) * 1.05f else maxOf(fullW, fullH) * 0.64f
+            val glow2Radius = when {
+                palette.isLiquidGlass -> maxOf(fullW, fullH) * 0.85f
+                palette.isCoverTint -> maxOf(fullW, fullH) * 0.78f
+                else -> maxOf(fullW, fullH) * 0.64f
+            }
             val glow2 = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 shader = RadialGradient(
-                    fullW * 0.86f, fullH * 0.80f, glow2Radius,
+                    fullW * 0.86f, fullH * 0.82f, glow2Radius,
                     palette.glowBottomRight, 0x00000000, Shader.TileMode.CLAMP
                 )
             }
@@ -931,35 +983,111 @@ internal object WidgetRenderer {
         }
 
         if (palette.isLiquidGlass) {
-            // 苹果液态玻璃标志：高模糊雾面弥散 + 对角空气折射柔光 + 弧面顶部柔光衰减
-            val causticPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                shader = LinearGradient(
-                    0f, 0f, fullW * 0.85f, fullH,
-                    intArrayOf(0x34FFFFFF, 0x18FFFFFF, 0x00FFFFFF, 0x22FFFFFF),
-                    floatArrayOf(0f, 0.30f, 0.68f, 1f),
+            // 1) 凸面水滴顶部透镜反射高光（苹果液态玻璃的核心立体水光感，非扁平磨砂）
+            canvas.save()
+            canvas.scale(1.65f, 0.68f, fullW * 0.34f, 0f)
+            val lensHighlight = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = RadialGradient(
+                    fullW * 0.34f, 0f, maxOf(fullW * 0.44f, fullH * 0.78f),
+                    intArrayOf(0x62FFFFFF, 0x24FFFFFF, 0x00FFFFFF),
+                    floatArrayOf(0f, 0.46f, 1f),
                     Shader.TileMode.CLAMP
                 )
             }
-            canvas.drawRect(0f, 0f, fullW, fullH, causticPaint)
+            canvas.drawRect(-fullW, -fullH, fullW * 2f, fullH * 2f, lensHighlight)
+            canvas.restore()
 
-            val topGlassSheen = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            // 2) 斜向流动水光焦散带（清澈玻璃面掠光）
+            val liquidSweep = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 shader = LinearGradient(
-                    0f, 0f, 0f, fullH * 0.34f,
-                    intArrayOf(palette.topSheen, palette.topSheen and 0x22FFFFFF, 0x00000000),
-                    floatArrayOf(0f, 0.38f, 1f),
+                    0f, 0f, fullW * 0.92f, fullH,
+                    intArrayOf(0x28FFFFFF, 0x06FFFFFF, 0x00FFFFFF, 0x16FFFFFF, 0x26FFFFFF),
+                    floatArrayOf(0f, 0.24f, 0.56f, 0.82f, 1f),
                     Shader.TileMode.CLAMP
                 )
             }
-            canvas.drawRect(0f, 0f, fullW, fullH * 0.34f, topGlassSheen)
+            canvas.drawRect(0f, 0f, fullW, fullH, liquidSweep)
 
-            val grainPaint = Paint().apply {
-                shader = android.graphics.BitmapShader(
-                    frostedGrainBitmap,
-                    Shader.TileMode.REPEAT,
-                    Shader.TileMode.REPEAT
+            // 3) 底部内沿折光回弹（光线穿过曲面玻璃后在底缘聚光）
+            val bottomBounce = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = LinearGradient(
+                    0f, fullH * 0.76f, 0f, fullH,
+                    intArrayOf(0x00FFFFFF, 0x14FFFFFF, 0x36FFFFFF),
+                    floatArrayOf(0f, 0.60f, 1f),
+                    Shader.TileMode.CLAMP
                 )
             }
-            canvas.drawRect(0f, 0f, fullW, fullH, grainPaint)
+            canvas.drawRect(0f, fullH * 0.76f, fullW, fullH, bottomBounce)
+
+            // 4) 内层极细冷暖色散折射边（模拟厚玻璃边缘的光学厚度与轻微色散）
+            val innerInset = maxOf(2.4f, 1.35f * scale)
+            val innerRect = RectF(innerInset, innerInset, fullW - innerInset, fullH - innerInset)
+            val innerRadius = (cornerPx - innerInset * 0.7f).coerceAtLeast(4f)
+            val dispersionPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = maxOf(1.6f, 1.15f * scale)
+                shader = LinearGradient(
+                    0f, 0f, fullW, fullH,
+                    intArrayOf(0x4AD4EEFF, 0x10FFFFFF, 0x0C000000, 0x14FFFFFF, 0x38FFE8D2),
+                    floatArrayOf(0f, 0.28f, 0.52f, 0.76f, 1f),
+                    Shader.TileMode.CLAMP
+                )
+            }
+            canvas.drawRoundRect(innerRect, innerRadius, innerRadius, dispersionPaint)
+
+            // 5) 外层锐利高光玻璃棱边（左上主高光 + 右下反光 + 侧肩通透衰减）
+            val rimW = maxOf(1.6f, 1.05f * scale)
+            val rimInset = rimW * 0.55f
+            val rimRect = RectF(rimInset, rimInset, fullW - rimInset, fullH - rimInset)
+            val rimRadius = (cornerPx - rimInset * 0.5f).coerceAtLeast(4f)
+            val specularRim = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = rimW
+                shader = LinearGradient(
+                    0f, 0f, fullW, fullH,
+                    intArrayOf(
+                        0xEBFFFFFF.toInt(),
+                        0x88FFFFFF.toInt(),
+                        0x20FFFFFF,
+                        0x18FFFFFF,
+                        0x6EFFFFFF,
+                        0xC4FFFFFF.toInt()
+                    ),
+                    floatArrayOf(0f, 0.17f, 0.44f, 0.62f, 0.84f, 1f),
+                    Shader.TileMode.CLAMP
+                )
+            }
+            canvas.drawRoundRect(rimRect, rimRadius, rimRadius, specularRim)
+        } else if (palette.isCoverTint) {
+            // 压暗封面取色：右下柔和暗角保对比 + 顶部柔和镜面柔光 + 细腻染色边线
+            val vignette = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = LinearGradient(
+                    0f, fullH * 0.35f, fullW, fullH,
+                    intArrayOf(0x00000000, 0x1A000000, 0x38000000),
+                    floatArrayOf(0f, 0.62f, 1f),
+                    Shader.TileMode.CLAMP
+                )
+            }
+            canvas.drawRect(0f, 0f, fullW, fullH, vignette)
+
+            val sheenPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = LinearGradient(
+                    0f, 0f, 0f, fullH * 0.24f,
+                    palette.topSheen, 0x00000000, Shader.TileMode.CLAMP
+                )
+            }
+            canvas.drawRect(0f, 0f, fullW, fullH * 0.24f, sheenPaint)
+
+            val rimW = maxOf(1.2f, 0.8f * scale)
+            val rimInset = rimW * 0.55f
+            val rimRect = RectF(rimInset, rimInset, fullW - rimInset, fullH - rimInset)
+            val rimRadius = (cornerPx - rimInset * 0.5f).coerceAtLeast(4f)
+            val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = rimW
+                color = palette.borderColor
+            }
+            canvas.drawRoundRect(rimRect, rimRadius, rimRadius, rimPaint)
         } else {
             val sheenPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 shader = LinearGradient(
@@ -974,7 +1102,7 @@ internal object WidgetRenderer {
         return out
     }
 
-    /** 高对比实心播放/暂停按钮（方形卡片用胶囊形，其余用正圆形）。 */
+    /** 高对比实心播放/暂停按钮（方形卡片用胶囊形，其余用正圆形；液态玻璃下叠加晶莹镜面外棱）。 */
     private fun renderPlayButton(
         context: Context,
         isPlaying: Boolean,
@@ -986,7 +1114,7 @@ internal object WidgetRenderer {
         val scale = 2.6f
         val wPx = (widthDp * scale).toInt().coerceIn(72, 168)
         val hPx = (heightDp * scale).toInt().coerceIn(64, 132)
-        val key = "play|$isPlaying|$isPill|$wPx|$hPx|${palette.playBtnBg}|${palette.playBtnFg}"
+        val key = "play_v2|$isPlaying|$isPill|${palette.isLiquidGlass}|$wPx|$hPx|${palette.playBtnBg}|${palette.playBtnFg}"
         decorCache.get(key)?.let { return it }
 
         val out = Bitmap.createBitmap(wPx, hPx, Bitmap.Config.ARGB_8888)
@@ -996,12 +1124,38 @@ internal object WidgetRenderer {
         val radius = minOf(rect.width(), rect.height()) * 0.5f
 
         val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = palette.playBtnBg
+            if (palette.isLiquidGlass) {
+                shader = LinearGradient(
+                    rect.left, rect.top, rect.right, rect.bottom,
+                    intArrayOf(0xF5FFFFFF.toInt(), palette.playBtnBg, 0xCCE8F1FF.toInt()),
+                    floatArrayOf(0f, 0.55f, 1f),
+                    Shader.TileMode.CLAMP
+                )
+            } else {
+                color = palette.playBtnBg
+            }
         }
         if (isPill) {
             canvas.drawRoundRect(rect, radius, radius, bgPaint)
         } else {
             canvas.drawCircle(rect.centerX(), rect.centerY(), radius, bgPaint)
+        }
+        if (palette.isLiquidGlass) {
+            val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = 2f
+                shader = LinearGradient(
+                    rect.left, rect.top, rect.right, rect.bottom,
+                    intArrayOf(0xFFFFFFFF.toInt(), 0x44FFFFFF, 0xCCFFFFFF.toInt()),
+                    floatArrayOf(0f, 0.5f, 1f),
+                    Shader.TileMode.CLAMP
+                )
+            }
+            if (isPill) {
+                canvas.drawRoundRect(rect, radius, radius, strokePaint)
+            } else {
+                canvas.drawCircle(rect.centerX(), rect.centerY(), radius - 1f, strokePaint)
+            }
         }
 
         val iconRes = if (isPlaying) R.drawable.widget_ic_pause else R.drawable.widget_ic_play

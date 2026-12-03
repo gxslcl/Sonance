@@ -261,6 +261,21 @@ fun VinylWebScreen(
                                 view.post { view.evaluateJavascript(js, null) }
                             }
                         }
+
+                        override fun onRenderProcessGone(
+                            view: WebView,
+                            detail: android.webkit.RenderProcessGoneDetail?
+                        ): Boolean {
+                            Log.w("VinylWeb", "WebView 渲染进程已回收 (didCrash=${detail?.didCrash()})")
+                            pageReady.value = false
+                            if (webRef.value === view) webRef.value = null
+                            runCatching {
+                                (view.parent as? android.view.ViewGroup)?.removeView(view)
+                                view.destroy()
+                            }
+                            post { cbClose.value() }
+                            return true
+                        }
                     }
                     // 布局变化时把真实尺寸按 CSS px 推给页面（修复 innerHeight=0 冻结问题）：
                     // WebView 内部 CSS px = View px / density，与 devicePixelRatio 一致

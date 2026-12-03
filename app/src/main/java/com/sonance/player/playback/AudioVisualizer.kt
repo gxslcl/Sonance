@@ -3,6 +3,7 @@ package com.sonance.player.playback
 import android.os.SystemClock
 import android.util.Log
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.ln
@@ -84,10 +85,14 @@ class AudioVisualizer(barCount: Int) {
      * 原来是在 computeBands 里逐帧调 logIndex()，内含 exp/ln，每帧 96 次超越函数；
      * 它只依赖 (bars, usable)，是常量，这里预计算。
      */
-    private val bandEdges = IntArray(bars + 1)
+    private val bandEdges = buildBandEdges(bars, fftN, sampleRate = 44_100)
+    private var activeBandSampleRate = 0
+    private var activeBandEdges = bandEdges
 
+    private var acquiredConsumer = false
     private var lastSeenBuffers = -1L
     private var lastDataAtMs = 0L
+    private var lastReadDelaySamples = -1
     private var lastLogAtMs = 0L
 
     /** 累计真正跑过的 FFT 次数，用来确认门控是否生效 */
@@ -108,26 +113,33 @@ class AudioVisualizer(barCount: Int) {
             hann[i] = (0.5 - 0.5 * cos(2.0 * PI * i / (fftN - 1))).toFloat()
             i++
         }
-        // 频段边界：先按对数分布算，再量化成**严格递增**的整数边界。
-        //
-        // 为什么不能直接 toInt()：对数分布下低频端相邻柱子的边界差不到 1 个 bin，
-        // toInt() 之后会落在同一个 bin 上 → 这几根柱子高度**完全相同** → 视觉上糊成
-        // 一整块，看起来"左边的柱子比右边明显少"。
-        // 实测：48 柱时前 6 根都映射到 bin 1（20% 的柱子重复）；
-        // 96 柱时前 12 根都是 bin 1（31% 重复），全在左侧。
-        //
-        // 这里保证每根柱子至少分到 1 个独立 bin。usable(384) 远大于最大柱数(128)，
-        // 所以不会把高频端挤没。
+    }
+
+    /**
+     * 按采样率构建严格递增的频段 bin 边界：
+     * - 44.1 / 48 kHz 下界映射到 1..384（与单测基线一致）；
+     * - 96 / 192 kHz Hi-Res 音频下按 ~18 kHz 上限缩放终点 bin，避免音乐能量全挤在最左侧几根柱子。
+     */
+    @androidx.annotation.VisibleForTesting
+    internal fun buildBandEdges(bars: Int, fftN: Int, sampleRate: Int): IntArray {
+        val defaultMaxBin = (fftN / 2 * 3) / 4
+        val maxBin = if (sampleRate <= 48_000) {
+            defaultMaxBin
+        } else {
+            ((18_000.0 * fftN / sampleRate).toInt()).coerceIn(bars + 1, defaultMaxBin)
+        }
+        val edges = IntArray(bars + 1)
         var prev = 0
-        i = 0
+        var i = 0
         while (i <= bars) {
-            val raw = logIndex(i, bars, usable)
-            val v = maxOf(raw, prev + 1).coerceAtMost(usable)
-            bandEdges[i] = v
+            val raw = logIndex(i, bars, maxBin)
+            val v = maxOf(raw, prev + 1).coerceAtMost(maxBin)
+            edges[i] = v
             prev = v
             i++
         }
-        bandEdges[bars] = usable
+        edges[bars] = maxBin
+        return edges
     }
 
     /**
@@ -141,9 +153,15 @@ class AudioVisualizer(barCount: Int) {
 
     /**
      * 保留旧签名以免改动 UI —— 新数据源和 audio session 无关，[sessionId] 被忽略。
+     * 主动登记消费者计数，消除进入页面后等待 DisposableEffect 登记导致的“未取到实时频谱”竞态。
+     *
      * @return 当前是否已能拿到真实数据
      */
     fun start(sessionId: Int): Boolean {
+        if (!acquiredConsumer) {
+            PcmBus.acquireConsumer()
+            acquiredConsumer = true
+        }
         Log.i(
             TAG,
             "PCM 数据源: ready=${PcmBus.ready} sampleRate=${PcmBus.sampleRate} " +
@@ -154,30 +172,48 @@ class AudioVisualizer(barCount: Int) {
 
     fun stop() {
         levels.fill(0f)
+        lastSeenBuffers = -1L
+        lastReadDelaySamples = -1
+        if (acquiredConsumer) {
+            PcmBus.releaseConsumer()
+            acquiredConsumer = false
+        }
     }
 
     /**
      * 拉取一帧并更新 [levels]。**必须在后台线程调用。**
      *
      * @param level 律动幅度 0.5..1.0（在整套映射之后相乘，等比缩放柱高）
-     * @param active 播放中才输出能量；暂停时目标值归零
-     * @return true 表示当前有有效数据（柱高可用），false 表示应走 [decayToZero]
+     * @param active 播放中才输出能量；暂停时直接返回 false 走休眠衰减
+     * @return true 表示当前有有效实时频谱数据，false 表示暂停或已超时断流
      */
     fun poll(level: Float, active: Boolean): Boolean {
-        if (!PcmBus.ready) return false
+        if (!active || !PcmBus.ready) return false
 
         val seen = PcmBus.buffersSeen
         val now = SystemClock.elapsedRealtime()
+        val sr = PcmBus.sampleRate.coerceIn(8_000, 384_000)
+        val lastWrite = PcmBus.lastWriteAtMs
+        val elapsedSinceWriteMs = if (lastWrite > 0L) (now - lastWrite).coerceIn(0L, STALE_GRACE_MS) else 0L
+        val targetDelayMs = (OUTPUT_LATENCY_MS - elapsedSinceWriteMs).coerceAtLeast(0L)
+        val delaySamples = ((sr.toLong() * targetDelayMs) / 1000L).toInt()
 
         if (seen == lastSeenBuffers) {
-            // 没有新 PCM：不跑 FFT，只要还在"活跃窗口"内就沿用上一帧结果。
-            // 之前这里会继续跑完整 FFT，导致同一批样本被重复算 3~6 次。
-            return now - lastDataAtMs <= 300L
+            if (now - lastDataAtMs > STALE_GRACE_MS) return false
+            // 大缓冲间歇送数期间，随着真实播放进度推进滑动延迟读取位置；seek 刚 flush 尚未攒够 1 帧时暂沿用上帧防闪断
+            if ((fftCount > 0L && PcmBus.ring.writePos < fftN) ||
+                lastReadDelaySamples < 0 ||
+                abs(delaySamples - lastReadDelaySamples) < fftN / 8
+            ) {
+                return true
+            }
+        } else {
+            lastSeenBuffers = seen
+            lastDataAtMs = now
         }
-        lastSeenBuffers = seen
-        lastDataAtMs = now
+        lastReadDelaySamples = delaySamples
 
-        if (PcmBus.ring.readLatest(re, fftN) < fftN) return false
+        if (PcmBus.ring.readDelayed(re, fftN, delaySamples) < fftN) return false
 
         var i = 0
         while (i < fftN) {
@@ -228,13 +264,19 @@ class AudioVisualizer(barCount: Int) {
      * 交给绘制侧按帧插值，才能把 30Hz 的数据画成连续运动。
      */
     private fun computeBands(level: Float, active: Boolean) {
+        val sr = PcmBus.sampleRate
+        if (sr > 0 && sr != activeBandSampleRate) {
+            activeBandSampleRate = sr
+            activeBandEdges = buildBandEdges(levels.size, fftN, sr)
+        }
+        val edges = activeBandEdges
         val bins = fftN / 2
         val n = levels.size
 
         var b = 0
         while (b < n) {
-            val lo = bandEdges[b]
-            val hi = bandEdges[b + 1]
+            val lo = edges[b]
+            val hi = edges[b + 1]
             var sumSq = 0f
             var count = 0
             var k = lo
@@ -398,8 +440,14 @@ class AudioVisualizer(barCount: Int) {
          */
         private const val FFT_SCALE = 0.5f
 
-        /** 历史峰值的每帧衰减；0.992 在 30Hz 更新下约 3 秒半衰 */
-        private const val PEAK_DECAY = 0.992f
+        /** 历史峰值的每帧衰减；0.986 在 30~60Hz 下保留瞬态响应又快速跟随段落强弱变化 */
+        private const val PEAK_DECAY = 0.986f
+
+        /** AudioTrack 流水线从解码器输出到扬声器出声的典型延迟补偿 */
+        private const val OUTPUT_LATENCY_MS = 200L
+
+        /** 蓝牙 A2DP / 大缓冲突发解码时的保活容限，避免播放中误切回退动画 */
+        private const val STALE_GRACE_MS = 900L
 
         /** 低于这个峰值就不做归一化，避免除零把噪声放大 */
         private const val MIN_PEAK = 0.06f

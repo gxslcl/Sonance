@@ -35,23 +35,53 @@ class PcmRing(val capacity: Int) {
     }
 
     /**
+     * 读取截止到 `(writePos - delaySamples)` 的最近 [count] 个采样按时间顺序（旧→新）拷进 [out]。
+     *
+     * 用途：音频线程比扬声器出声提前 ~150..300ms 经过 `AudioProcessor`，按估算延迟回退读取
+     * 可以让律动柱与人耳听到的鼓点节奏对齐；可用样本不足 [count] 时清零并返回 0。
+     */
+    fun readDelayed(out: FloatArray, count: Int, delaySamples: Int): Int {
+        if (count <= 0) return 0
+        val pos = writePos
+        val avail = pos.coerceAtMost(capacity.toLong()).toInt()
+        if (avail < count) {
+            var i = 0
+            while (i < count) {
+                out[i] = 0f
+                i++
+            }
+            return 0
+        }
+        val effectiveDelay = delaySamples.coerceIn(0, avail - count)
+        val start = pos - effectiveDelay - count
+        var i = 0
+        while (i < count) {
+            out[i] = buf[((start + i) and mask.toLong()).toInt()]
+            i++
+        }
+        return count
+    }
+
+    /**
      * 把最近 [count] 个采样按时间顺序（旧→新）拷进 [out]，不足部分补 0。
      * @return 实际可用的采样数
      */
     fun readLatest(out: FloatArray, count: Int): Int {
-        val avail = writePos.coerceAtMost(capacity.toLong()).toInt()
-        val n = minOf(count, avail)
-        val start = writePos - n
+        if (count <= 0) return 0
+        val pos = writePos
+        val avail = pos.coerceAtMost(capacity.toLong()).toInt()
+        if (avail >= count) return readDelayed(out, count, 0)
+        val start = pos - avail
         var i = 0
-        while (i < n) {
-            out[i] = buf[(start.toInt() + i) and mask]
+        while (i < avail) {
+            out[i] = buf[((start + i) and mask.toLong()).toInt()]
             i++
         }
         while (i < count) {
             out[i] = 0f
             i++
         }
-        return n
+        return avail
     }
 
     fun reset() {
@@ -65,7 +95,7 @@ class PcmRing(val capacity: Int) {
  * 不再需要 audio session：我们直接取自己播放链路上的 PCM。
  */
 object PcmBus {
-    val ring = PcmRing(8192)
+    val ring = PcmRing(65536)
 
     @Volatile
     var sampleRate: Int = 0
@@ -80,6 +110,10 @@ object PcmBus {
     /** 已收到的数据块数，UI 用来判断"是否还在出新数据" */
     @Volatile
     var buffersSeen: Long = 0L
+
+    /** 最近一次向环形缓冲写入 PCM 的 elapsedRealtime 毫秒时间戳。 */
+    @Volatile
+    var lastWriteAtMs: Long = 0L
 
     /**
      * 最近一个音频缓冲的原始 RMS（0..1）。
@@ -106,6 +140,7 @@ object PcmBus {
             activeConsumers.set(0)
             ready = false
             rms = 0f
+            lastWriteAtMs = 0L
         }
     }
 }
@@ -127,8 +162,10 @@ class PcmTapProcessor : BaseAudioProcessor() {
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
         val enc = inputAudioFormat.encoding
-        if (!PcmCodec.isSupportedEncoding(enc)) {
+        if (!PcmCodec.isTapSupportedEncoding(enc)) {
             scratch = FloatArray(0)
+            PcmBus.ready = false
+            PcmBus.lastWriteAtMs = 0L
             Log.w(TAG, "PCM tap: 暂不支持的编码 $enc，可视化将没有数据")
             return inputAudioFormat
         }
@@ -160,6 +197,7 @@ class PcmTapProcessor : BaseAudioProcessor() {
             PcmBus.ready = false
             PcmBus.buffersSeen = 0L
             PcmBus.rms = 0f
+            PcmBus.lastWriteAtMs = 0L
             wasTapping = false
         }
 
@@ -169,11 +207,10 @@ class PcmTapProcessor : BaseAudioProcessor() {
     }
 
     override fun onFlush() {
-        // 暂停 / seek 会走到这里：清掉缓冲，让可视化知道已经断流
+        // seek / 切歌期间只清空旧缓冲避免残留上一首声音，不把 ready 清成 false，以免短暂断流误报降级
         PcmBus.ring.reset()
-        PcmBus.ready = false
-        PcmBus.buffersSeen = 0L
         PcmBus.rms = 0f
+        PcmBus.lastWriteAtMs = 0L
     }
 
     override fun onReset() {
@@ -181,6 +218,7 @@ class PcmTapProcessor : BaseAudioProcessor() {
         PcmBus.ready = false
         PcmBus.buffersSeen = 0L
         PcmBus.rms = 0f
+        PcmBus.lastWriteAtMs = 0L
     }
 
     /** 从 [buffer] 当前 position 读到底，转单声道 float 写进环形缓冲 */

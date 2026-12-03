@@ -64,4 +64,13 @@ class LockScreenLyricsTest {
             com.sonance.player.playback.PlaybackService.formatSessionLyricArtist("纯音乐", "")
         )
     }
+
+    @Test
+    fun colorOsMetadataKeys_matchProtocolConstants() {
+        assertEquals("lyricInfo", LockScreenLyrics.EXTRA_KEY)
+        assertEquals("oplus.media.config", LockScreenLyrics.EXTRA_KEY_OPLUS_CONFIG)
+        assertEquals("1", LockScreenLyrics.EXTRA_VALUE_OPLUS_CONFIG)
+        assertEquals("ucar.media.metadata.LYRICS_WHOLE", LockScreenLyrics.EXTRA_KEY_VIVO_WHOLE)
+        assertEquals("android.media.metadata.LYRIC", LockScreenLyrics.EXTRA_KEY_GENERIC_LYRIC)
+    }
 }

@@ -142,10 +142,7 @@ class MainActivity : ComponentActivity() {
     @Suppress("DEPRECATION")
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        com.sonance.player.data.ArtworkLoader.trimMemory(level)
-        if (level >= TRIM_MEMORY_UI_HIDDEN) {
-            com.sonance.player.ui.components.BlurBitmapCache.clear()
-        }
+        // 统一由 SonanceApplication.onTrimMemory 协调全应用位图与闲置 WebView 回收
     }
 
     override fun onDestroy() {

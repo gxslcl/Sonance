@@ -20,7 +20,18 @@ import java.net.URL
  */
 object BiliCoverLoader {
 
-    private val cache = LruCache<String, Bitmap>(60)
+    private val cache = object : LruCache<String, Bitmap>(8 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap): Int =
+            value.allocationByteCount.coerceAtLeast(1)
+    }
+
+    fun trimMemory(level: Int) {
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN ||
+            level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW
+        ) {
+            cache.evictAll()
+        }
+    }
 
     /** 同时最多 4 个请求，避免一次滚动把几十张封面全怼出去 */
     private val semaphore = kotlinx.coroutines.sync.Semaphore(4)

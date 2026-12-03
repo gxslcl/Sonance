@@ -187,10 +187,25 @@ fun resolveUpnpUrl(baseUrl: String, relativeOrAbsolute: String?): String? {
     ) {
         return target
     }
+    // 兼容无尾部斜杠且空 path 的 URLBase（如 http://192.168.0.110:16142 + "AVTransport"）：
+    // Java URI.resolve 在 base path 为空且 target 无前导 '/' 时会直接拼成 ":16142AVTransport" 导致端口解析异常。
+    val normalizedBase = runCatching {
+        val u = URI(baseUrl.trim())
+        if (u.rawPath.isNullOrEmpty() && !u.scheme.isNullOrBlank() && !u.rawAuthority.isNullOrBlank()) {
+            "${u.scheme}://${u.rawAuthority}/"
+        } else {
+            baseUrl.trim()
+        }
+    }.getOrDefault(baseUrl.trim())
+
+    val resolved = runCatching {
+        URI(normalizedBase).resolve(target).toString()
+    }.getOrNull()
+    if (resolved != null && runCatching { java.net.URL(resolved).port; true }.getOrDefault(false)) {
+        return resolved
+    }
     return runCatching {
-        URI(baseUrl.trim()).resolve(target).toString()
-    }.getOrNull() ?: runCatching {
-        val base = URI(baseUrl.trim())
+        val base = URI(normalizedBase)
         val origin = buildString {
             append(base.scheme)
             append("://")

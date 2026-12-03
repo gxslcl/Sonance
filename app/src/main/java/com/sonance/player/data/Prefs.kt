@@ -103,6 +103,11 @@ class Prefs(context: Context) {
         get() = sp.getBoolean(KEY_CAR_BT_LYRICS, false)
         set(v) = sp.edit().putBoolean(KEY_CAR_BT_LYRICS, v).apply()
 
+    /** 连接车载/蓝牙音频设备时自动推送 AVRCP 实时歌词（默认开启，仅在蓝牙连接期间生效，断开立即还原原歌名）。 */
+    var carBluetoothAutoLyrics: Boolean
+        get() = sp.getBoolean(KEY_CAR_BT_AUTO_LYRICS, true)
+        set(v) = sp.edit().putBoolean(KEY_CAR_BT_AUTO_LYRICS, v).apply()
+
     /** 允许与其他应用（视频/游戏等）同时发声，不抢占或响应系统音频焦点暂停。默认关闭。 */
     var allowMixWithOthers: Boolean
         get() = sp.getBoolean(KEY_ALLOW_MIX_WITH_OTHERS, false)
@@ -569,6 +574,11 @@ class Prefs(context: Context) {
     var lyricsAdaptMode: LyricAdaptMode
         get() = LyricAdaptMode.fromId(sp.getString(KEY_LYRICS_ADAPT, null))
         set(v) = sp.edit().putString(KEY_LYRICS_ADAPT, v.id).apply()
+
+    /** 全屏歌词手动指定颜色（ARGB Int；0 = 自动，默认 0 跟随皮肤与背景自适应）。 */
+    var lyricsTextColorArgb: Int
+        get() = sp.getInt(KEY_LYRICS_TEXT_COLOR, 0)
+        set(v) = sp.edit().putInt(KEY_LYRICS_TEXT_COLOR, v).apply()
 
     /** 全屏歌词的展现模式，全局设置 */
     var lyricsStyle: LyricStyle
@@ -1966,6 +1976,7 @@ class Prefs(context: Context) {
         private const val KEY_USB_EXCLUSIVE = "usb_exclusive_enabled"
         private const val KEY_USB_RATE_POLICY = "usb_exclusive_rate_policy"
         private const val KEY_CAR_BT_LYRICS = "car_bluetooth_lyrics"
+        private const val KEY_CAR_BT_AUTO_LYRICS = "car_bluetooth_auto_lyrics"
         private const val KEY_GAPLESS = "gapless_enabled"
         private const val KEY_CROSSFADE = "crossfade_enabled"
         private const val KEY_CROSSFADE_SEC = "crossfade_sec"
@@ -2067,6 +2078,7 @@ class Prefs(context: Context) {
         private const val KEY_LYRICS_T2S = "lyrics_t2s"
         private const val KEY_LYRICS_FONT = "lyrics_font_sp"
         private const val KEY_LYRICS_ADAPT = "lyrics_adapt_mode"
+        private const val KEY_LYRICS_TEXT_COLOR = "lyrics_text_color_argb"
         private const val KEY_LYRICS_FONT_BUMPED = "lyrics_font_bumped"
         private const val KEY_LYRICS_STYLE = "lyrics_style"
         private const val KEY_LYRICS_INK_VARIANT = "lyrics_ink_variant"

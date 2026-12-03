@@ -1940,7 +1940,11 @@ private data class InkPaperCacheKey(
     val isNight: Boolean
 )
 
-private val inkPaperBitmapCache = android.util.LruCache<InkPaperCacheKey, ImageBitmap>(4)
+private val inkPaperBitmapCache = android.util.LruCache<InkPaperCacheKey, ImageBitmap>(2)
+
+internal fun clearInkPaperBitmapCache() = synchronized(inkPaperBitmapCache) {
+    inkPaperBitmapCache.evictAll()
+}
 
 private fun buildInkPaperKey(
     widthPx: Int,

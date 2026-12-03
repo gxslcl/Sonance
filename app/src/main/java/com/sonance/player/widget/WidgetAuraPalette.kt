@@ -16,7 +16,10 @@ enum class WidgetAppearance(val prefValue: String, val label: String) {
     /** 浅色磨砂白（适配浅色壁纸或偏好通透白卡） */
     LIGHT("LIGHT", "浅色磨砂白"),
 
-    /** 苹果风高雾度液态玻璃（半透明透出壁纸，叠加柔和折射高光与高模糊磨砂雾感） */
+    /** 封面取色（提取专辑代表色并适度去艳压暗，色彩氛围鲜明且沉稳耐看） */
+    COVER_TINT("COVER_TINT", "封面取色"),
+
+    /** 苹果风液态玻璃（高通透水光玻璃本体 + 顶部凸面镜折射高光 + 双层高光玻璃棱边） */
     LIQUID_GLASS("LIQUID_GLASS", "液态玻璃"),
 
     /** 跟随应用当前皮肤的明暗属性 */
@@ -29,14 +32,16 @@ enum class WidgetAppearance(val prefValue: String, val label: String) {
 }
 
 /**
- * STYLE A「克制莫兰迪取色」算法计算出的完整配色板。
+ * STYLE A 配色板（支持深色烟熏、浅色磨砂、压暗封面取色与苹果风液态玻璃）。
  *
  * 所有计算使用纯 Kotlin RGB ↔ HSL 数学，不依赖 Android 框架状态，可在 JVM 上直接单元测试：
  * 1. 黑白 / 水墨封面（原始饱和度 < 0.08）：彻底锁死 `S = 0`，避免底色泛红或偏绿；
  * 2. 彩色封面（含高艳荧光/柠檬黄等极端专辑）：
  *    - 深色烟熏模式：`S` 强压缩至 `0%~20%`，亮度锁定 `10.5%~17%`，只留隐约氛围冷暖；
  *    - 浅色磨砂模式：`S` 强压缩至 `0%~9%`，亮度锁定 `88%~94%`，保持高级白磨砂质感；
- * 3. 让专辑封面本身成为小组件卡片中唯一的视觉焦点，绝不喧宾夺主。
+ *    - 封面取色模式：`S` 控制在 `16%~44%`（克制不发艳），并按人眼明度感知对黄/绿高明度色相额外压暗，
+ *      中段亮度锁定在 `13%~20%`，色彩辨识度清晰且文字对比度极佳；
+ *    - 液态玻璃模式：高通透水光玻璃底（33%~44% 不透明度）+ 细腻边缘折射高光与凸面透镜高光，告别厚重磨砂感。
  */
 data class WidgetAuraPalette(
     val isLight: Boolean,
@@ -65,12 +70,14 @@ data class WidgetAuraPalette(
     val placeholderStroke: Int,
     val placeholderIconTint: Int,
     val coverStroke: Int,
-    val isLiquidGlass: Boolean = false
+    val isLiquidGlass: Boolean = false,
+    val isCoverTint: Boolean = false
 ) {
     companion object {
         internal const val GRAY_LOCK_THRESHOLD = 0.08f
         internal const val MAX_DARK_SAT = 0.20f
         internal const val MAX_LIGHT_SAT = 0.09f
+        internal const val MAX_COVER_TINT_SAT = 0.44f
 
         /**
          * 从小尺寸采样像素阵列中提取专辑代表色（RGB）。
@@ -133,11 +140,12 @@ data class WidgetAuraPalette(
             return hslToArgb(hue, avgSat, avgLum, 0xFF)
         }
 
-        /** 根据提取到的专辑代表色（为空时采用克制中性冷灰）生成完整 STYLE A / 液态玻璃配色板 */
+        /** 根据提取到的专辑代表色（为空时采用克制中性冷灰）生成完整配色板 */
         fun fromRgb(
             rawRgb: Int?,
             isLight: Boolean,
-            isLiquidGlass: Boolean = false
+            isLiquidGlass: Boolean = false,
+            isCoverTint: Boolean = false
         ): WidgetAuraPalette {
             val h: Float
             val rawSat: Float
@@ -152,39 +160,95 @@ data class WidgetAuraPalette(
             }
 
             val isGray = rawSat < GRAY_LOCK_THRESHOLD
-            val hShift = (h + 14f) % 360f
+            val hShift = (h + 16f) % 360f
 
             if (isLiquidGlass) {
-                val glassSat = if (isGray) 0f else (rawSat * 0.16f).coerceAtMost(0.16f)
-                val glowSat = if (isGray) 0f else (rawSat * 0.34f).coerceAtMost(0.30f)
+                // 苹果 iOS 26 风格液态玻璃：高通透水光玻璃本体（alpha 76..110，彻底告别 78% 暗灰磨砂雾感），
+                // 极淡环境折射染色 + 清晰晶莹的高光棱边（borderColor 用于外缘折光描边）。
+                val glassSat = if (isGray) 0f else (rawSat * 0.22f).coerceAtMost(0.20f)
+                val glowSat = if (isGray) 0f else (rawSat * 0.42f).coerceAtMost(0.36f)
                 return WidgetAuraPalette(
                     isLight = false,
                     isGrayscale = isGray,
                     hueDeg = if (isGray) 0f else h,
                     appliedSat = glassSat,
-                    bgTopLeft = hslToArgb(h, glassSat, 0.25f, 190),
-                    bgMid = hslToArgb(h, (glassSat * 0.85f).coerceAtLeast(0f), 0.21f, 196),
-                    bgBottomRight = hslToArgb(hShift, glassSat, 0.17f, 205),
-                    glowTopLeft = if (isGray) 0x3AFFFFFF else hslToArgb(h, glowSat, 0.58f, 92),
-                    glowBottomRight = if (isGray) 0x20FFFFFF else hslToArgb(hShift, glowSat * 0.78f, 0.50f, 60),
-                    topSheen = 0x72FFFFFF,
-                    borderColor = 0x00000000,
-                    textPrimary = 0xFAFFFFFF.toInt(),
-                    textSecondary = 0xC6FFFFFF.toInt(),
-                    textDim = 0x8AFFFFFF.toInt(),
-                    pillBg = 0x2EFFFFFF,
-                    pillBorder = 0x00000000,
-                    playBtnBg = 0xEEFFFFFF.toInt(),
-                    playBtnFg = if (isGray) 0xFF141822.toInt() else hslToArgb(h, min(0.28f, glassSat + 0.08f), 0.18f, 255),
-                    accentBar = if (isGray) 0xCCFFFFFF.toInt() else hslToArgb(h, min(0.45f, glassSat + 0.24f), 0.74f, 255),
-                    trackBg = 0x42FFFFFF,
-                    trackFill = 0xF5FFFFFF.toInt(),
-                    placeholderBgTop = hslToArgb(h, if (isGray) 0f else glassSat * 0.7f, 0.28f, 196),
-                    placeholderBgBottom = hslToArgb(hShift, if (isGray) 0f else glassSat * 0.7f, 0.19f, 210),
-                    placeholderStroke = 0x33FFFFFF,
+                    bgTopLeft = hslToArgb(h, glassSat * 0.65f, 0.28f, 82),
+                    bgMid = hslToArgb(h, glassSat * 0.55f, 0.16f, 96),
+                    bgBottomRight = hslToArgb(hShift, glassSat * 0.70f, 0.12f, 110),
+                    glowTopLeft = if (isGray) 0x26FFFFFF else hslToArgb(h, glowSat, 0.66f, 52),
+                    glowBottomRight = if (isGray) 0x1AFFFFFF else hslToArgb(hShift, glowSat * 0.85f, 0.58f, 40),
+                    topSheen = 0x8CFFFFFF.toInt(),
+                    borderColor = 0xD8FFFFFF.toInt(),
+                    textPrimary = 0xFFFFFFFF.toInt(),
+                    textSecondary = 0xD6FFFFFF.toInt(),
+                    textDim = 0x9EFFFFFF.toInt(),
+                    pillBg = 0x30FFFFFF,
+                    pillBorder = 0x62FFFFFF,
+                    playBtnBg = 0xDCF6FAFF.toInt(),
+                    playBtnFg = if (isGray) 0xFF10151E.toInt() else hslToArgb(h, min(0.32f, glassSat + 0.10f), 0.16f, 255),
+                    accentBar = if (isGray) 0xE0FFFFFF.toInt() else hslToArgb(h, min(0.50f, glassSat + 0.28f), 0.78f, 255),
+                    trackBg = 0x4CFFFFFF,
+                    trackFill = 0xFFFFFFFF.toInt(),
+                    placeholderBgTop = hslToArgb(h, if (isGray) 0f else glassSat * 0.7f, 0.30f, 138),
+                    placeholderBgBottom = hslToArgb(hShift, if (isGray) 0f else glassSat * 0.7f, 0.18f, 156),
+                    placeholderStroke = 0x55FFFFFF,
+                    placeholderIconTint = 0xDEFFFFFF.toInt(),
+                    coverStroke = 0x58FFFFFF,
+                    isLiquidGlass = true,
+                    isCoverTint = false
+                )
+            }
+
+            if (isCoverTint) {
+                // 压暗封面取色模式：保留清晰的专辑色彩氛围，同时把饱和度克制在 0.16~0.44 之间、
+                // 按人眼明度感知对黄/绿/青色相额外压暗，避免荧光刺眼并保障白色文字的高可读性。
+                val tintSat = if (isGray) 0f else (rawSat * 0.56f).coerceIn(0.16f, MAX_COVER_TINT_SAT)
+                val glowSat = if (isGray) 0f else (rawSat * 0.64f).coerceIn(0.22f, 0.50f)
+                val perceptualDarken = if (isGray) {
+                    0f
+                } else {
+                    when {
+                        h in 42f..88f -> 0.055f  // 黄 / 柠檬黄人眼最亮，重点压暗
+                        h in 88f..178f -> 0.038f // 亮绿 / 青绿适度压暗
+                        h in 22f..42f -> 0.025f  // 亮橙轻度压暗
+                        else -> 0f
+                    }
+                }
+                val topLum = (0.245f - perceptualDarken).coerceAtLeast(0.165f)
+                val midLum = (0.185f - perceptualDarken * 0.85f).coerceAtLeast(0.125f)
+                val botLum = (0.115f - perceptualDarken * 0.55f).coerceAtLeast(0.082f)
+                val glowTopLum = (0.44f - perceptualDarken * 1.1f).coerceAtLeast(0.32f)
+                val glowBotLum = (0.34f - perceptualDarken * 0.9f).coerceAtLeast(0.24f)
+
+                return WidgetAuraPalette(
+                    isLight = false,
+                    isGrayscale = isGray,
+                    hueDeg = if (isGray) 0f else h,
+                    appliedSat = tintSat,
+                    bgTopLeft = hslToArgb(h, tintSat, topLum, 244),
+                    bgMid = hslToArgb(h, (tintSat * 0.92f).coerceAtLeast(0f), midLum, 248),
+                    bgBottomRight = hslToArgb(hShift, (tintSat * 0.88f).coerceAtLeast(0f), botLum, 252),
+                    glowTopLeft = if (isGray) 0x16FFFFFF else hslToArgb(h, glowSat, glowTopLum, 74),
+                    glowBottomRight = if (isGray) 0x0AFFFFFF else hslToArgb(hShift, glowSat * 0.8f, glowBotLum, 42),
+                    topSheen = if (isGray) 0x2CFFFFFF else hslToArgb(h, tintSat * 0.45f, 0.86f, 44),
+                    borderColor = if (isGray) 0x2AFFFFFF else hslToArgb(h, tintSat * 0.55f, 0.74f, 52),
+                    textPrimary = 0xF8FFFFFF.toInt(),
+                    textSecondary = 0xC2FFFFFF.toInt(),
+                    textDim = 0x82FFFFFF.toInt(),
+                    pillBg = 0x22FFFFFF,
+                    pillBorder = 0x28FFFFFF,
+                    playBtnBg = if (isGray) 0xF4FFFFFF.toInt() else hslToArgb(h, tintSat * 0.16f, 0.96f, 246),
+                    playBtnFg = if (isGray) 0xFF141720.toInt() else hslToArgb(h, min(0.46f, tintSat + 0.08f), 0.16f, 255),
+                    accentBar = if (isGray) 0xB8FFFFFF.toInt() else hslToArgb(h, min(0.52f, tintSat + 0.12f), 0.66f, 255),
+                    trackBg = 0x36FFFFFF,
+                    trackFill = 0xF2FFFFFF.toInt(),
+                    placeholderBgTop = hslToArgb(h, if (isGray) 0f else tintSat * 0.82f, topLum + 0.05f, 255),
+                    placeholderBgBottom = hslToArgb(hShift, if (isGray) 0f else tintSat * 0.80f, botLum + 0.03f, 255),
+                    placeholderStroke = 0x30FFFFFF,
                     placeholderIconTint = 0xCCFFFFFF.toInt(),
-                    coverStroke = 0x33FFFFFF,
-                    isLiquidGlass = true
+                    coverStroke = 0x32FFFFFF,
+                    isLiquidGlass = false,
+                    isCoverTint = true
                 )
             }
 

@@ -62,7 +62,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sonance.player.SonanceViewModel
+import com.sonance.player.data.Lyrics
+import com.sonance.player.data.LyricsRepository
 import com.sonance.player.data.OnlineCover
+import com.sonance.player.data.Prefs
 import com.sonance.player.data.Song
 import com.sonance.player.data.dlna.DlnaAudioItem
 import com.sonance.player.data.dlna.DlnaContainer
@@ -70,6 +73,7 @@ import com.sonance.player.data.dlna.DlnaDevice
 import com.sonance.player.data.dlna.DlnaHttpMediaServer
 import com.sonance.player.data.dlna.DlnaTransportState
 import com.sonance.player.data.formatDuration
+import com.sonance.player.data.indexAt
 import com.sonance.player.data.remoteSongId
 import com.sonance.player.ui.components.CoverArt
 import com.sonance.player.ui.components.hapticTick
@@ -1227,6 +1231,58 @@ private fun DlnaActiveRemoteCard(
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
             ) {
                 Text("切回本机", color = skin.accent, style = MaterialTheme.typography.labelMedium)
+            }
+        }
+
+        // 投屏期间在手机端实时同步显示当前句歌词（零后台额外唤醒，仅本卡片可见且播放中刷新）
+        if (activeSong != null) {
+            val ctx = LocalContext.current
+            val prefs = remember(ctx) { Prefs(ctx) }
+            var castLyrics by remember(activeSong.id) { mutableStateOf<Lyrics?>(null) }
+            LaunchedEffect(activeSong.id, activeSong.uri) {
+                castLyrics = LyricsRepository.load(
+                    context = ctx,
+                    songId = activeSong.id,
+                    uri = activeSong.uri,
+                    title = activeSong.title,
+                    artist = activeSong.artist,
+                    album = activeSong.album,
+                    onlineEnabled = prefs.onlineLyricsEnabled,
+                    apiBase = prefs.lyricsApiBase,
+                    convertToSimplified = prefs.lyricsConvertToSimplified,
+                    durationMs = activeSong.durationMs,
+                    neteaseEnabled = prefs.neteaseFillEnabled,
+                    remoteSource = activeSong.source,
+                    remoteId = activeSong.remoteId
+                ).lyrics
+            }
+            val syncedLines = (castLyrics as? Lyrics.Synced)?.lines
+            if (!syncedLines.isNullOrEmpty()) {
+                val offsetMs = prefs.lyricsOffsetMs(activeSong.title, activeSong.artist)
+                var liveLyricLine by remember(activeSong.id, syncedLines) { mutableStateOf("") }
+                LaunchedEffect(activeSong.id, syncedLines, vm.dlnaTransportState, vm.dlnaCastPositionMs) {
+                    while (true) {
+                        val pos = (vm.currentDlnaPositionMs() - offsetMs).coerceAtLeast(0L)
+                        val idx = syncedLines.indexAt(pos)
+                        liveLyricLine = syncedLines.getOrNull(idx)?.text.orEmpty()
+                        if (vm.dlnaTransportState != DlnaTransportState.PLAYING) break
+                        kotlinx.coroutines.delay(250L)
+                    }
+                }
+                if (liveLyricLine.isNotBlank()) {
+                    Text(
+                        text = liveLyricLine,
+                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                        color = skin.accent,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(skin.surface3.copy(alpha = 0.7f))
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                    )
+                }
             }
         }
 

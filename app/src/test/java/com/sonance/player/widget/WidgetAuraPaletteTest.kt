@@ -85,18 +85,43 @@ class WidgetAuraPaletteTest {
         assertEquals(WidgetAppearance.DARK, WidgetAppearance.fromPref(null))
         assertEquals(WidgetAppearance.DARK, WidgetAppearance.fromPref("unknown"))
         assertEquals(WidgetAppearance.LIGHT, WidgetAppearance.fromPref("light"))
+        assertEquals(WidgetAppearance.COVER_TINT, WidgetAppearance.fromPref("cover_tint"))
         assertEquals(WidgetAppearance.LIQUID_GLASS, WidgetAppearance.fromPref("liquid_glass"))
         assertEquals(WidgetAppearance.FOLLOW_SKIN, WidgetAppearance.fromPref("FOLLOW_SKIN"))
     }
 
     @Test
-    fun `liquid glass palette is translucent frosted without border`() {
+    fun `liquid glass palette is high-translucency clear glass with specular rim`() {
         val glass = WidgetAuraPalette.fromRgb(0xFF3A7AFE.toInt(), isLight = false, isLiquidGlass = true)
         assertTrue(glass.isLiquidGlass)
         assertFalse(glass.isLight)
+        assertFalse(glass.isCoverTint)
         val midAlpha = (glass.bgMid ushr 24) and 0xFF
-        assertTrue("Expected translucent liquid glass mid alpha, got $midAlpha", midAlpha in 170..220)
-        assertEquals(0, (glass.borderColor ushr 24) and 0xFF)
+        assertTrue("Expected clear translucent liquid glass mid alpha, got $midAlpha", midAlpha in 70..120)
+        assertTrue("Liquid glass must have crisp specular rim alpha", ((glass.borderColor ushr 24) and 0xFF) >= 180)
+    }
+
+    @Test
+    fun `cover tint palette preserves cover hue while keeping saturation moderate and luminance darkened`() {
+        val hsl = FloatArray(3)
+        val vividColors = listOf(
+            0xFFFF2E93.toInt(), // 荧光品红
+            0xFFFACC15.toInt(), // 亮柠檬黄
+            0xFF00F0FF.toInt(), // 刺眼电青
+            0xFF2563EB.toInt()  // 饱和宝蓝
+        )
+        for (raw in vividColors) {
+            val tinted = WidgetAuraPalette.fromRgb(raw, isLight = false, isCoverTint = true)
+            assertTrue(tinted.isCoverTint)
+            assertFalse(tinted.isGrayscale)
+            assertTrue("coverTint appliedSat ${tinted.appliedSat} should stay <= 0.44", tinted.appliedSat <= 0.4401f)
+            assertTrue("coverTint appliedSat ${tinted.appliedSat} should visibly tint (> 0.15)", tinted.appliedSat >= 0.159f)
+            assertBgChannelsWithinHslCap(tinted.bgMid, maxSat = 0.45f, minLum = 0.11f, maxLum = 0.21f, hsl = hsl)
+        }
+        // 黑白封面在封面取色下依然锁死纯灰不跑色
+        val grayTint = WidgetAuraPalette.fromRgb(0xFF808080.toInt(), isLight = false, isCoverTint = true)
+        assertTrue(grayTint.isGrayscale)
+        assertNeutralGray(grayTint.bgMid)
     }
 
     private fun assertNeutralGray(argb: Int) {

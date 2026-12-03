@@ -54,6 +54,12 @@ class DlnaHttpMediaServer(private val context: Context) {
         val fileSizeHint: Long
     )
 
+    private data class HostedRemoteProxy(
+        val remoteUrl: String,
+        val mimeType: String,
+        val contentLength: Long
+    )
+
     private data class HostedCover(
         val bytes: ByteArray,
         val mimeType: String
@@ -65,6 +71,7 @@ class DlnaHttpMediaServer(private val context: Context) {
     private var acceptJob: Job? = null
 
     private val audioEntries = ConcurrentHashMap<String, HostedAudio>()
+    private val proxyEntries = ConcurrentHashMap<String, HostedRemoteProxy>()
     private val coverEntries = ConcurrentHashMap<String, HostedCover>()
 
     val port: Int
@@ -125,7 +132,7 @@ class DlnaHttpMediaServer(private val context: Context) {
                 excess.forEach { coverEntries.remove(it) }
             }
             coverEntries[artKey] = HostedCover(coverBytes, coverMime)
-            coverUrl = "http://$hostIp:$localPort/$artKey"
+            coverUrl = "http://$hostIp:$localPort/$artKey.${extensionForImageMime(coverMime)}"
         }
 
         val ext = extensionForMime(mimeType)
@@ -138,10 +145,70 @@ class DlnaHttpMediaServer(private val context: Context) {
         )
     }
 
+    /**
+     * 为在线音频流（HTTPS / 带 302 跨协议跳转 / 需浏览器 UA / 无标准后缀）建立本地局域网 HTTP 反向代理：
+     * 电视端直接请求 `http://<lan-ip>:<port>/proxy_xxx.<ext>`，彻底解决电视不支持 HTTPS、
+     * CDN 拒绝电视 UA 或缺后缀被误判为「视频正在加载」而无限缓冲的问题。
+     */
+    fun registerRemoteProxyForCasting(
+        songId: Long,
+        remoteUrl: String,
+        mimeTypeHint: String,
+        fileSizeHint: Long,
+        coverBytes: ByteArray? = null,
+        coverMime: String = "image/jpeg"
+    ): HostedTrackUrls? {
+        val localPort = ensureStarted()
+        val hostIp = findLanIpv4Address(context) ?: return null
+        val token = UUID.randomUUID().toString().replace("-", "").take(12)
+
+        val probed = probeRemoteStream(remoteUrl)
+        val effectiveMime = guessAudioMimeType(
+            fileNameOrExt = probed?.finalUrl ?: remoteUrl,
+            explicitMime = probed?.contentType?.takeIf { it.startsWith("audio/", ignoreCase = true) } ?: mimeTypeHint
+        )
+        val effectiveSize = (probed?.contentLength ?: -1L).takeIf { it > 0L } ?: fileSizeHint.coerceAtLeast(0L)
+        val effectiveRemoteUrl = probed?.finalUrl ?: remoteUrl
+
+        val proxyKey = "proxy_${songId}_$token"
+        proxyEntries.keys.filter { it.startsWith("proxy_${songId}_") }.forEach { proxyEntries.remove(it) }
+        if (proxyEntries.size > 16) {
+            val excess = proxyEntries.keys.take(proxyEntries.size - 16)
+            excess.forEach { proxyEntries.remove(it) }
+        }
+        proxyEntries[proxyKey] = HostedRemoteProxy(
+            remoteUrl = effectiveRemoteUrl,
+            mimeType = effectiveMime,
+            contentLength = effectiveSize
+        )
+
+        var coverUrl: String? = null
+        if (coverBytes != null && coverBytes.isNotEmpty()) {
+            val artKey = "art_${songId}_$token"
+            coverEntries.keys.filter { it.startsWith("art_${songId}_") }.forEach { coverEntries.remove(it) }
+            if (coverEntries.size > 16) {
+                val excess = coverEntries.keys.take(coverEntries.size - 16)
+                excess.forEach { coverEntries.remove(it) }
+            }
+            coverEntries[artKey] = HostedCover(coverBytes, coverMime)
+            coverUrl = "http://$hostIp:$localPort/$artKey.${extensionForImageMime(coverMime)}"
+        }
+
+        val ext = extensionForMime(effectiveMime)
+        val mediaUrl = "http://$hostIp:$localPort/$proxyKey.$ext"
+        return HostedTrackUrls(
+            mediaUrl = mediaUrl,
+            coverUrl = coverUrl,
+            mimeType = effectiveMime,
+            sizeBytes = effectiveSize
+        )
+    }
+
     fun stop() {
         synchronized(lock) {
             stopInternal()
             audioEntries.clear()
+            proxyEntries.clear()
             coverEntries.clear()
         }
     }
@@ -204,7 +271,14 @@ class DlnaHttpMediaServer(private val context: Context) {
                 return
             }
 
-            val audio = audioEntries[path.substringBefore('.')]
+            val key = path.substringBefore('.')
+            val proxy = proxyEntries[key]
+            if (proxy != null) {
+                serveRemoteProxy(out, proxy, rangeHeader, headOnly)
+                return
+            }
+
+            val audio = audioEntries[key]
             if (audio == null) {
                 writeSimpleError(out, 404, "Not Found")
                 return
@@ -256,11 +330,22 @@ class DlnaHttpMediaServer(private val context: Context) {
         val total = probeUriLength(audio.uri).takeIf { it > 0L } ?: audio.fileSizeHint
         when (val range = parseHttpRange(rangeHeader, total)) {
             HttpRangeParse.Unsatisfiable -> {
-                writeRangeNotSatisfiable(out, total)
-                return
+                // 部分本地 URI 无法提前探测长度（total <= 0），若电视发 `Range: bytes=0-` 时
+                // 直接退回 200 OK 完整流，避免回 416 导致电视卡在「正在加载」。
+                if (total <= 0L && rangeHeader?.trim()?.startsWith("bytes=0-", ignoreCase = true) == true) {
+                    writeHeaders(out, 200, "OK", audio.mimeType, -1L, null)
+                    out.flush()
+                    if (!headOnly) {
+                        streamUriRange(audio.uri, 0L, Long.MAX_VALUE, out)
+                    }
+                } else {
+                    writeRangeNotSatisfiable(out, total)
+                    return
+                }
             }
             HttpRangeParse.None -> {
                 writeHeaders(out, 200, "OK", audio.mimeType, total, null)
+                out.flush()
                 if (!headOnly) {
                     streamUriRange(audio.uri, 0L, if (total > 0L) total else Long.MAX_VALUE, out)
                 }
@@ -268,12 +353,130 @@ class DlnaHttpMediaServer(private val context: Context) {
             is HttpRangeParse.Valid -> {
                 val r = range.range
                 writeHeaders(out, 206, "Partial Content", audio.mimeType, total, r)
+                out.flush()
                 if (!headOnly) {
                     streamUriRange(audio.uri, r.start, r.length, out)
                 }
             }
         }
         out.flush()
+    }
+
+    private data class RemoteProbe(
+        val finalUrl: String,
+        val contentType: String?,
+        val contentLength: Long
+    )
+
+    private fun probeRemoteStream(urlStr: String): RemoteProbe? {
+        var conn: java.net.HttpURLConnection? = null
+        return try {
+            conn = openRemoteFollowingRedirects(urlStr, method = "HEAD", rangeHeader = null, timeoutMs = 4_000)
+            val code = conn.responseCode
+            if (code in 200..299) {
+                val len = conn.contentLengthLong
+                val ct = conn.contentType?.substringBefore(';')?.trim()
+                val finalUrl = conn.url?.toString() ?: urlStr
+                RemoteProbe(finalUrl, ct, len)
+            } else {
+                null
+            }
+        } catch (_: Throwable) {
+            null
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    private fun openRemoteFollowingRedirects(
+        startUrl: String,
+        method: String,
+        rangeHeader: String?,
+        timeoutMs: Int = 8_000
+    ): java.net.HttpURLConnection {
+        var current = startUrl
+        repeat(6) {
+            val conn = (java.net.URL(current).openConnection() as java.net.HttpURLConnection).apply {
+                connectTimeout = timeoutMs
+                readTimeout = 15_000
+                requestMethod = method
+                instanceFollowRedirects = false
+                useCaches = false
+                setRequestProperty("User-Agent", com.sonance.player.playback.PlaybackService.ONLINE_UA)
+                setRequestProperty("Accept", "*/*")
+                setRequestProperty("Connection", "close")
+                if (!rangeHeader.isNullOrBlank()) {
+                    setRequestProperty("Range", rangeHeader)
+                }
+            }
+            val code = conn.responseCode
+            if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                val loc = conn.getHeaderField("Location")
+                conn.disconnect()
+                if (loc.isNullOrBlank()) return conn
+                current = java.net.URL(java.net.URL(current), loc).toString()
+            } else {
+                return conn
+            }
+        }
+        throw IOException("Too many redirects")
+    }
+
+    private fun serveRemoteProxy(
+        out: BufferedOutputStream,
+        proxy: HostedRemoteProxy,
+        rangeHeader: String?,
+        headOnly: Boolean
+    ) {
+        var conn: java.net.HttpURLConnection? = null
+        try {
+            val method = if (headOnly) "HEAD" else "GET"
+            conn = openRemoteFollowingRedirects(proxy.remoteUrl, method = method, rangeHeader = rangeHeader)
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                writeSimpleError(out, if (code in 400..599) code else 502, "Bad Gateway")
+                return
+            }
+            val upstreamMime = conn.contentType?.substringBefore(';')?.trim()
+                ?.takeIf { it.startsWith("audio/", ignoreCase = true) }
+                ?: proxy.mimeType
+            val contentLength = conn.contentLengthLong.takeIf { it > 0L }
+                ?: if (code == 200) proxy.contentLength else -1L
+            val contentRange = conn.getHeaderField("Content-Range")
+            val reason = if (code == 206) "Partial Content" else "OK"
+
+            val header = buildString {
+                append("HTTP/1.1 ").append(code).append(' ').append(reason).append("\r\n")
+                append("Content-Type: ").append(upstreamMime).append("\r\n")
+                append("Accept-Ranges: bytes\r\n")
+                if (!contentRange.isNullOrBlank()) {
+                    append("Content-Range: ").append(contentRange).append("\r\n")
+                }
+                if (contentLength > 0L) {
+                    append("Content-Length: ").append(contentLength).append("\r\n")
+                }
+                append("transferMode.dlna.org: Streaming\r\n")
+                append("contentFeatures.dlna.org: DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000\r\n")
+                append("Connection: close\r\n\r\n")
+            }
+            out.write(header.toByteArray(StandardCharsets.US_ASCII))
+            out.flush()
+            if (!headOnly) {
+                conn.inputStream.use { upstream ->
+                    val buf = ByteArray(32 * 1024)
+                    while (true) {
+                        val n = upstream.read(buf)
+                        if (n <= 0) break
+                        out.write(buf, 0, n)
+                    }
+                }
+                out.flush()
+            }
+        } catch (_: IOException) {
+            // 上游或电视端中途关闭连接
+        } finally {
+            conn?.disconnect()
+        }
     }
 
     private fun probeUriLength(uri: Uri): Long {
@@ -435,6 +638,12 @@ class DlnaHttpMediaServer(private val context: Context) {
         "audio/dsd" -> "dsf"
         "audio/aiff" -> "aiff"
         else -> "mp3"
+    }
+
+    private fun extensionForImageMime(mimeType: String): String = when (mimeType.lowercase(Locale.ROOT)) {
+        "image/png" -> "png"
+        "image/webp" -> "webp"
+        else -> "jpg"
     }
 
     companion object {

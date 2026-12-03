@@ -57,6 +57,11 @@ class DlnaProtocolTest {
             "http://192.168.1.22:9000/media/1.flac",
             resolveUpnpUrl("http://192.168.1.10:8200/rootDesc.xml", "http://192.168.1.22:9000/media/1.flac")
         )
+        // 无尾部斜杠且空 path 的 URLBase + 无前导斜杠的相对控制路径（如小电视 :16142 + AVTransport）
+        assertEquals(
+            "http://192.168.0.110:16142/AVTransport",
+            resolveUpnpUrl("http://192.168.0.110:16142", "AVTransport")
+        )
         assertNull(resolveUpnpUrl("http://192.168.1.10:8200/rootDesc.xml", "   "))
     }
 

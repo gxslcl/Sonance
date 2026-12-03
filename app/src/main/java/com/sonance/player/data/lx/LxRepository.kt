@@ -487,5 +487,9 @@ class LxRepository private constructor(context: Context) {
             instance ?: synchronized(this) {
                 instance ?: LxRepository(context.applicationContext).also { instance = it }
             }
+
+        fun trimMemoryIfInitialized() {
+            instance?.runtime?.trimMemoryIfIdle()
+        }
     }
 }

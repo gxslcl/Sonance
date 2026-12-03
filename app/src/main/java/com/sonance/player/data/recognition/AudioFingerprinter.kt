@@ -157,6 +157,19 @@ object AudioFingerprinter {
                     view.evaluateJavascript(script, null)
                 }
             }
+
+            override fun onRenderProcessGone(
+                view: WebView?,
+                detail: android.webkit.RenderProcessGoneDetail?
+            ): Boolean {
+                Log.w(TAG, "AudioFingerprinter WebView render process gone (didCrash=${detail?.didCrash()}), resetting")
+                if (webView == view) webView = null
+                pageReady = false
+                pendingEval = null
+                runCatching { view?.destroy() }
+                deliver(FpResult(null, "识别引擎已重置，请重试"))
+                return true
+            }
         }
         wv.webChromeClient = object : WebChromeClient() {
             override fun onConsoleMessage(message: android.webkit.ConsoleMessage): Boolean {
@@ -232,6 +245,23 @@ object AudioFingerprinter {
         val cb = pending ?: return
         pending = null
         cb(r)
+    }
+
+    /** 低内存且无识曲任务时释放闲置 WebView，防止长期占用渲染进程内存。 */
+    fun trimMemoryIfIdle() {
+        main.post {
+            if (pending != null) return@post
+            val wv = webView ?: return@post
+            webView = null
+            pageReady = false
+            pendingEval = null
+            pcmBase64 = null
+            runCatching {
+                wv.stopLoading()
+                wv.removeJavascriptInterface("AndroidBridge")
+                wv.destroy()
+            }
+        }
     }
 
     // ===== 编码 =====

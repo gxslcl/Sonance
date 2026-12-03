@@ -43,13 +43,15 @@ internal object WidgetCover {
     private data class CachedRgb(val rgb: Int?)
     private data class DecodedRaw(val bitmap: Bitmap, val owned: Boolean)
 
-    private val bitmapCache = LruCache<String, Bitmap>(16)
+    private val bitmapCache = LruCache<String, Bitmap>(8)
+    private val rawBitmapCache = LruCache<String, Bitmap>(3)
     private val rgbCache = LruCache<String, CachedRgb>(24)
 
     private val ALBUM_ART_BASE: Uri = Uri.parse("content://media/external/audio/albumart")
 
     fun clear() {
         bitmapCache.evictAll()
+        rawBitmapCache.evictAll()
         rgbCache.evictAll()
     }
 
@@ -97,7 +99,8 @@ internal object WidgetCover {
             return CoverBundle(cachedBmp, rgb)
         }
 
-        val decoded = decodeRaw(context, snap, targetPx) ?: return CoverBundle(null, null)
+        val decoded = decodeRawCached(context, snap, sig, targetPx.coerceAtLeast(256))
+            ?: return CoverBundle(null, null)
         val raw = decoded.bitmap
 
         val rawRgb = rgbCache.get(sig)?.rgb ?: run {
@@ -113,6 +116,27 @@ internal object WidgetCover {
         if (decoded.owned && out !== raw) raw.recycle()
         bitmapCache.put(key, out)
         return CoverBundle(out, rawRgb)
+    }
+
+    /**
+     * 单曲原图解码缓存：主封面、迷你封面与桌面多个小组件实例共享一次解码结果，
+     * 避免同首歌反复触发 ContentResolver / MediaMetadataRetriever I/O 拖慢 1~3 秒。
+     */
+    private fun decodeRawCached(
+        context: Context,
+        snap: WidgetState.Snapshot,
+        sig: String,
+        targetPx: Int
+    ): DecodedRaw? {
+        rawBitmapCache.get(sig)?.takeIf { !it.isRecycled }?.let {
+            return DecodedRaw(it, owned = false)
+        }
+        val decoded = decodeRaw(context, snap, targetPx) ?: return null
+        if (!decoded.bitmap.isRecycled) {
+            rawBitmapCache.put(sig, decoded.bitmap)
+            return DecodedRaw(decoded.bitmap, owned = false)
+        }
+        return decoded
     }
 
     private fun sampleRawRgb(src: Bitmap): Int? {
@@ -133,6 +157,22 @@ internal object WidgetCover {
             runCatching { Uri.parse(it) }.getOrNull()
         }
 
+        // 0) 极速内存命中：优先复用应用内 ArtworkLoader RAM 缓存（<1ms，零磁盘/IPC 开销）
+        if (snap.mediaId != -1L && snap.mediaId != 0L) {
+            ArtworkLoader.peekSelected(snap.albumId, targetPx, parsedUri, snap.mediaId)?.let { img ->
+                val bmp = runCatching { img.asAndroidBitmap() }.getOrNull()
+                if (bmp != null && !bmp.isRecycled) return DecodedRaw(bmp, owned = false)
+            }
+            ArtworkLoader.online(snap.mediaId)?.let { img ->
+                val bmp = runCatching { img.asAndroidBitmap() }.getOrNull()
+                if (bmp != null && !bmp.isRecycled) return DecodedRaw(bmp, owned = false)
+            }
+        }
+        ArtworkLoader.peekAny(snap.albumId, targetPx, parsedUri, snap.coverKey)?.let { img ->
+            val bmp = runCatching { img.asAndroidBitmap() }.getOrNull()
+            if (bmp != null && !bmp.isRecycled) return DecodedRaw(bmp, owned = false)
+        }
+
         // 1) 用户手动选择的专属封面
         if (snap.mediaId != -1L && snap.mediaId != 0L) {
             val selected = runCatching {
@@ -141,28 +181,31 @@ internal object WidgetCover {
             if (selected != null) {
                 decodeBytes(selected, targetPx)?.let { return DecodedRaw(it, owned = true) }
             }
-            // 2) 内存中刚拉到的在线/手选封面
-            ArtworkLoader.online(snap.mediaId)?.let { img ->
-                val bmp = runCatching { img.asAndroidBitmap() }.getOrNull()
-                if (bmp != null && !bmp.isRecycled) return DecodedRaw(bmp, owned = false)
-            }
         }
 
-        // 3) 下载好的磁盘封面缓存
+        // 2) 下载好的磁盘封面缓存
         val hit = CoverCache.lookup(context, snap.coverKey)
         if (hit is CoverCache.Lookup.Hit) {
             decodeBytes(hit.bytes, targetPx)?.let { return DecodedRaw(it, owned = true) }
         }
 
-        // 4) MediaStore 专辑封面
+        // 3) MediaStore 专辑封面
         if (snap.albumId > 0) {
             fromAlbumArt(context, snap.albumId, targetPx)?.let { return DecodedRaw(it, owned = true) }
         }
 
-        // 5) 本地文件内嵌封面（AudioTags 优先 + content/fd 回退，严格跳过 http(s) 流地址）
+        // 4) 本地文件内嵌封面与同目录独立封面（严格跳过 http(s) 流地址）
         val uriStr = snap.sourceUri
         if (!uriStr.isNullOrBlank() && !isRemoteUrl(uriStr)) {
             fromEmbedded(context, uriStr, targetPx)?.let { return DecodedRaw(it, owned = true) }
+            if (parsedUri != null) {
+                val sidecar = runCatching {
+                    com.sonance.player.data.SidecarAssetResolver.resolveCoverBytes(context, parsedUri, snap.title)
+                }.getOrNull()
+                if (sidecar != null && sidecar.isNotEmpty()) {
+                    decodeBytes(sidecar, targetPx)?.let { return DecodedRaw(it, owned = true) }
+                }
+            }
         }
         return null
     }

@@ -2703,7 +2703,9 @@ private data class GlowFrameKey(
     val strengthBits: Int
 )
 
-private val glowFrameCache = LruCache<GlowFrameKey, GlowFrame>(24)
+private val glowFrameCache = LruCache<GlowFrameKey, GlowFrame>(10)
+
+internal fun clearGlowFrameCache() = glowFrameCache.evictAll()
 
 /**
  * 非组合期直接读取色卡（用于绘制阶段与 LRU 预烘焙），读取 [ArtworkLoader.tintOf] 的快照状态

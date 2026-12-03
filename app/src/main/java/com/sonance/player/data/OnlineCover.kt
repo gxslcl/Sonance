@@ -3,6 +3,7 @@ package com.sonance.player.data
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.Log
+import androidx.compose.ui.graphics.asAndroidBitmap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -43,8 +44,27 @@ data class CoverCandidate(
  */
 object OnlineCover {
 
-    /** 候选与歌单/搜索缩略图内存缓存（加大容量避免长列表回滑频繁淘汰重下） */
-    val thumbCache = android.util.LruCache<String, androidx.compose.ui.graphics.ImageBitmap>(240)
+    /** 候选与歌单/搜索缩略图内存缓存（按字节封顶 12MB，避免长列表累积导致 OOM / o-kill） */
+    val thumbCache = object : android.util.LruCache<String, androidx.compose.ui.graphics.ImageBitmap>(
+        12 * 1024 * 1024
+    ) {
+        override fun sizeOf(key: String, value: androidx.compose.ui.graphics.ImageBitmap): Int =
+            runCatching { value.asAndroidBitmap().allocationByteCount }
+                .getOrDefault(value.width * value.height * 4)
+                .coerceAtLeast(1)
+    }
+
+    fun trimMemory(level: Int) {
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND ||
+            level == android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
+        ) {
+            thumbCache.evictAll()
+        } else if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN ||
+            level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW
+        ) {
+            thumbCache.trimToSize(thumbCache.maxSize() / 3)
+        }
+    }
 
     private val TRACK_PREFIX_REGEX = Regex("^\\[?\\d{1,3}\\]?\\s*[-._、)）]?\\s*")
     private val ARTWORK_SIZE_REGEX = Regex("/\\d+x\\d+bb\\.(jpg|png)$")

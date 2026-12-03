@@ -19,6 +19,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -55,6 +56,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.LongState
@@ -301,6 +303,8 @@ fun LyricsOverlay(
     // 自动适配档位。和字号不一样，它是**全局设置**、和当前这首歌无关，
     // 所以不用 song.id 当 key（换歌时不该重新读一遍、也不该丢掉页面里的改动）。
     var adaptMode by remember { mutableStateOf(prefs.lyricsAdaptMode) }
+    // 全屏歌词手动颜色（0 = 自动，默认跟随皮肤与背景自适应；非 0 为用户手动指定色）
+    var manualColorArgb by remember { mutableIntStateOf(prefs.lyricsTextColorArgb) }
 
     // 全屏展现模式：全局设置，页内切换即时生效
     var style by remember { mutableStateOf(prefs.lyricsStyle) }
@@ -455,6 +459,35 @@ fun LyricsOverlay(
                 null
             }
         }
+        val effectiveBgProfile = if (manualColorArgb != 0) null else bgProfile
+        val effectiveLyricSkin = remember(skin, manualColorArgb) {
+            if (manualColorArgb == 0) {
+                skin
+            } else {
+                val c = Color(manualColorArgb)
+                skin.copy(
+                    accent = c,
+                    text = c,
+                    textDim = c.copy(alpha = 0.62f),
+                    textMuted = c.copy(alpha = 0.42f)
+                )
+            }
+        }
+        val effectiveInkPalette = remember(inkPalette, manualColorArgb) {
+            if (inkPalette == null || manualColorArgb == 0) {
+                inkPalette
+            } else {
+                val c = Color(manualColorArgb)
+                inkPalette.copy(
+                    inkCurrent = c,
+                    inkUnsung = c.copy(alpha = 0.50f),
+                    inkPast = c.copy(alpha = 0.34f),
+                    inkSub = c.copy(alpha = 0.68f),
+                    inkSubDim = c.copy(alpha = 0.40f),
+                    accentLine = c
+                )
+            }
+        }
 
         // ===== 背景层：宣纸诗笺独立活纸画卷 / 其余模式走玻璃背景 =====
         if (style == LyricStyle.INK_SCROLL && inkPalette != null) {
@@ -601,6 +634,7 @@ fun LyricsOverlay(
                         val lyricPosProvider = remember(positionMsProvider, offsetMs) {
                             { positionMsProvider() - offsetMs }
                         }
+                        CompositionLocalProvider(LocalSkin provides effectiveLyricSkin) {
                         when (style) {
                         LyricStyle.CLASSIC -> SyncedLyrics(
                             lines = lyrics.lines,
@@ -609,7 +643,7 @@ fun LyricsOverlay(
                             isPlaying = isPlaying,
                             fontSizeSp = fontSize,
                             onSeek = seekFromLyric,
-                            bgProfile = bgProfile,
+                            bgProfile = effectiveBgProfile,
                             adaptMode = adaptMode,
                             timelineOffsetMs = offsetMs,
                             scrollHaptic = scrollHaptic
@@ -623,18 +657,18 @@ fun LyricsOverlay(
                             isPlaying = isPlaying,
                             fontSizeSp = fontSize,
                             onSeek = seekFromLyric,
-                            bgProfile = bgProfile,
+                            bgProfile = effectiveBgProfile,
                             adaptMode = adaptMode,
-                            skin = skin,
+                            skin = effectiveLyricSkin,
                             hasBackdrop = glassStyle != GlassStyle.OFF
                         )
-                        LyricStyle.INK_SCROLL -> if (inkPalette != null) {
+                        LyricStyle.INK_SCROLL -> if (effectiveInkPalette != null) {
                             InkPoemSyncedLyrics(
                                 lines = lyrics.lines,
                                 song = song,
                                 art = art,
                                 variant = inkVariant,
-                                palette = inkPalette,
+                                palette = effectiveInkPalette,
                                 positionMs = 0L,
                                 positionMsProvider = lyricPosProvider,
                                 durationMs = (song.durationMs - offsetMs).coerceAtLeast(0L),
@@ -649,7 +683,7 @@ fun LyricsOverlay(
                                 onExportPostcard = { lyricText, translation ->
                                     scope.launch {
                                         val ok = withContext(Dispatchers.IO) {
-                                            saveInkLyricPostcard(context, song, art, lyricText, translation, inkPalette)
+                                            saveInkLyricPostcard(context, song, art, lyricText, translation, effectiveInkPalette)
                                         }
                                         notice = if (ok) "已存「一纸诗笺」明信片至相册 Pictures/Sonance" else "明信片保存失败，请检查存储权限"
                                     }
@@ -667,48 +701,51 @@ fun LyricsOverlay(
                             isPlaying = isPlaying,
                             fontSizeSp = fontSize,
                             onSeek = seekFromLyric,
-                            bgProfile = bgProfile,
+                            bgProfile = effectiveBgProfile,
                             adaptMode = adaptMode,
-                            skin = skin,
+                            skin = effectiveLyricSkin,
                             scrollHaptic = scrollHaptic,
                             hasBackdrop = glassStyle != GlassStyle.OFF
                         )
                         }
+                        }
                     }
 
-                    else -> when {
-                        style == LyricStyle.VERTICAL -> VerticalPlainLyrics(
-                            lines = (lyrics as Lyrics.Plain).lines,
-                            fontSizeSp = fontSize,
-                            bgProfile = bgProfile,
-                            adaptMode = adaptMode
-                        )
-                        style == LyricStyle.INK_SCROLL && inkPalette != null -> InkPoemPlainLyrics(
-                            lines = (lyrics as Lyrics.Plain).lines,
-                            song = song,
-                            art = art,
-                            variant = inkVariant,
-                            palette = inkPalette,
-                            fontSizeSp = fontSize,
-                            onStampLine = { lineText ->
-                                clipboard.setText(AnnotatedString(lineText))
-                                notice = "已复制诗句「${lineText.take(16)}」（长按印章存明信片）"
-                            },
-                            onExportPostcard = { lyricText, translation ->
-                                scope.launch {
-                                    val ok = withContext(Dispatchers.IO) {
-                                        saveInkLyricPostcard(context, song, art, lyricText, translation, inkPalette)
+                    else -> CompositionLocalProvider(LocalSkin provides effectiveLyricSkin) {
+                        when {
+                            style == LyricStyle.VERTICAL -> VerticalPlainLyrics(
+                                lines = (lyrics as Lyrics.Plain).lines,
+                                fontSizeSp = fontSize,
+                                bgProfile = effectiveBgProfile,
+                                adaptMode = adaptMode
+                            )
+                            style == LyricStyle.INK_SCROLL && effectiveInkPalette != null -> InkPoemPlainLyrics(
+                                lines = (lyrics as Lyrics.Plain).lines,
+                                song = song,
+                                art = art,
+                                variant = inkVariant,
+                                palette = effectiveInkPalette,
+                                fontSizeSp = fontSize,
+                                onStampLine = { lineText ->
+                                    clipboard.setText(AnnotatedString(lineText))
+                                    notice = "已复制诗句「${lineText.take(16)}」（长按印章存明信片）"
+                                },
+                                onExportPostcard = { lyricText, translation ->
+                                    scope.launch {
+                                        val ok = withContext(Dispatchers.IO) {
+                                            saveInkLyricPostcard(context, song, art, lyricText, translation, effectiveInkPalette)
+                                        }
+                                        notice = if (ok) "已存「一纸诗笺」明信片至相册 Pictures/Sonance" else "明信片保存失败，请检查存储权限"
                                     }
-                                    notice = if (ok) "已存「一纸诗笺」明信片至相册 Pictures/Sonance" else "明信片保存失败，请检查存储权限"
                                 }
-                            }
-                        )
-                        else -> PlainLyrics(
-                            lines = (lyrics as Lyrics.Plain).lines,
-                            fontSizeSp = fontSize,
-                            bgProfile = bgProfile,
-                            adaptMode = adaptMode
-                        )
+                            )
+                            else -> PlainLyrics(
+                                lines = (lyrics as Lyrics.Plain).lines,
+                                fontSizeSp = fontSize,
+                                bgProfile = effectiveBgProfile,
+                                adaptMode = adaptMode
+                            )
+                        }
                     }
                 }
             }
@@ -879,6 +916,14 @@ fun LyricsOverlay(
                     onModeChange = {
                         adaptMode = it
                         prefs.lyricsAdaptMode = it
+                    },
+                    skin = skin
+                )
+                LyricColorRow(
+                    colorArgb = manualColorArgb,
+                    onColorChange = {
+                        manualColorArgb = it
+                        prefs.lyricsTextColorArgb = it
                     },
                     skin = skin
                 )
@@ -1245,6 +1290,244 @@ fun AdaptModeRow(
             color = skin.textMuted,
             fontSize = 10.sp
         )
+    }
+}
+
+private val FULLSCREEN_LYRIC_COLOR_PRESETS: List<Pair<String, Int>> = listOf(
+    "纯白" to 0xFFFFFFFF.toInt(),
+    "暖白" to 0xFFF7EEDB.toInt(),
+    "墨黑" to 0xFF1A1614.toInt(),
+    "鎏金" to 0xFFF2C96B.toInt(),
+    "青碧" to 0xFF4FB8A8.toInt(),
+    "天青" to 0xFF6BB4FF.toInt(),
+    "绯红" to 0xFFFF6B7A.toInt(),
+    "丁香" to 0xFFC59BFF.toInt(),
+    "松绿" to 0xFF7AD98A.toInt()
+)
+
+/**
+ * 全屏歌词颜色手动调节面板：默认「自动」（跟随皮肤与背景自动对比），
+ * 也支持一键选取常用色或通过色相/亮度滑杆自由微调，实时预览生效。
+ */
+@Composable
+private fun LyricColorRow(
+    colorArgb: Int,
+    onColorChange: (Int) -> Unit,
+    skin: Skin,
+    modifier: Modifier = Modifier
+) {
+    val isAuto = colorArgb == 0
+    val isPreset = FULLSCREEN_LYRIC_COLOR_PRESETS.any { it.second == colorArgb }
+    var showCustomSliders by remember { mutableStateOf(!isAuto && !isPreset) }
+
+    val initialHsv = remember(colorArgb) {
+        FloatArray(3).also { out ->
+            val src = if (colorArgb != 0) colorArgb else 0xFF6BB4FF.toInt()
+            android.graphics.Color.colorToHSV(src, out)
+        }
+    }
+    var hue by remember(colorArgb) { mutableFloatStateOf(initialHsv[0]) }
+    var sat by remember(colorArgb) { mutableFloatStateOf(if (colorArgb == 0) 0.55f else initialHsv[1]) }
+    var brightness by remember(colorArgb) { mutableFloatStateOf(if (colorArgb == 0) 0.96f else initialHsv[2]) }
+
+    val activeLabel = when {
+        isAuto -> "自动（跟随皮肤与背景自适应）"
+        else -> FULLSCREEN_LYRIC_COLOR_PRESETS.firstOrNull { it.second == colorArgb }?.first
+            ?: String.format(java.util.Locale.US, "自定义 #%06X", colorArgb and 0xFFFFFF)
+    }
+
+    Column(
+        modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(skin.surface2)
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = "歌词颜色",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Medium,
+                color = skin.text
+            )
+            Text(
+                text = activeLabel,
+                style = MaterialTheme.typography.labelSmall,
+                color = if (isAuto) skin.textMuted else skin.accent,
+                fontSize = 10.5.sp
+            )
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            // 默认「自动」胶囊
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(if (isAuto) skin.accent.copy(alpha = 0.18f) else skin.surface3)
+                    .border(
+                        width = if (isAuto) 1.2.dp else 0.7.dp,
+                        color = if (isAuto) skin.accent else skin.border,
+                        shape = RoundedCornerShape(999.dp)
+                    )
+                    .clickable {
+                        showCustomSliders = false
+                        onColorChange(0)
+                    }
+                    .padding(horizontal = 11.dp, vertical = 5.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "自动",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontSize = 11.sp,
+                    fontWeight = if (isAuto) FontWeight.SemiBold else FontWeight.Normal,
+                    color = if (isAuto) skin.accent else skin.textDim
+                )
+            }
+
+            FULLSCREEN_LYRIC_COLOR_PRESETS.forEach { (_, argb) ->
+                val selected = colorArgb == argb
+                Box(
+                    modifier = Modifier
+                        .size(26.dp)
+                        .clip(CircleShape)
+                        .background(Color(argb))
+                        .border(
+                            width = if (selected) 2.2.dp else 1.dp,
+                            color = if (selected) skin.accent else skin.border,
+                            shape = CircleShape
+                        )
+                        .clickable {
+                            showCustomSliders = false
+                            onColorChange(argb)
+                        }
+                )
+            }
+
+            // 「自调」展开 HSV 自由调色
+            val customActive = showCustomSliders || (!isAuto && !isPreset)
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(if (customActive) skin.accent.copy(alpha = 0.18f) else skin.surface3)
+                    .border(
+                        width = if (customActive) 1.2.dp else 0.7.dp,
+                        color = if (customActive) skin.accent else skin.border,
+                        shape = RoundedCornerShape(999.dp)
+                    )
+                    .clickable {
+                        val nextShow = !showCustomSliders
+                        showCustomSliders = nextShow
+                        if (nextShow && isAuto) {
+                            val rgb = android.graphics.Color.HSVToColor(floatArrayOf(hue, sat, brightness))
+                            onColorChange(rgb)
+                        }
+                    }
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "自调",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontSize = 11.sp,
+                    fontWeight = if (customActive) FontWeight.SemiBold else FontWeight.Normal,
+                    color = if (customActive) skin.accent else skin.textDim
+                )
+            }
+        }
+
+        if (showCustomSliders) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text("色相", style = MaterialTheme.typography.labelSmall, color = skin.textMuted, fontSize = 10.sp)
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(26.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(3.dp))
+                                .background(
+                                    Brush.horizontalGradient(
+                                        listOf(
+                                            Color(0xFFFF4D4D),
+                                            Color(0xFFFFD84D),
+                                            Color(0xFF4DFF88),
+                                            Color(0xFF4DD2FF),
+                                            Color(0xFF7A6BFF),
+                                            Color(0xFFFF4DD2),
+                                            Color(0xFFFF4D4D)
+                                        )
+                                    )
+                                )
+                        )
+                        Slider(
+                            value = hue,
+                            onValueChange = { h ->
+                                hue = h
+                                sat = sat.coerceAtLeast(0.45f)
+                                val rgb = android.graphics.Color.HSVToColor(floatArrayOf(hue, sat, brightness))
+                                onColorChange(rgb)
+                            },
+                            valueRange = 0f..360f,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text("明度", style = MaterialTheme.typography.labelSmall, color = skin.textMuted, fontSize = 10.sp)
+                    Slider(
+                        value = brightness,
+                        onValueChange = { v ->
+                            brightness = v
+                            val rgb = android.graphics.Color.HSVToColor(floatArrayOf(hue, sat, brightness))
+                            onColorChange(rgb)
+                        },
+                        valueRange = 0.12f..1f,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(26.dp)
+                    )
+                    Text("饱和", style = MaterialTheme.typography.labelSmall, color = skin.textMuted, fontSize = 10.sp)
+                    Slider(
+                        value = sat,
+                        onValueChange = { s ->
+                            sat = s
+                            val rgb = android.graphics.Color.HSVToColor(floatArrayOf(hue, sat, brightness))
+                            onColorChange(rgb)
+                        },
+                        valueRange = 0f..1f,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(26.dp)
+                    )
+                }
+            }
+        }
     }
 }
 

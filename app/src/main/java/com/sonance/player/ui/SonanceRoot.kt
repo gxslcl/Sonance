@@ -1184,7 +1184,7 @@ private fun Shell(vm: SonanceViewModel, playerState: PlayerUiState) {
     }
     val positionMsProvider = remember(vm) {
         {
-            if (vm.dlnaActiveRenderer != null) vm.dlnaCastPositionMs
+            if (vm.dlnaActiveRenderer != null) vm.currentDlnaPositionMs()
             else latestPositionMs.longValue
         }
     }

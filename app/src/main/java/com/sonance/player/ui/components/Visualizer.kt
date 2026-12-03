@@ -260,13 +260,31 @@ fun VisualizerOverlay(
     val barColor = if (vizColor.isSkin) skin.accent else Color(vizColor.main)
     val barColorDim = if (vizColor.isSkin) skin.accentDim else Color(vizColor.dim)
 
-    // 每个柱数档位一个 Visualizer 实例，换档重建
+    // 每个柱数档位一个 Visualizer 实例，换档重建；绑定生命周期确保息屏/退后台彻底释放消费者（保住省电优化）
     val viz = remember(barCount) { AudioVisualizer(barCount) }
     var live by remember { mutableStateOf(false) }
+    val showFallbackNotice = rememberShowFallbackNotice(live = live, isPlaying = isPlaying)
+    val overlayLifecycleOwner = LocalLifecycleOwner.current
 
-    DisposableEffect(viz) {
-        live = viz.start(0)
-        onDispose { viz.stop() }
+    DisposableEffect(viz, overlayLifecycleOwner) {
+        var started = false
+        fun sync(state: Lifecycle.State) {
+            val want = state.isAtLeast(Lifecycle.State.STARTED)
+            if (want && !started) {
+                live = viz.start(0)
+                started = true
+            } else if (!want && started) {
+                viz.stop()
+                started = false
+            }
+        }
+        sync(overlayLifecycleOwner.lifecycle.currentState)
+        val obs = LifecycleEventObserver { _, _ -> sync(overlayLifecycleOwner.lifecycle.currentState) }
+        overlayLifecycleOwner.lifecycle.addObserver(obs)
+        onDispose {
+            overlayLifecycleOwner.lifecycle.removeObserver(obs)
+            if (started) viz.stop()
+        }
     }
 
     androidx.compose.runtime.CompositionLocalProvider(LocalSkin provides effectiveSkin) {
@@ -355,7 +373,7 @@ fun VisualizerOverlay(
         }
 
         // ===== 顶部居中区：水墨声韵三态切换胶囊 + 频谱降级提示垂直排布，彻底杜绝重叠 =====
-        if (inkPalette != null || !live) {
+        if (inkPalette != null || showFallbackNotice) {
             Column(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
@@ -402,8 +420,8 @@ fun VisualizerOverlay(
                         }
                     }
                 }
-                // 拿不到真实频谱时如实告知，紧接胶囊下方居中排布，永不与胶囊重叠
-                if (!live) {
+                // 仅在持续播放中超过 1.5s 仍取不到实时频谱时如实告知（暂停/刚切歌/seek 不闪烁误报）
+                if (showFallbackNotice) {
                     Text(
                         text = "未取到实时频谱（设备/权限受限）· 已回退动画",
                         style = MaterialTheme.typography.labelSmall,
@@ -671,10 +689,28 @@ fun PanelVisualizer(
 
     val viz = remember(barCount) { AudioVisualizer(barCount) }
     var live by remember { mutableStateOf(false) }
+    val showFallbackNotice = rememberShowFallbackNotice(live = live, isPlaying = isPlaying)
+    val panelLifecycleOwner = LocalLifecycleOwner.current
 
-    DisposableEffect(viz) {
-        live = viz.start(0)
-        onDispose { viz.stop() }
+    DisposableEffect(viz, panelLifecycleOwner) {
+        var started = false
+        fun sync(state: Lifecycle.State) {
+            val want = state.isAtLeast(Lifecycle.State.STARTED)
+            if (want && !started) {
+                live = viz.start(0)
+                started = true
+            } else if (!want && started) {
+                viz.stop()
+                started = false
+            }
+        }
+        sync(panelLifecycleOwner.lifecycle.currentState)
+        val obs = LifecycleEventObserver { _, _ -> sync(panelLifecycleOwner.lifecycle.currentState) }
+        panelLifecycleOwner.lifecycle.addObserver(obs)
+        onDispose {
+            panelLifecycleOwner.lifecycle.removeObserver(obs)
+            if (started) viz.stop()
+        }
     }
 
     BoxWithConstraints(
@@ -712,8 +748,8 @@ fun PanelVisualizer(
             modifier = Modifier.fillMaxSize()
         )
 
-        // 拿不到真实频谱时如实告知（同全屏页），不假装是实时数据
-        if (!live) {
+        // 仅在持续播放超过 1.5s 仍拿不到真实频谱时才提示，避免暂停/切歌瞬间误报
+        if (showFallbackNotice) {
             Text(
                 "未取到实时频谱 · 已回退动画",
                 style = MaterialTheme.typography.labelSmall,
@@ -725,6 +761,20 @@ fun PanelVisualizer(
             )
         }
     }
+}
+
+@Composable
+private fun rememberShowFallbackNotice(live: Boolean, isPlaying: Boolean): Boolean {
+    var show by remember { mutableStateOf(false) }
+    LaunchedEffect(live, isPlaying) {
+        if (!isPlaying || live) {
+            show = false
+        } else {
+            delay(1_500L)
+            show = true
+        }
+    }
+    return show
 }
 
 /* ============================================================
@@ -919,18 +969,23 @@ private fun VisualizerCanvas(
     // poll() 内部还有"新数据门控"，没有新 PCM 时直接返回，不会空转 FFT。
     LaunchedEffect(viz, sensitivity, isPlaying, lifecycleOwner) {
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            var lastReady = PcmBus.ready
+            // 置 null 确保首次轮询必然同步当前 live 状态，彻底消除进入页面后“已出声但一直卡在回退动画”的竞态
+            var lastLive: Boolean? = null
             withContext(Dispatchers.Default) {
                 while (isActive) {
                     val ready = PcmBus.ready
-                    if (ready != lastReady) {
-                        lastReady = ready
-                        withContext(Dispatchers.Main) { onLiveChange(ready) }
-                    }
-                    if (ready) {
-                        if (!viz.poll(sensitivity, isPlaying)) viz.decayToZero()
+                    val polledOk = if (ready) {
+                        viz.poll(sensitivity, isPlaying)
                     } else {
+                        false
+                    }
+                    if (!polledOk) {
                         viz.decayToZero()
+                    }
+                    val nowLive = if (isPlaying) (ready && polledOk) else ready
+                    if (nowLive != lastLive) {
+                        lastLive = nowLive
+                        withContext(Dispatchers.Main) { onLiveChange(nowLive) }
                     }
                     // 16ms ≈ 62.5Hz 轮询（仍高于 25~50Hz 真实音频缓冲率），比 4ms 减少 75% 唤醒；暂停时放宽至 120ms
                     delay(if (isPlaying) 16L else 120L)

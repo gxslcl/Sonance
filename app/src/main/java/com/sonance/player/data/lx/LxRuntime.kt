@@ -11,8 +11,10 @@ import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -190,6 +192,18 @@ class LxRuntime(private val context: Context) {
                             )
                         }
                     }
+
+                    override fun onRenderProcessGone(
+                        view: WebView?,
+                        detail: android.webkit.RenderProcessGoneDetail?
+                    ): Boolean {
+                        Log.w(TAG, "LxRuntime WebView render process gone (didCrash=${detail?.didCrash()}), resetting")
+                        resetCrashedWebViewOnMain(view)
+                        if (!pageReady.isCompleted) {
+                            pageReady.completeExceptionally(IllegalStateException("WebView 渲染进程已重置"))
+                        }
+                        return true
+                    }
                 }
                 wv.loadDataWithBaseURL(
                     "https://sonance.lx.local/",
@@ -250,6 +264,12 @@ class LxRuntime(private val context: Context) {
                 loadedInitResult = res
             }
             res
+        } catch (e: CancellationException) {
+            if (e !is TimeoutCancellationException) throw e
+            Log.w(TAG, "init script $scriptId timed out", e)
+            loadedScriptId = null
+            loadedScriptHash = 0
+            LxInitResult(ok = false, error = "洛雪脚本初始化超时").also { loadedInitResult = it }
         } catch (t: Throwable) {
             Log.w(TAG, "init script $scriptId failed", t)
             loadedScriptId = null
@@ -440,11 +460,21 @@ class LxRuntime(private val context: Context) {
                         Result.failure(IllegalStateException("洛雪运行时尚未初始化"))
                     )
                 } else {
-                    resumeWebViewOnMainLocked(wv)
-                    wv.evaluateJavascript(js, null)
+                    runCatching {
+                        resumeWebViewOnMainLocked(wv)
+                        wv.evaluateJavascript(js, null)
+                    }.onFailure { err ->
+                        pendingCalls.remove(callId)?.complete(Result.failure(err))
+                    }
                 }
             }
             withTimeout(CALL_TIMEOUT_MS) { deferred.await() }
+        } catch (e: CancellationException) {
+            if (e is TimeoutCancellationException) {
+                Result.failure(e)
+            } else {
+                throw e
+            }
         } catch (t: Throwable) {
             Result.failure(t)
         } finally {
@@ -475,9 +505,13 @@ class LxRuntime(private val context: Context) {
             if (wv == null) {
                 done.complete("WebView 未就绪")
             } else {
-                resumeWebViewOnMainLocked(wv)
-                wv.evaluateJavascript(js) { _ ->
-                    if (!done.isCompleted) done.complete(null)
+                runCatching {
+                    resumeWebViewOnMainLocked(wv)
+                    wv.evaluateJavascript(js) { _ ->
+                        if (!done.isCompleted) done.complete(null)
+                    }
+                }.onFailure { err ->
+                    if (!done.isCompleted) done.complete(err.message ?: "WebView 执行失败")
                 }
             }
         }
@@ -496,67 +530,111 @@ class LxRuntime(private val context: Context) {
         }
     }
 
+    private fun resetCrashedWebViewOnMain(crashed: WebView?) {
+        mainHandler.removeCallbacks(idlePauseRunnable)
+        val current = webView
+        if (crashed == null || current == crashed) {
+            webView = null
+            webViewPaused = false
+            loadedScriptId = null
+            loadedScriptHash = 0
+            loadedInitResult = null
+        }
+        runCatching { (crashed ?: current)?.destroy() }
+        cancelAllPending("音源运行环境已重置")
+    }
+
+    /** 低内存或后台空闲时释放常驻 WebView 及其渲染进程，下次解析在线流时自动重建。 */
+    fun trimMemoryIfIdle() {
+        mainHandler.post {
+            if (pendingCalls.isNotEmpty() || pendingInits.isNotEmpty()) return@post
+            val current = webView ?: return@post
+            mainHandler.removeCallbacks(idlePauseRunnable)
+            webView = null
+            webViewPaused = false
+            loadedScriptId = null
+            loadedScriptHash = 0
+            loadedInitResult = null
+            runCatching {
+                current.stopLoading()
+                current.removeJavascriptInterface("SonanceLxBridge")
+                current.destroy()
+            }
+        }
+    }
+
     private inner class SonanceLxBridge {
 
         @JavascriptInterface
         fun reportInited(token: String, payloadJson: String) {
-            if (token != activeInitToken) return
-            val deferred = pendingInits[token] ?: return
-            val result = parseInitPayload(payloadJson)
-            if (!deferred.isCompleted) deferred.complete(result)
+            runCatching {
+                if (token != activeInitToken) return
+                val deferred = pendingInits[token] ?: return
+                val result = parseInitPayload(payloadJson)
+                if (!deferred.isCompleted) deferred.complete(result)
+            }
         }
 
         @JavascriptInterface
         fun reportInitError(token: String, message: String) {
-            if (token != activeInitToken) return
-            val deferred = pendingInits[token] ?: return
-            val clean = message.trim().ifBlank { "脚本执行出错" }
-            if (!deferred.isCompleted) deferred.complete(LxInitResult(ok = false, error = clean))
+            runCatching {
+                if (token != activeInitToken) return
+                val deferred = pendingInits[token] ?: return
+                val clean = message.trim().ifBlank { "脚本执行出错" }
+                if (!deferred.isCompleted) deferred.complete(LxInitResult(ok = false, error = clean))
+            }
         }
 
         @JavascriptInterface
         fun resolveCall(callId: String, ok: Boolean, valueOrError: String) {
-            val deferred = pendingCalls.remove(callId) ?: return
-            if (deferred.isCompleted) return
-            if (ok) {
-                deferred.complete(Result.success(valueOrError))
-            } else {
-                deferred.complete(Result.failure(IllegalStateException(valueOrError.ifBlank { "获取音频地址失败" })))
+            runCatching {
+                val deferred = pendingCalls.remove(callId) ?: return
+                if (deferred.isCompleted) return
+                if (ok) {
+                    deferred.complete(Result.success(valueOrError))
+                } else {
+                    deferred.complete(Result.failure(IllegalStateException(valueOrError.ifBlank { "获取音频地址失败" })))
+                }
             }
         }
 
         @JavascriptInterface
         fun requestAsync(reqId: String, url: String, optionsJson: String) {
-            httpExecutor.execute {
-                if (cancelledReqIds.remove(reqId)) return@execute
-                val response = executeHttpRequest(reqId, url, optionsJson)
-                if (cancelledReqIds.remove(reqId)) return@execute
-                val callbackJs = """
-                    window.__sonanceLxHttpDone(${jsString(reqId)}, ${jsString(response)});
-                """.trimIndent()
-                mainHandler.post {
-                    webView?.evaluateJavascript(callbackJs, null)
+            runCatching {
+                httpExecutor.execute {
+                    if (cancelledReqIds.remove(reqId)) return@execute
+                    val response = runCatching { executeHttpRequest(reqId, url, optionsJson) }
+                        .getOrElse { """{"error":${jsString(it.message ?: "http error")}}""" }
+                    if (cancelledReqIds.remove(reqId)) return@execute
+                    val callbackJs = """
+                        window.__sonanceLxHttpDone(${jsString(reqId)}, ${jsString(response)});
+                    """.trimIndent()
+                    mainHandler.post {
+                        runCatching { webView?.evaluateJavascript(callbackJs, null) }
+                    }
                 }
             }
         }
 
         @JavascriptInterface
         fun cancelHttp(reqId: String) {
-            cancelledReqIds += reqId
-            activeConnections.remove(reqId)?.let { conn ->
-                httpExecutor.execute { runCatching { conn.disconnect() } }
+            runCatching {
+                cancelledReqIds += reqId
+                activeConnections.remove(reqId)?.let { conn ->
+                    httpExecutor.execute { runCatching { conn.disconnect() } }
+                }
             }
         }
 
         @JavascriptInterface
-        fun md5Base64(dataB64: String): String {
+        fun md5Base64(dataB64: String): String = runCatching {
             val bytes = Base64.decode(dataB64, Base64.DEFAULT)
             val digest = MessageDigest.getInstance("MD5").digest(bytes)
-            return digest.joinToString("") { "%02x".format(it) }
-        }
+            digest.joinToString("") { "%02x".format(it) }
+        }.getOrDefault("")
 
         @JavascriptInterface
-        fun aesEncryptBase64(dataB64: String, mode: String, keyB64: String, ivB64: String): String {
+        fun aesEncryptBase64(dataB64: String, mode: String, keyB64: String, ivB64: String): String = runCatching {
             val data = Base64.decode(dataB64, Base64.DEFAULT)
             val key = Base64.decode(keyB64, Base64.DEFAULT)
             val iv = Base64.decode(ivB64, Base64.DEFAULT)
@@ -571,11 +649,11 @@ class LxRuntime(private val context: Context) {
             } else {
                 cipher.init(Cipher.ENCRYPT_MODE, secretKey)
             }
-            return Base64.encodeToString(cipher.doFinal(data), Base64.NO_WRAP)
-        }
+            Base64.encodeToString(cipher.doFinal(data), Base64.NO_WRAP)
+        }.getOrDefault("")
 
         @JavascriptInterface
-        fun rsaEncryptBase64(dataB64: String, pemPublicKey: String): String {
+        fun rsaEncryptBase64(dataB64: String, pemPublicKey: String): String = runCatching {
             val data = Base64.decode(dataB64, Base64.DEFAULT)
             val cleaned = pemPublicKey
                 .replace("-----BEGIN PUBLIC KEY-----", "")
@@ -587,24 +665,24 @@ class LxRuntime(private val context: Context) {
             val pubKey = KeyFactory.getInstance("RSA").generatePublic(X509EncodedKeySpec(keyBytes))
             val cipher = Cipher.getInstance("RSA/ECB/PKCS1Padding")
             cipher.init(Cipher.ENCRYPT_MODE, pubKey)
-            return Base64.encodeToString(cipher.doFinal(data), Base64.NO_WRAP)
-        }
+            Base64.encodeToString(cipher.doFinal(data), Base64.NO_WRAP)
+        }.getOrDefault("")
 
         @JavascriptInterface
-        fun randomBytesBase64(size: Int): String {
+        fun randomBytesBase64(size: Int): String = runCatching {
             val bytes = ByteArray(size.coerceIn(0, 65_536))
             SecureRandom().nextBytes(bytes)
-            return Base64.encodeToString(bytes, Base64.NO_WRAP)
-        }
+            Base64.encodeToString(bytes, Base64.NO_WRAP)
+        }.getOrDefault("")
 
         @JavascriptInterface
-        fun inflateBase64(dataB64: String): String {
+        fun inflateBase64(dataB64: String): String = runCatching {
             val input = Base64.decode(dataB64, Base64.DEFAULT)
-            return Base64.encodeToString(zlibInflate(input), Base64.NO_WRAP)
-        }
+            Base64.encodeToString(zlibInflate(input), Base64.NO_WRAP)
+        }.getOrDefault("")
 
         @JavascriptInterface
-        fun deflateBase64(dataB64: String): String {
+        fun deflateBase64(dataB64: String): String = runCatching {
             val input = Base64.decode(dataB64, Base64.DEFAULT)
             val deflater = Deflater()
             deflater.setInput(input)
@@ -617,8 +695,8 @@ class LxRuntime(private val context: Context) {
                 out.write(buf, 0, n)
             }
             deflater.end()
-            return Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
-        }
+            Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+        }.getOrDefault("")
     }
 
     private fun executeHttpRequest(reqId: String, rawUrl: String, optionsJson: String): String {

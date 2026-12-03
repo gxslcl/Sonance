@@ -3421,8 +3421,16 @@ private fun LyricsDisplaySettingsSection(vm: SonanceViewModel) {
 
         Spacer(Modifier.height(8.dp))
         SettingsSwitchRow(
-            title = "蓝牙 / 锁屏与原子岛歌词（兼容模式）",
-            subtitle = "参考洛雪等播放器方案，将当前歌词与歌手实时同步至系统媒体标题与副标题，支持 ColorOS 16 锁屏/流体云、vivo 原子岛（显示歌词+作者）、车载蓝牙及耳机屏显；暂停或关闭后自动还原原歌名与歌手",
+            title = "车载蓝牙自动歌词",
+            subtitle = "连接车载蓝牙或蓝牙音频设备时自动通过 AVRCP 协议推送实时歌词到车机屏幕（息屏同样生效），断开蓝牙或暂停后自动还原原歌名",
+            checked = vm.carBtAutoLyricsEnabled,
+            onCheckedChange = vm::changeCarBtAutoLyrics
+        )
+
+        Spacer(Modifier.height(8.dp))
+        SettingsSwitchRow(
+            title = "蓝牙 / 锁屏与原子岛歌词（全时兼容模式）",
+            subtitle = "不限蓝牙连接状态，始终将当前歌词与歌手实时同步至系统媒体标题与副标题，支持 ColorOS 16 锁屏/流体云、vivo 原子岛、车载蓝牙及耳机屏显",
             checked = vm.carBtLyricsEnabled,
             onCheckedChange = vm::changeCarBtLyrics
         )
@@ -4078,7 +4086,7 @@ private fun WidgetSettingsContent(vm: SonanceViewModel) {
             Spacer(Modifier.height(2.dp))
             Text(
                 "添加方式：长按桌面空白处 → 小组件 → 找到「山水有清音」（共 10 套：含 5 列保留与 4 列新增）。\n" +
-                    "提供深色琉璃、浅色磨砂与苹果风高雾「液态玻璃」（半透明透壁纸），配合克制莫兰迪取色让封面纯净突出。",
+                    "支持深色琉璃、浅色磨砂、压暗沉稳的「封面取色」与高通透水光棱边「液态玻璃」。",
                 style = MaterialTheme.typography.labelSmall,
                 color = skin.textDim
             )

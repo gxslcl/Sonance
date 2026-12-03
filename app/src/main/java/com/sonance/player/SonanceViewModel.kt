@@ -1004,6 +1004,19 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
     private var dlnaUserPausedOrStopped = false
     private var dlnaLastCastAtMs = 0L
     private var dlnaLastPollRelMs = 0L
+    @Volatile
+    private var dlnaCastPositionAnchorElapsedMs = 0L
+
+    /** 投屏时的平滑实时进度估算（零定时器开销，供全屏歌词与播放页毫秒级同步跟随）。 */
+    fun currentDlnaPositionMs(): Long {
+        val base = dlnaCastPositionMs
+        if (dlnaActiveRenderer == null || dlnaTransportState != DlnaTransportState.PLAYING) return base
+        val anchor = dlnaCastPositionAnchorElapsedMs
+        if (anchor <= 0L) return base
+        val elapsed = (android.os.SystemClock.elapsedRealtime() - anchor).coerceIn(0L, 1_500L)
+        val cap = dlnaCastDurationMs.takeIf { it > 0L } ?: Long.MAX_VALUE
+        return (base + elapsed).coerceAtMost(cap)
+    }
 
     /**
      * 当前登录的网易云账号；null = 未登录。
@@ -1048,6 +1061,7 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
     private var pendingStartupScroll = false
 
     private var songStartedJob: Job? = null
+    private var resolveStreamJob: Job? = null
     private var prefetchAdjacentJob: Job? = null
 
     private fun armStartupScroll() {
@@ -3249,6 +3263,15 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
     fun changeCarBtLyrics(value: Boolean) {
         carBtLyricsEnabled = value
         prefs.carBluetoothLyrics = value
+        com.sonance.player.playback.PlaybackService.syncLyricOutputs()
+    }
+
+    var carBtAutoLyricsEnabled by mutableStateOf(prefs.carBluetoothAutoLyrics)
+        private set
+
+    fun changeCarBtAutoLyrics(value: Boolean) {
+        carBtAutoLyricsEnabled = value
+        prefs.carBluetoothAutoLyrics = value
         com.sonance.player.playback.PlaybackService.syncLyricOutputs()
     }
 
@@ -6046,7 +6069,14 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
         }
         onlineRevision++
         viewModelScope.launch {
-            playOnlineQueue(src, onlineSongs, playIdx, target.title)
+            try {
+                playOnlineQueue(src, onlineSongs, playIdx, target.title)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                Log.w("Sonance", "洛雪起播失败: ${t.message}", t)
+                showToast("播放失败：${t.message ?: "请稍后重试"}")
+            }
         }
     }
 
@@ -6387,7 +6417,16 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
         // 会员歌还会 302 到 HTML 页。现在网易云也要按档位现取，只能异步。
         // 仍然**只解析点中的这一首**：整页 20 首串行预热会让人等好几秒，
         // 而且任何一首失败都会留下空 uri，被播放器报成「找不到文件」。
-        viewModelScope.launch { playOnlineQueue(src, onlineSongs, at, track.title) }
+        viewModelScope.launch {
+            try {
+                playOnlineQueue(src, onlineSongs, at, track.title)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                Log.w("Sonance", "在线点播失败: ${t.message}", t)
+                showToast("播放失败：${t.message ?: "请稍后重试"}")
+            }
+        }
     }
 
     /**
@@ -6414,8 +6453,15 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
             localCopyOf(target)
         }
         if (verifiedLocalTarget == null) {
-            val url = src.resolveStream(rid, target.durationMs)
-            if (url == null) {
+            val url = try {
+                src.resolveStream(rid, target.durationMs)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                Log.w("Sonance", "起播取流异常: ${t.message}", t)
+                null
+            }
+            if (url.isNullOrBlank()) {
                 // 失败原因由音源给出：「未登录」「没会员」「已下架」是三件不同的事，
                 // 一律说「获取地址失败」等于什么都没说
                 showToast(src.lastStreamError(rid) ?: "「$title」获取播放地址失败，换一首或稍后再试")
@@ -6432,8 +6478,9 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
                 local
             } else {
                 val url = src.streamUrl(s.remoteId.orEmpty())
-                if (url.isNotBlank()) {
-                    s.copy(uri = android.net.Uri.parse(url)).also { onlineSongMap[it.id] = it }
+                val parsed = if (url.isNotBlank()) runCatching { android.net.Uri.parse(url) }.getOrNull() else null
+                if (parsed != null) {
+                    s.copy(uri = parsed).also { onlineSongMap[it.id] = it }
                 } else s
             }
         }
@@ -6489,8 +6536,18 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
                 if (src.hasFreshStream(rid)) continue
                 if (localCopyOf(s) != null) continue
                 fetched++
-                val url = src.resolveStream(rid, s.durationMs)
-                if (url != null) player.patchQueueUri(s.id, android.net.Uri.parse(url))
+                try {
+                    val url = src.resolveStream(rid, s.durationMs)
+                    if (!url.isNullOrBlank()) {
+                        val parsedUri = runCatching { android.net.Uri.parse(url) }.getOrNull() ?: continue
+                        onlineSongMap[s.id]?.let { onlineSongMap[s.id] = it.copy(uri = parsedUri) }
+                        player.patchQueueUri(s.id, parsedUri)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    Log.w("Sonance", "队列预取流地址失败: ${t.message}")
+                }
             }
         }
     }
@@ -6503,6 +6560,8 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
      * 所以「多等一下」就能出声，而不是弹「找不到文件」。
      */
     private fun resolveStreamIfMissing(song: Song) {
+        resolveStreamJob?.cancel()
+        resolveStreamJob = null
         if (song.isLocal || song.isDlna) {
             // 本地与 D-LAN 局域网曲目不走在线音质档位标签
             nowPlayingQuality = null
@@ -6518,37 +6577,43 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
             nowPlayingQuality = null
             return
         }
-        viewModelScope.launch {
-            lxRepo.rememberSongHint(song)
-            val url = src.resolveStream(rid, song.durationMs) ?: run {
-                val baseErr = src.lastStreamError(rid) ?: "「${song.title}」无法获取播放地址"
-                val queueSize = player.state.value.queueIds.size
-                onlineConsecutiveFailures++
-                val shouldSkip = player.state.value.mediaId == song.id &&
-                    queueSize > 1 &&
-                    onlineConsecutiveFailures < minOf(queueSize, 5)
-                showToast(if (shouldSkip) "$baseErr，3 秒后自动播放下一曲" else baseErr)
-                if (shouldSkip) {
-                    onlineAutoSkipJob?.cancel()
-                    onlineAutoSkipJob = viewModelScope.launch {
-                        kotlinx.coroutines.delay(3_000L)
-                        onlineAutoSkipJob = null
-                        if (player.state.value.mediaId == song.id) {
-                            dispatchNext(allowRandomFallback = true)
+        resolveStreamJob = viewModelScope.launch {
+            try {
+                lxRepo.rememberSongHint(song)
+                val url = src.resolveStream(rid, song.durationMs)?.takeIf { it.isNotBlank() } ?: run {
+                    if (player.state.value.mediaId != song.id) return@launch
+                    val baseErr = src.lastStreamError(rid) ?: "「${song.title}」无法获取播放地址"
+                    val queueSize = player.state.value.queueIds.size
+                    onlineConsecutiveFailures++
+                    val shouldSkip = queueSize > 1 &&
+                        onlineConsecutiveFailures < minOf(queueSize, 5)
+                    showToast(if (shouldSkip) "$baseErr，3 秒后自动播放下一曲" else baseErr)
+                    if (shouldSkip) {
+                        onlineAutoSkipJob?.cancel()
+                        onlineAutoSkipJob = viewModelScope.launch {
+                            kotlinx.coroutines.delay(3_000L)
+                            onlineAutoSkipJob = null
+                            if (player.state.value.mediaId == song.id) {
+                                dispatchNext(allowRandomFallback = true)
+                            }
                         }
                     }
+                    return@launch
                 }
-                return@launch
+                val resolvedUri = runCatching { android.net.Uri.parse(url) }.getOrNull() ?: return@launch
+                onlineConsecutiveFailures = 0
+                onlineAutoSkipJob?.cancel()
+                onlineAutoSkipJob = null
+                if (player.state.value.mediaId == song.id) {
+                    nowPlayingQuality = src.streamQualityLabel(rid)
+                }
+                onlineSongMap[song.id]?.let { onlineSongMap[song.id] = it.copy(uri = resolvedUri) }
+                player.patchQueueUri(song.id, resolvedUri)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                Log.w("Sonance", "解析在线流失败: ${t.message}", t)
             }
-            onlineConsecutiveFailures = 0
-            onlineAutoSkipJob?.cancel()
-            onlineAutoSkipJob = null
-            if (player.state.value.mediaId == song.id) {
-                nowPlayingQuality = src.streamQualityLabel(rid)
-            }
-            val resolvedUri = android.net.Uri.parse(url)
-            onlineSongMap[song.id]?.let { onlineSongMap[song.id] = it.copy(uri = resolvedUri) }
-            player.patchQueueUri(song.id, resolvedUri)
         }
     }
 
@@ -6579,10 +6644,16 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
         prefetchAdjacentJob = viewModelScope.launch {
             for (s in upcoming) {
                 val rid = s.remoteId ?: continue
-                val url = src.resolveStream(rid, s.durationMs) ?: continue
-                val resolvedUri = android.net.Uri.parse(url)
-                onlineSongMap[s.id]?.let { onlineSongMap[s.id] = it.copy(uri = resolvedUri) }
-                player.patchQueueUri(s.id, resolvedUri)
+                try {
+                    val url = src.resolveStream(rid, s.durationMs)?.takeIf { it.isNotBlank() } ?: continue
+                    val resolvedUri = runCatching { android.net.Uri.parse(url) }.getOrNull() ?: continue
+                    onlineSongMap[s.id]?.let { onlineSongMap[s.id] = it.copy(uri = resolvedUri) }
+                    player.patchQueueUri(s.id, resolvedUri)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    Log.w("Sonance", "预取后续流失败: ${t.message}")
+                }
                 kotlinx.coroutines.delay(150)
             }
         }
@@ -7041,11 +7112,17 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
                 for (s in newSongs.take(2)) {
                     val rid = s.remoteId ?: continue
                     if (!NeteaseSource.hasFreshStream(rid) && localCopyOf(s) == null) {
-                        val url = NeteaseSource.resolveStream(rid, s.durationMs)
-                        if (url != null) {
-                            val u = android.net.Uri.parse(url)
-                            onlineSongMap[s.id]?.let { onlineSongMap[s.id] = it.copy(uri = u) }
-                            player.patchQueueUri(s.id, u)
+                        try {
+                            val url = NeteaseSource.resolveStream(rid, s.durationMs)
+                            if (!url.isNullOrBlank()) {
+                                val u = runCatching { android.net.Uri.parse(url) }.getOrNull() ?: continue
+                                onlineSongMap[s.id]?.let { onlineSongMap[s.id] = it.copy(uri = u) }
+                                player.patchQueueUri(s.id, u)
+                            }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (t: Throwable) {
+                            Log.w("Sonance", "私人FM预取流失败: ${t.message}")
                         }
                     }
                 }
@@ -9087,6 +9164,8 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
         dlnaObservedPlayingForCurrent = false
         dlnaUserPausedOrStopped = false
         dlnaLastPollRelMs = 0L
+        dlnaCastPositionAnchorElapsedMs = 0L
+        runCatching { dlnaMediaServer.stop() }
 
         if (resumePos > 0L && player.state.value.hasItem) {
             player.seekTo(resumePos)
@@ -9169,6 +9248,8 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
     fun dispatchNext(allowRandomFallback: Boolean = false) {
         onlineAutoSkipJob?.cancel()
         onlineAutoSkipJob = null
+        resolveStreamJob?.cancel()
+        resolveStreamJob = null
         if (!isCoverWallOpen && player.state.value.queueIds.size <= 1 && songs.size > 1) {
             switchSongWhenSingleQueue(isNext = true)
             return
@@ -9179,6 +9260,8 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
     fun dispatchPrevious(allowRandomFallback: Boolean = false) {
         onlineAutoSkipJob?.cancel()
         onlineAutoSkipJob = null
+        resolveStreamJob?.cancel()
+        resolveStreamJob = null
         onlineConsecutiveFailures = 0
         if (!isCoverWallOpen && player.state.value.queueIds.size <= 1 && songs.size > 1) {
             switchSongWhenSingleQueue(isNext = false)
@@ -9227,6 +9310,7 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
                 res.onSuccess {
                     dlnaTransportState = DlnaTransportState.PLAYING
                     dlnaCastPositionMs = 0L
+                    dlnaCastPositionAnchorElapsedMs = android.os.SystemClock.elapsedRealtime()
                     dlnaCastDurationMs = song.durationMs
                     if (notifyConnected) {
                         showToast("已投屏到 ${renderer.friendlyName} · ${song.title}")
@@ -9241,17 +9325,45 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private fun isPrivateLanHttpUrl(url: String): Boolean {
+        val host = runCatching { java.net.URI(url).host?.lowercase(java.util.Locale.ROOT) }.getOrNull().orEmpty()
+        return host.startsWith("192.168.") ||
+            host.startsWith("10.") ||
+            host == "localhost" ||
+            host == "127.0.0.1" ||
+            Regex("^172\\.(1[6-9]|2\\d|3[01])\\.").containsMatchIn(host)
+    }
+
+    private fun hostRemoteOrDirect(song: Song, remoteUrl: String, mimeHint: String): DlnaHttpMediaServer.HostedTrackUrls {
+        // 局域网 NAS/DMS 自身已是明文 HTTP，直接下发给电视；公网在线流经本机局域网 HTTP 代理转发，
+        // 避免电视不支持 HTTPS、CDN 校验 UA/Referer 或缺后缀而卡死在「视频正在加载」。
+        if (!isPrivateLanHttpUrl(remoteUrl)) {
+            val coverBytes = loadCastCoverBytes(song)
+            val coverMime = coverBytes?.let { DlnaHttpMediaServer.detectImageMime(it) } ?: "image/jpeg"
+            dlnaMediaServer.registerRemoteProxyForCasting(
+                songId = song.id,
+                remoteUrl = remoteUrl,
+                mimeTypeHint = mimeHint,
+                fileSizeHint = song.sizeBytes,
+                coverBytes = coverBytes,
+                coverMime = coverMime
+            )?.let { return it }
+        }
+        return DlnaHttpMediaServer.HostedTrackUrls(
+            mediaUrl = remoteUrl,
+            coverUrl = song.coverUrl,
+            mimeType = mimeHint,
+            sizeBytes = song.sizeBytes
+        )
+    }
+
     private suspend fun resolveCastResource(song: Song): DlnaHttpMediaServer.HostedTrackUrls? {
         val currentUri = song.uri
         val scheme = currentUri.scheme.orEmpty()
         if (scheme.equals("http", ignoreCase = true) || scheme.equals("https", ignoreCase = true)) {
             val urlStr = currentUri.toString()
-            return DlnaHttpMediaServer.HostedTrackUrls(
-                mediaUrl = urlStr,
-                coverUrl = song.coverUrl,
-                mimeType = dlnaMimeMap[song.id] ?: guessAudioMimeType(urlStr, null),
-                sizeBytes = song.sizeBytes
-            )
+            val mimeHint = dlnaMimeMap[song.id] ?: guessAudioMimeType(urlStr, null)
+            return hostRemoteOrDirect(song, urlStr, mimeHint)
         }
 
         // 在线歌若尚未解析真实流地址，先通过插件源解析后再投屏
@@ -9264,16 +9376,11 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
             val rid = song.remoteId
             if (src != null && rid != null) {
                 lxRepo.rememberSongHint(song)
-        val url = src.resolveStream(rid, song.durationMs)
+                val url = src.resolveStream(rid, song.durationMs)
                 if (!url.isNullOrBlank()) {
                     val parsed = Uri.parse(url)
                     onlineSongMap[song.id]?.let { onlineSongMap[song.id] = it.copy(uri = parsed) }
-                    return DlnaHttpMediaServer.HostedTrackUrls(
-                        mediaUrl = url,
-                        coverUrl = song.coverUrl,
-                        mimeType = guessAudioMimeType(url, null),
-                        sizeBytes = song.sizeBytes
-                    )
+                    return hostRemoteOrDirect(song, url, guessAudioMimeType(url, null))
                 }
             }
             return null
@@ -9334,19 +9441,32 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
                 val tRes = dlnaClient.getTransportInfo(renderer)
                 val pRes = dlnaClient.getPositionInfo(renderer)
 
+                var relAdvanced = false
                 pRes.onSuccess { pos ->
                     if (pos.trackDurationMs > 0L) dlnaCastDurationMs = pos.trackDurationMs
                     // 避免远端刚停止并把 RelTime 清零时把最后进度抹掉
                     if (pos.relTimeMs > 0L || dlnaTransportState.isActivePlaying) {
+                        if (pos.relTimeMs > dlnaLastPollRelMs) relAdvanced = true
                         dlnaCastPositionMs = pos.relTimeMs
+                        dlnaCastPositionAnchorElapsedMs = android.os.SystemClock.elapsedRealtime()
                         if (pos.relTimeMs > 0L) dlnaLastPollRelMs = pos.relTimeMs
                     }
                 }
 
                 tRes.onSuccess { info ->
                     val prev = dlnaTransportState
-                    dlnaTransportState = info.state
-                    if (info.state == DlnaTransportState.PLAYING) {
+                    // 部分电视（如 TCL/小电视）开播后仍上报 TRANSITIONING/UNKNOWN，但 RelTime 已在递增：按正在播放纠正
+                    val effectiveState = if (
+                        relAdvanced &&
+                        !dlnaUserPausedOrStopped &&
+                        (info.state == DlnaTransportState.TRANSITIONING || info.state == DlnaTransportState.UNKNOWN)
+                    ) {
+                        DlnaTransportState.PLAYING
+                    } else {
+                        info.state
+                    }
+                    dlnaTransportState = effectiveState
+                    if (effectiveState == DlnaTransportState.PLAYING) {
                         dlnaObservedPlayingForCurrent = true
                     }
                     val sinceCast = android.os.SystemClock.elapsedRealtime() - dlnaLastCastAtMs
@@ -9354,7 +9474,7 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
                         !dlnaUserPausedOrStopped &&
                         sinceCast > 4_000L &&
                         prev == DlnaTransportState.PLAYING &&
-                        (info.state == DlnaTransportState.STOPPED || info.state == DlnaTransportState.NO_MEDIA_PRESENT) &&
+                        (effectiveState == DlnaTransportState.STOPPED || effectiveState == DlnaTransportState.NO_MEDIA_PRESENT) &&
                         (dlnaCastDurationMs <= 0L || dlnaLastPollRelMs >= dlnaCastDurationMs - 8_000L)
                     if (finishedNaturally) {
                         handleDlnaTrackCompleted()
@@ -9463,85 +9583,93 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
             // 快速连滑切歌时，只保留最后落定的一首歌做 Toast、最近播放记账、队列持久化、
             // 通知栏封面替换与锁屏歌词读取；中间划过的曲目 360ms 内即被取消，避免连串 SP/IPC 抢占主线程。
             songStartedJob?.cancel()
+            resolveStreamJob?.cancel()
+            resolveStreamJob = null
             songStartedJob = viewModelScope.launch {
-                delay(750)
-                onlineConsecutiveFailures = 0
-                val startedSong = songById(id)
-                val isDlnaTrack = startedSong?.isDlna == true
-                // 播放提示：切歌/起播时告诉用户正在放哪首（设置里可关，默认开）。
-                // 冷启动恢复现场不会走到这里（notifyStart=false 已被控制器拦掉）。
-                if (prefs.playToastEnabled) {
-                    val title = player.state.value.title
-                    if (title.isNotBlank()) showToast("正在播放 · $title")
-                }
-                if (!isRemoteSongId(id) && !isExternalSongId(id)) {
-                    prefs.pushRecentLocal(id)
-                    prefs.bumpPlayCount(id)
-                    recentIds = prefs.recentIds()
-                    prefs.lastSongId = id
-                    prefs.lastPlayedOnline = false
-                    // 现在播的是本地歌，在线那套存档就用不上了 ——
-                    // 不清的话恢复时会读到一份过期的在线现场，走错分支
-                    prefs.lastOnlineSongJson = null
-                    prefs.onlineQueueJson = null
-                } else if (isRemoteSongId(id) && !isDlnaTrack) {
-                    // 在线歌**不进**最近播放（用户要求），但**播放现场存档必须保留**。
-                    startedSong?.toStoredOrNull()?.let { stored ->
-                        prefs.lastOnlineSongJson = storedOnlineSongToJson(stored).toString()
-                        prefs.lastPlayedOnline = true
-                        prefs.playPositionMs = 0L
+                try {
+                    delay(750)
+                    onlineConsecutiveFailures = 0
+                    val startedSong = songById(id)
+                    val isDlnaTrack = startedSong?.isDlna == true
+                    // 播放提示：切歌/起播时告诉用户正在放哪首（设置里可关，默认开）。
+                    // 冷启动恢复现场不会走到这里（notifyStart=false 已被控制器拦掉）。
+                    if (prefs.playToastEnabled) {
+                        val title = player.state.value.title
+                        if (title.isNotBlank()) showToast("正在播放 · $title")
                     }
-                }
-                recentEntries = prefs.recentEntries()
-                // 听歌统计记账：本地 / 在线都算一次播放（外部打开、DLNA 不算）
-                if (startedSong != null && !isExternalSongId(id) && !isDlnaTrack) {
-                    prefs.listenStatsStore.recordPlay(
-                        startedSong.id,
-                        startedSong.title,
-                        startedSong.artist,
-                        System.currentTimeMillis(),
-                        LocalDate.now().toEpochDay()
-                    )
-                    statsRevision++
-                }
-                val st = player.state.value
-                val queueHasTransient = isExternalSongId(st.mediaId) ||
-                    isDlnaTrack ||
-                    st.queueIds.any { isExternalSongId(it) || songById(it)?.isDlna == true }
-                if (st.queueIds.isNotEmpty() && !queueHasTransient) {
-                    if (isRemoteSongId(st.mediaId)) {
-                        val stored = st.queueIds.mapNotNull { songById(it)?.toStoredOrNull() }
-                        if (stored.isNotEmpty()) {
-                            val json = withContext(Dispatchers.Default) { storedOnlineSongsToJson(stored) }
-                            prefs.onlineQueueJson = json
-                            prefs.onlineQueueIndex = st.queueIndex.coerceIn(0, stored.lastIndex)
+                    if (!isRemoteSongId(id) && !isExternalSongId(id)) {
+                        prefs.pushRecentLocal(id)
+                        prefs.bumpPlayCount(id)
+                        recentIds = prefs.recentIds()
+                        prefs.lastSongId = id
+                        prefs.lastPlayedOnline = false
+                        // 现在播的是本地歌，在线那套存档就用不上了 ——
+                        // 不清的话恢复时会读到一份过期的在线现场，走错分支
+                        prefs.lastOnlineSongJson = null
+                        prefs.onlineQueueJson = null
+                    } else if (isRemoteSongId(id) && !isDlnaTrack) {
+                        // 在线歌**不进**最近播放（用户要求），但**播放现场存档必须保留**。
+                        startedSong?.toStoredOrNull()?.let { stored ->
+                            prefs.lastOnlineSongJson = storedOnlineSongToJson(stored).toString()
+                            prefs.lastPlayedOnline = true
+                            prefs.playPositionMs = 0L
                         }
-                    } else {
-                        val joined = withContext(Dispatchers.Default) { st.queueIds.joinToString(",") }
-                        prefs.playQueueIds = joined
-                        prefs.playQueueIndex = st.queueIndex
                     }
-                }
-                if (!isExternalSongId(id) && !isDlnaTrack) prefs.playPositionMs = 0L
-                // 本地没有封面就顺手联网补一张（开关没开时内部直接返回）
-                // 刷新通知栏封面不受开关影响：下载过的封面是本地数据，随时该显示
-                startedSong?.let { song ->
-                    player.refreshCurrentArtwork(song)
-                    ensureCover(song)
-                    // 在线歌：确认真的在听之后存一份到本地（开关没开时内部直接返回）
-                    maybeDownload(song)
-                    // 插件源：入队时可能还没取到流地址（点播只预取当前这首），轮到它时补一次
-                    resolveStreamIfMissing(song)
-                    // 顺带预取队列后续曲目的真实流地址，避免切歌时 ExoPlayer 预加载兜底 30s 外链
-                    prefetchNextOnlineStreams(song)
-                    if (personalFmActive) loadMorePersonalFmIfNeeded()
-                    // 锁屏歌词：ColorOS / OPlus 的锁屏歌词页读的是 mediaMetadata["lyricInfo"]
-                    publishLockScreenLyrics(song)
-                    // 若正处于 D-LAN 远端投屏会话，自动把当前曲目推到远端设备并保持本机静音
-                    dlnaActiveRenderer?.let { renderer ->
-                        if (player.state.value.isPlaying) player.pause()
-                        castSongToDlnaInternal(song, renderer, notifyConnected = false)
+                    recentEntries = prefs.recentEntries()
+                    // 听歌统计记账：本地 / 在线都算一次播放（外部打开、DLNA 不算）
+                    if (startedSong != null && !isExternalSongId(id) && !isDlnaTrack) {
+                        prefs.listenStatsStore.recordPlay(
+                            startedSong.id,
+                            startedSong.title,
+                            startedSong.artist,
+                            System.currentTimeMillis(),
+                            LocalDate.now().toEpochDay()
+                        )
+                        statsRevision++
                     }
+                    val st = player.state.value
+                    val queueHasTransient = isExternalSongId(st.mediaId) ||
+                        isDlnaTrack ||
+                        st.queueIds.any { isExternalSongId(it) || songById(it)?.isDlna == true }
+                    if (st.queueIds.isNotEmpty() && !queueHasTransient) {
+                        if (isRemoteSongId(st.mediaId)) {
+                            val stored = st.queueIds.mapNotNull { songById(it)?.toStoredOrNull() }
+                            if (stored.isNotEmpty()) {
+                                val json = withContext(Dispatchers.Default) { storedOnlineSongsToJson(stored) }
+                                prefs.onlineQueueJson = json
+                                prefs.onlineQueueIndex = st.queueIndex.coerceIn(0, stored.lastIndex)
+                            }
+                        } else {
+                            val joined = withContext(Dispatchers.Default) { st.queueIds.joinToString(",") }
+                            prefs.playQueueIds = joined
+                            prefs.playQueueIndex = st.queueIndex
+                        }
+                    }
+                    if (!isExternalSongId(id) && !isDlnaTrack) prefs.playPositionMs = 0L
+                    // 本地没有封面就顺手联网补一张（开关没开时内部直接返回）
+                    // 刷新通知栏封面不受开关影响：下载过的封面是本地数据，随时该显示
+                    startedSong?.let { song ->
+                        player.refreshCurrentArtwork(song)
+                        ensureCover(song)
+                        // 在线歌：确认真的在听之后存一份到本地（开关没开时内部直接返回）
+                        maybeDownload(song)
+                        // 插件源：入队时可能还没取到流地址（点播只预取当前这首），轮到它时补一次
+                        resolveStreamIfMissing(song)
+                        // 顺带预取队列后续曲目的真实流地址，避免切歌时 ExoPlayer 预加载兜底 30s 外链
+                        prefetchNextOnlineStreams(song)
+                        if (personalFmActive) loadMorePersonalFmIfNeeded()
+                        // 锁屏歌词：ColorOS / OPlus 的锁屏歌词页读的是 mediaMetadata["lyricInfo"]
+                        publishLockScreenLyrics(song)
+                        // 若正处于 D-LAN 远端投屏会话，自动把当前曲目推到远端设备并保持本机静音
+                        dlnaActiveRenderer?.let { renderer ->
+                            if (player.state.value.isPlaying) player.pause()
+                            castSongToDlnaInternal(song, renderer, notifyConnected = false)
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    Log.w("Sonance", "切歌后置任务异常: ${t.message}", t)
                 }
             }
         }
