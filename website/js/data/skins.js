@@ -526,5 +526,39 @@ window.SONANCE_SKINS = [
    "#F8D5C4",
    "#EFB99D"
   ]
+ },
+ {
+  "id": "ink_xuan",
+  "name": "生宣素笺",
+  "tagline": "宣纸国风全套 · 日间素纸",
+  "light": true,
+  "bg": "#F3EBDD",
+  "surface": "#FCF8F0",
+  "surface2": "#EFE6D6",
+  "text": "#1A1511",
+  "textDim": "#5A4E42",
+  "accent": "#486E6A",
+  "onAccent": "#FBF6EC",
+  "grad": [
+   "#E9DFCE",
+   "#DCD0BC"
+  ]
+ },
+ {
+  "id": "ink_indigo",
+  "name": "磁青洒金",
+  "tagline": "宣纸国风全套 · 夜间洒金",
+  "light": false,
+  "bg": "#0E1822",
+  "surface": "#14212E",
+  "surface2": "#182735",
+  "text": "#F7E9C7",
+  "textDim": "#BFA982",
+  "accent": "#DFB26B",
+  "onAccent": "#121A22",
+  "grad": [
+   "#1A2D3D",
+   "#0D1721"
+  ]
  }
 ];

@@ -69,8 +69,16 @@ class UsbDirectAudioSink(
             var track = silentKeepaliveTrack
             if (track == null || track.state != AudioTrack.STATE_INITIALIZED) {
                 track?.let { runCatching { it.release() } }
-                val frameCount = 1024
-                val zeroPcm = ByteArray(frameCount * 2) // 16-bit mono silence (2 KB)
+                val frameCount = 2048
+                val ditherPcm = ByteArray(frameCount * 2) // 16-bit mono ~42ms loop @ 48kHz (4 KB)
+                // 填入 1 LSB (±1，-96 dBFS) 极微弱交替抖动配合 0.001f 增益（叠加后 -156 dBFS，物理绝对无声）：
+                // 绕过国产 ROM（ColorOS Hans / HyperOS Millet / OriginOS 墓碑）的全零静音轨检测，
+                // 防止退后台或切换别的应用后进程被系统限频/冻结导致 USB 音频断流。
+                for (i in 0 until frameCount) {
+                    val sample: Short = if ((i and 1) == 0) 1 else -1
+                    ditherPcm[i * 2] = (sample.toInt() and 0xFF).toByte()
+                    ditherPcm[i * 2 + 1] = ((sample.toInt() ushr 8) and 0xFF).toByte()
+                }
                 track = AudioTrack.Builder()
                     .setAudioAttributes(
                         PlatformAudioAttributes.Builder()
@@ -81,19 +89,17 @@ class UsbDirectAudioSink(
                     .setAudioFormat(
                         PlatformAudioFormat.Builder()
                             .setEncoding(PlatformAudioFormat.ENCODING_PCM_16BIT)
-                            .setSampleRate(8_000)
+                            .setSampleRate(48_000)
                             .setChannelMask(PlatformAudioFormat.CHANNEL_OUT_MONO)
                             .build()
                     )
-                    .setBufferSizeInBytes(zeroPcm.size)
+                    .setBufferSizeInBytes(ditherPcm.size)
                     .setTransferMode(AudioTrack.MODE_STATIC)
                     .build()
                 if (track.state == AudioTrack.STATE_INITIALIZED) {
-                    track.write(zeroPcm, 0, zeroPcm.size)
+                    track.write(ditherPcm, 0, ditherPcm.size)
                     track.setLoopPoints(0, frameCount, -1)
-                    // 使用 0.0005f 非零增益配合全零 PCM：实际输出绝对无声（0 * 0.0005 = 0），
-                    // 但能让 AudioFlinger 判定为“非静音活跃音轨”，防止 ColorOS Hans 在息屏瞬间冻结进程。
-                    track.setVolume(0.0005f)
+                    track.setVolume(0.001f)
                     silentKeepaliveTrack = track
                 } else {
                     track.release()
@@ -102,7 +108,7 @@ class UsbDirectAudioSink(
                 }
             }
             if (track.playState != AudioTrack.PLAYSTATE_PLAYING) {
-                track.setVolume(0.0005f)
+                track.setVolume(0.001f)
                 track.play()
             }
         }
@@ -129,11 +135,15 @@ class UsbDirectAudioSink(
         }
     }
 
-    fun syncSystemMediaVolume() {
+    fun syncSystemMediaVolume(force: Boolean = false) {
         val am = context.getSystemService(AudioManager::class.java) ?: return
         val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
         val cur = am.getStreamVolume(AudioManager.STREAM_MUSIC).coerceIn(0, max)
-        systemVolumeScale = cur.toFloat() / max.toFloat()
+        val newScale = cur.toFloat() / max.toFloat()
+        if (!force && kotlin.math.abs(newScale - systemVolumeScale) < 0.0001f) {
+            return
+        }
+        systemVolumeScale = newScale
         if (directActive) {
             UsbDacController.setVolume((playerVolume * systemVolumeScale).coerceIn(0f, 1f))
         }
@@ -194,7 +204,7 @@ class UsbDirectAudioSink(
                 startPresentationTimeUs = C.TIME_UNSET
                 inputEnded = false
                 pendingOut = null
-                syncSystemMediaVolume()
+                syncSystemMediaVolume(force = true)
                 UsbDacController.setPaused(!playing)
                 if (playing) startSilentKeepalive() else pauseSilentKeepalive()
                 Log.i(TAG, "Direct UAC sink configured: ${sampleRate}Hz ${channels}ch enc=$encoding")

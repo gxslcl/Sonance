@@ -343,13 +343,14 @@
         qrModal.setAttribute('aria-hidden', 'true');
         if (lastTrigger) { lastTrigger.focus({ preventScroll: true }); lastTrigger = null; }
       };
-      S.$$('.qr-zoom').forEach(btn => {
+      S.$$('.qr-zoom, .shot-zoom').forEach(btn => {
         btn.addEventListener('click', () => {
           lastTrigger = btn;
-          const src = btn.dataset.qr;
-          const title = btn.dataset.qrTitle || '二维码预览';
-          qrModal.innerHTML = `<div class="qr-card glass">
-            <button type="button" class="qr-close" aria-label="关闭二维码预览">${SIcons.svg('close')}</button>
+          const isShot = btn.classList.contains('shot-zoom');
+          const src = btn.dataset.qr || btn.dataset.shot;
+          const title = btn.dataset.qrTitle || btn.dataset.shotTitle || '图片预览';
+          qrModal.innerHTML = `<div class="qr-card glass${isShot ? ' shot-modal-card' : ''}">
+            <button type="button" class="qr-close" aria-label="关闭预览">${SIcons.svg('close')}</button>
             <img src="${src}" alt="${title}">
             <p>${title}</p>
           </div>`;
@@ -364,6 +365,20 @@
       });
       qrModal.addEventListener('click', e => { if (e.target === qrModal) closeQr(); });
       document.addEventListener('keydown', e => { if (e.key === 'Escape') closeQr(); });
+    }
+
+    /* ---------- 8. 真机实景画廊分组筛选 ---------- */
+    const scTabs = S.$('#showcaseTabs');
+    const scGrid = S.$('#showcaseGrid');
+    if (scTabs && scGrid) {
+      scTabs.addEventListener('click', e => {
+        const b = e.target.closest('button'); if (!b) return;
+        const cat = b.dataset.cat;
+        S.$$('button', scTabs).forEach(x => { x.classList.toggle('on', x === b); x.setAttribute('aria-selected', x === b); });
+        S.$$('.shot-card', scGrid).forEach(card => {
+          card.hidden = cat !== 'all' && card.dataset.cat !== cat;
+        });
+      });
     }
   });
 })();

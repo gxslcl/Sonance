@@ -17,6 +17,12 @@
     tilt: '空间透视旋换 + 丝绸高光掠过，歌名纵向微滚切换',
     dissolve: '光学呼吸缩放 + 主色光雾溶切，东方留白静谧手感'
   };
+  const PROG_GLOW_HINT = {
+    plasma: '液态能量（默认）：柔光能量触点 + 8 颗浅色自发光星尘微粒，顺滑跟手',
+    starlight: '星芒极光：细窄极光尾迹 + 十字四芒星耀斑脉冲',
+    mach: '音速光锥：高速流光锥尾与动态发光核心，切歌与拖动实时响应',
+    off: '关闭流光：回归极简纯净线条进度条'
+  };
   const fmt = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 
   function phoneColors(glow) {
@@ -49,8 +55,8 @@
           <span class="ph-lypill">${ic('lyrics')}词</span>
         </div>
         <div class="ph-prog">
-          <div class="ph-track"><i></i><b></b></div>
-          <div class="ph-times"><span class="t0">0:00</span><span>1.0×</span><span class="t1">0:00</span></div>
+          <div class="ph-track" data-pglow="plasma"><i></i><span class="ph-pglow"><em></em></span><b></b></div>
+          <div class="ph-times"><span class="t0">0:00</span><span>1.0× · A-B</span><span class="t1">0:00</span></div>
         </div>
         <div class="ph-ctrl">
           <button type="button" class="ph-btn acc" tabindex="-1" aria-hidden="true">${ic('shuffle')}</button>
@@ -67,14 +73,20 @@
     const covers = S.$('.ph-covers', root);
     const meta = S.$('.ph-meta', root);
     const fill = S.$('.ph-track i', root), knob = S.$('.ph-track b', root);
+    const track = S.$('.ph-track', root), pglow = S.$('.ph-pglow', root);
     const t0 = S.$('.t0', root), t1 = S.$('.t1', root);
     const drop = S.$('.ph-drop', root);
 
     const st = {
       list: opts.covers || ['sunset', 'halftone', 'checker', 'conicA'],
       idx: 0, glow: opts.glow || 'around', motion: opts.motion || 'slide',
+      progGlow: opts.progGlow || 'plasma',
       colors: null, playing: true, pos: 27, dur: 296, custom: null
     };
+    function setProgGlow(pg) {
+      st.progGlow = pg;
+      if (track) track.dataset.pglow = pg;
+    }
 
     function applyColors(c) {
       scr.style.setProperty('--pc', c.pc);
@@ -167,8 +179,10 @@
       if (barAcc >= 0.25) {
         barAcc = 0;
         const k = st.pos / st.dur;
+        const pct = (k * 100).toFixed(2) + '%';
         fill.style.transform = `scaleX(${k})`;
-        knob.style.left = (k * 100).toFixed(2) + '%';
+        knob.style.left = pct;
+        if (pglow) pglow.style.left = pct;
       }
       const sec = Math.floor(st.pos);
       if (sec !== lastSec) { lastSec = sec; t0.textContent = fmt(sec); }
@@ -176,16 +190,17 @@
     }, root);
 
     setGlowMode(st.glow);
+    setProgGlow(st.progGlow);
     show(current(), 1, true);
 
     return {
-      root, st, step, setCover, setCustom, setGlowMode,
+      root, st, step, setCover, setCustom, setGlowMode, setProgGlow,
       setMotion: m => { st.motion = m; },
       get playing() { return st.playing && S.motionOn; }
     };
   }
 
-  window.SPhone = { create, GLOW_HINT, MOTION_HINT };
+  window.SPhone = { create, GLOW_HINT, MOTION_HINT, PROG_GLOW_HINT };
 
   /* ---------- 页面接线 ---------- */
   S.onReady(() => {
@@ -239,6 +254,9 @@
     };
     seg('#glowSeg', v => { ph.setGlowMode(v); S.$('#glowHint').textContent = GLOW_HINT[v]; });
     seg('#motionSeg', v => { ph.setMotion(v); S.$('#motionHint').textContent = MOTION_HINT[v]; ph.step(1); });
+    if (S.$('#progGlowSeg')) {
+      seg('#progGlowSeg', v => { ph.setProgGlow(v); S.$('#progGlowHint').textContent = PROG_GLOW_HINT[v]; });
+    }
     S.$('#swPrev').addEventListener('click', () => ph.step(-1));
     S.$('#swNext').addEventListener('click', () => ph.step(1));
 

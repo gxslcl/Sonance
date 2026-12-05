@@ -67,12 +67,18 @@ const cssOutRel = `css/app.${cssHash}.css`;
 fs.mkdirSync(path.join(distDir, 'css'), { recursive: true });
 fs.writeFileSync(path.join(distDir, cssOutRel), bundledCss, 'utf8');
 
-// 3. 拷贝运行资源（显式排除 website/tools/）
+// 3. 拷贝运行资源（递归拷贝 img/ 全部图片及 vinyl/，显式排除 website/tools/）
+function walkAssets(dir, prefix = '') {
+  const out = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+    if (entry.isDirectory()) out.push(...walkAssets(path.join(dir, entry.name), rel));
+    else out.push(rel);
+  }
+  return out;
+}
 const assets = [
-  'img/favicon.svg',
-  'img/og.png',
-  'img/qq-group.jpg',
-  'img/tip-qr.jpg',
+  ...walkAssets(path.join(srcDir, 'img'), 'img'),
   'vinyl/index.html',
   'vinyl/three.min.js'
 ];

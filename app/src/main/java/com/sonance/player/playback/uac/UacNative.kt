@@ -56,6 +56,7 @@ internal object UacNative {
     @JvmStatic external fun nativeGetBufferedFrames(handle: Long): Int
     @JvmStatic external fun nativeIsRunning(handle: Long): Boolean
     @JvmStatic external fun nativeIsDeviceLost(handle: Long): Boolean
+    @JvmStatic external fun nativeGetIoThreadId(handle: Long): Int
     @JvmStatic external fun nativeStop(handle: Long)
     @JvmStatic external fun nativeDestroy(handle: Long)
 }

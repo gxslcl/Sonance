@@ -20,8 +20,11 @@
 #include <unistd.h>
 #include <pthread.h>
 #include <poll.h>
+#include <time.h>
 #include <sys/ioctl.h>
+#include <sys/prctl.h>
 #include <sys/resource.h>
+#include <sys/syscall.h>
 #include <linux/usbdevice_fs.h>
 #include <android/log.h>
 
@@ -32,8 +35,8 @@
 
 #define NUM_OUT_URBS       16
 #define NUM_FB_URBS        2
-#define PKTS_PER_URB_HS    64
-#define PKTS_PER_URB_FS    16
+#define PKTS_PER_URB_HS    128
+#define PKTS_PER_URB_FS    24
 
 #define SRC_ENC_PCM_16     1
 #define SRC_ENC_PCM_24     2
@@ -91,7 +94,34 @@ typedef struct {
 
     pthread_t thread;
     int thread_started;
+    _Atomic int io_tid;
+    uint64_t underrun_events;
+    uint64_t last_diag_ms;
 } UacContext;
+
+static uint64_t monotonic_ms(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+    return (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)(ts.tv_nsec / 1000000L);
+}
+
+static int elevate_audio_thread(void) {
+    prctl(PR_SET_NAME, "SonanceUacIO", 0, 0, 0);
+    /*
+     * Linux setpriority() fails with EACCES (leaving nice at 0!) if the requested
+     * value exceeds RLIMIT_NICE. Step down from -19 (THREAD_PRIORITY_URGENT_AUDIO)
+     * to -10 so we always achieve the highest priority permitted by Android.
+     */
+    static const int targets[] = { -19, -18, -16, -14, -10 };
+    for (size_t i = 0; i < sizeof(targets) / sizeof(targets[0]); i++) {
+        if (setpriority(PRIO_PROCESS, 0, targets[i]) == 0) {
+            break;
+        }
+    }
+    errno = 0;
+    int actual = getpriority(PRIO_PROCESS, 0);
+    return (errno == 0) ? actual : 0;
+}
 
 static inline float load_gain(const UacContext *ctx) {
     uint32_t bits = atomic_load_explicit(&ctx->gain_bits, memory_order_relaxed);
@@ -198,22 +228,41 @@ static void fill_out_urb(UacContext *ctx, UrbSlot *slot) {
             }
         } else {
             int take = (avail >= (uint64_t)nframes) ? nframes : (int)avail;
-            for (int f = 0; f < take; f++) {
-                uint32_t idx = (uint32_t)((rpos + frames_consumed) & ctx->ring_mask);
-                uint8_t *out_f = dst + f * ctx->frame_bytes;
-                memcpy(out_f, ctx->ring + (size_t)idx * ctx->frame_bytes, (size_t)ctx->frame_bytes);
-                if (ctx->fade_env < 1.0f) {
-                    ctx->fade_env += ctx->fade_step;
-                    if (ctx->fade_env > 1.0f) ctx->fade_env = 1.0f;
-                    scale_wire_frame(out_f, ctx->channels, ctx->slot_bytes, ctx->fade_env);
+            if (take > 0) {
+                if (ctx->fade_env >= 0.9999f) {
+                    /* Fast path: contiguous block memcpy (at most 2 chunks across ring wrap) */
+                    int rem = take;
+                    uint8_t *out_p = dst;
+                    while (rem > 0) {
+                        uint32_t idx = (uint32_t)((rpos + frames_consumed) & ctx->ring_mask);
+                        uint32_t contig = ctx->ring_frames - idx;
+                        int chunk = (rem < (int)contig) ? rem : (int)contig;
+                        size_t bytes = (size_t)chunk * (size_t)ctx->frame_bytes;
+                        memcpy(out_p, ctx->ring + (size_t)idx * ctx->frame_bytes, bytes);
+                        out_p += bytes;
+                        frames_consumed += (uint32_t)chunk;
+                        rem -= chunk;
+                    }
+                } else {
+                    for (int f = 0; f < take; f++) {
+                        uint32_t idx = (uint32_t)((rpos + frames_consumed) & ctx->ring_mask);
+                        uint8_t *out_f = dst + f * ctx->frame_bytes;
+                        memcpy(out_f, ctx->ring + (size_t)idx * ctx->frame_bytes, (size_t)ctx->frame_bytes);
+                        if (ctx->fade_env < 1.0f) {
+                            ctx->fade_env += ctx->fade_step;
+                            if (ctx->fade_env > 1.0f) ctx->fade_env = 1.0f;
+                            scale_wire_frame(out_f, ctx->channels, ctx->slot_bytes, ctx->fade_env);
+                        }
+                        frames_consumed++;
+                    }
                 }
-                frames_consumed++;
             }
             avail -= (uint64_t)take;
             if (take < nframes) {
                 /* Underrun tail: pad silence smoothly without locking into a long prebuffer stall */
                 memset(dst + take * ctx->frame_bytes, 0, (size_t)((nframes - take) * ctx->frame_bytes));
                 ctx->fade_env = 0.0f;
+                ctx->underrun_events++;
             }
         }
         total_bytes += (uint32_t)pkt_bytes;
@@ -279,7 +328,9 @@ static int submit_slot(UacContext *ctx, UrbSlot *slot) {
 
 static void *uac_io_thread(void *arg) {
     UacContext *ctx = (UacContext *)arg;
-    setpriority(PRIO_PROCESS, 0, -20);
+    int tid = (int)syscall(SYS_gettid);
+    atomic_store_explicit(&ctx->io_tid, tid, memory_order_release);
+    int actual_nice = elevate_audio_thread();
 
     int active_urbs = 0;
     int first_err = 0;
@@ -308,15 +359,20 @@ static void *uac_io_thread(void *arg) {
     }
     atomic_store_explicit(&ctx->init_status, 1, memory_order_release);
 
-    LOGI("UAC IO thread active: %dHz %dch %dB-slot maxPkt=%d pkts/s=%d fb=0x%02x",
-         ctx->sample_rate, ctx->channels, ctx->slot_bytes,
-         ctx->max_pkt_size, ctx->pkts_per_sec, ctx->ep_fb);
+    LOGI("UAC IO thread active: tid=%d nice=%d %dHz %dch %dB-slot maxPkt=%d pkts/s=%d pkts/urb=%d urbs=%d fb=0x%02x",
+         tid, actual_nice, ctx->sample_rate, ctx->channels, ctx->slot_bytes,
+         ctx->max_pkt_size, ctx->pkts_per_sec, ctx->pkts_per_urb, active_urbs, ctx->ep_fb);
 
     struct pollfd pfd;
     pfd.fd = ctx->fd;
     pfd.events = POLLOUT;
 
-    while (!atomic_load_explicit(&ctx->stop_req, memory_order_relaxed) && active_urbs > 0) {
+    int zero_urb_retries = 0;
+    uint64_t last_loop_ms = monotonic_ms();
+    ctx->underrun_events = 0;
+    ctx->last_diag_ms = last_loop_ms;
+
+    while (!atomic_load_explicit(&ctx->stop_req, memory_order_relaxed)) {
         /* Retry any URB slot that previously hit a transient submit error (never permanently leak slots) */
         for (int i = 0; i < NUM_OUT_URBS; i++) {
             if (!ctx->out_urbs[i].submitted) {
@@ -331,8 +387,33 @@ static void *uac_io_thread(void *arg) {
             }
         }
 
+        if (active_urbs <= 0) {
+            if (++zero_urb_retries > 25) {
+                LOGE("All URBs lost after transient retries; exiting UAC loop");
+                break;
+            }
+            usleep(2000);
+            continue;
+        }
+        zero_urb_retries = 0;
+
         pfd.revents = 0;
-        int prc = poll(&pfd, 1, 12);
+        int prc = poll(&pfd, 1, 20);
+        uint64_t now_ms = monotonic_ms();
+        uint64_t gap_ms = (now_ms >= last_loop_ms) ? (now_ms - last_loop_ms) : 0;
+        last_loop_ms = now_ms;
+        if (gap_ms > 120 && (now_ms - ctx->last_diag_ms) >= 5000) {
+            LOGW("UAC IO scheduling gap=%llums underruns=%llu active_urbs=%d",
+                 (unsigned long long)gap_ms,
+                 (unsigned long long)ctx->underrun_events,
+                 active_urbs);
+            ctx->last_diag_ms = now_ms;
+        } else if (ctx->underrun_events > 0 && (now_ms - ctx->last_diag_ms) >= 5000) {
+            LOGW("UAC ring underrun events=%llu (upstream decoder/sink starvation)",
+                 (unsigned long long)ctx->underrun_events);
+            ctx->underrun_events = 0;
+            ctx->last_diag_ms = now_ms;
+        }
         if (prc < 0) {
             if (errno == EINTR) continue;
             LOGE("poll error: %d", errno);
@@ -415,6 +496,7 @@ exit_loop:
         }
     }
 
+    atomic_store_explicit(&ctx->io_tid, 0, memory_order_release);
     atomic_store_explicit(&ctx->running, 0, memory_order_release);
     LOGI("UAC IO thread exited cleanly");
     return NULL;
@@ -487,20 +569,36 @@ Java_com_sonance_player_playback_uac_UacNative_nativeStart(
     ctx->bit_depth = bit_depth;
     ctx->frame_bytes = channels * slot_bytes;
     ctx->is_high_speed = is_high_speed ? 1 : 0;
-    ctx->pkts_per_urb = is_high_speed ? PKTS_PER_URB_HS : PKTS_PER_URB_FS;
+    /*
+     * Choose packets per URB so each URB covers ~16ms (HS) or ~24ms (FS),
+     * giving 256ms–384ms of in-flight hardware ISO buffering and halving background wakeups.
+     * Align HS packet count to multiples of 8 (1ms frame boundary) for xHCI stability.
+     */
+    int desired_pkts;
+    if (is_high_speed) {
+        desired_pkts = (pkts_per_sec * 16) / 1000;
+        desired_pkts = ((desired_pkts + 7) / 8) * 8;
+        if (desired_pkts < 16) desired_pkts = 16;
+        if (desired_pkts > PKTS_PER_URB_HS) desired_pkts = PKTS_PER_URB_HS;
+    } else {
+        desired_pkts = (pkts_per_sec * 24) / 1000;
+        if (desired_pkts < 8) desired_pkts = 8;
+        if (desired_pkts > PKTS_PER_URB_FS) desired_pkts = PKTS_PER_URB_FS;
+    }
+    ctx->pkts_per_urb = desired_pkts;
 
     ctx->nominal_q16 = (uint32_t)(((uint64_t)sample_rate << 16) / (uint64_t)pkts_per_sec);
     atomic_store_explicit(&ctx->current_q16, ctx->nominal_q16, memory_order_relaxed);
     ctx->frac_acc = 0;
 
-    /* ~800 ms ring buffer (power of 2) for rock-solid immunity against Android GC/UI/screen-off hiccups */
-    uint32_t target_frames = (uint32_t)((uint64_t)sample_rate * 800 / 1000);
+    /* ~1600 ms target -> pow2 (~2.7-3.0s) ring buffer to absorb heavy background app-switch stalls */
+    uint32_t target_frames = (uint32_t)((uint64_t)sample_rate * 1600 / 1000);
     ctx->ring_frames = next_pow2(target_frames);
     ctx->ring_mask = ctx->ring_frames - 1;
     ctx->ring = (uint8_t *)calloc(ctx->ring_frames, (size_t)ctx->frame_bytes);
     if (!ctx->ring) return -ENOMEM;
 
-    ctx->preroll_frames = (uint32_t)((uint64_t)sample_rate * 24 / 1000);
+    ctx->preroll_frames = (uint32_t)((uint64_t)sample_rate * 32 / 1000);
     atomic_store_explicit(&ctx->write_pos, 0, memory_order_relaxed);
     atomic_store_explicit(&ctx->read_pos, 0, memory_order_relaxed);
     atomic_store_explicit(&ctx->frames_played, 0, memory_order_relaxed);
@@ -571,17 +669,97 @@ Java_com_sonance_player_playback_uac_UacNative_nativeStart(
     }
     ctx->thread_started = 1;
 
-    /* Wait briefly for initial URB submission result so caller knows immediately if ep failed */
-    for (int w = 0; w < 50; w++) {
+    /* Wait briefly for initial URB submission result so caller knows immediately if ep failed.
+     * If a quirky xHCI controller rejects 128-packet URBs (e.g. -EINVAL/-ENOMEM), retry once with 64. */
+    int start_rc = 0;
+    for (int w = 0; w < 60; w++) {
         int st = atomic_load_explicit(&ctx->init_status, memory_order_acquire);
         if (st > 0) return 0;
         if (st < 0) {
+            start_rc = st;
             stop_internal(ctx);
-            return st;
+            break;
         }
         usleep(1000);
     }
-    return 0;
+    if (start_rc < 0 && start_rc != -ENODEV && ctx->pkts_per_urb > 64) {
+        LOGW("Initial start failed (%d) with pkts_per_urb=%d; retrying with 64", start_rc, ctx->pkts_per_urb);
+        ctx->pkts_per_urb = 64;
+        ctx->ring = (uint8_t *)calloc(ctx->ring_frames, (size_t)ctx->frame_bytes);
+        if (!ctx->ring) return -ENOMEM;
+        atomic_store_explicit(&ctx->write_pos, 0, memory_order_relaxed);
+        atomic_store_explicit(&ctx->read_pos, 0, memory_order_relaxed);
+        atomic_store_explicit(&ctx->frames_played, 0, memory_order_relaxed);
+        atomic_store_explicit(&ctx->paused, 0, memory_order_relaxed);
+        atomic_store_explicit(&ctx->prebuffering, 1, memory_order_relaxed);
+        atomic_store_explicit(&ctx->stop_req, 0, memory_order_relaxed);
+        size_t fb_urb_sz2 = sizeof(struct usbdevfs_urb) +
+                            (size_t)ctx->pkts_per_urb * sizeof(struct usbdevfs_iso_packet_desc);
+        size_t fb_buf_sz2 = (size_t)ctx->pkts_per_urb * (size_t)ctx->max_pkt_size;
+        for (int i = 0; i < NUM_OUT_URBS; i++) {
+            struct usbdevfs_urb *u = (struct usbdevfs_urb *)calloc(1, fb_urb_sz2);
+            uint8_t *b = (uint8_t *)calloc(1, fb_buf_sz2);
+            if (!u || !b) {
+                free(u);
+                free(b);
+                free_stream_resources(ctx);
+                return -ENOMEM;
+            }
+            u->type = USBDEVFS_URB_TYPE_ISO;
+            u->endpoint = (unsigned char)ctx->ep_out;
+            u->buffer = b;
+            u->buffer_length = (int)fb_buf_sz2;
+            u->number_of_packets = ctx->pkts_per_urb;
+            u->usercontext = &ctx->out_urbs[i];
+            ctx->out_urbs[i].urb = u;
+            ctx->out_urbs[i].buf = b;
+            ctx->out_urbs[i].submitted = 0;
+            ctx->out_urbs[i].is_feedback = 0;
+        }
+        if (ctx->ep_fb > 0) {
+            size_t fbsz = sizeof(struct usbdevfs_urb) + sizeof(struct usbdevfs_iso_packet_desc);
+            for (int i = 0; i < NUM_FB_URBS; i++) {
+                struct usbdevfs_urb *u = (struct usbdevfs_urb *)calloc(1, fbsz);
+                uint8_t *b = (uint8_t *)calloc(1, 8);
+                if (!u || !b) {
+                    free(u);
+                    free(b);
+                    free_stream_resources(ctx);
+                    return -ENOMEM;
+                }
+                u->type = USBDEVFS_URB_TYPE_ISO;
+                u->endpoint = (unsigned char)(ctx->ep_fb | 0x80);
+                u->buffer = b;
+                u->buffer_length = is_high_speed ? 4 : 3;
+                u->number_of_packets = 1;
+                u->usercontext = &ctx->fb_urbs[i];
+                ctx->fb_urbs[i].urb = u;
+                ctx->fb_urbs[i].buf = b;
+                ctx->fb_urbs[i].submitted = 0;
+                ctx->fb_urbs[i].is_feedback = 1;
+            }
+        }
+        atomic_store_explicit(&ctx->device_lost, 0, memory_order_release);
+        atomic_store_explicit(&ctx->running, 1, memory_order_release);
+        atomic_store_explicit(&ctx->init_status, 0, memory_order_release);
+        if (pthread_create(&ctx->thread, NULL, uac_io_thread, ctx) != 0) {
+            atomic_store_explicit(&ctx->running, 0, memory_order_release);
+            free_stream_resources(ctx);
+            return -EAGAIN;
+        }
+        ctx->thread_started = 1;
+        for (int w = 0; w < 60; w++) {
+            int st = atomic_load_explicit(&ctx->init_status, memory_order_acquire);
+            if (st > 0) return 0;
+            if (st < 0) {
+                stop_internal(ctx);
+                return st;
+            }
+            usleep(1000);
+        }
+        return 0;
+    }
+    return start_rc;
 }
 
 JNIEXPORT jint JNICALL
@@ -790,6 +968,15 @@ Java_com_sonance_player_playback_uac_UacNative_nativeIsDeviceLost(JNIEnv *env, j
     UacContext *ctx = (UacContext *)(uintptr_t)handle;
     if (!ctx) return JNI_FALSE;
     return atomic_load_explicit(&ctx->device_lost, memory_order_acquire) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jint JNICALL
+Java_com_sonance_player_playback_uac_UacNative_nativeGetIoThreadId(JNIEnv *env, jclass clazz, jlong handle) {
+    (void)env;
+    (void)clazz;
+    UacContext *ctx = (UacContext *)(uintptr_t)handle;
+    if (!ctx) return 0;
+    return (jint)atomic_load_explicit(&ctx->io_tid, memory_order_acquire);
 }
 
 JNIEXPORT void JNICALL

@@ -3,12 +3,14 @@
   const S = (window.Sonance = window.Sonance || {});
 
   S.config = {
-    version: '2.5',
-    quarkUrl: 'https://pan.quark.cn/s/f5e9b71419b3',
-    quarkCode: '我用夸克网盘给你分享了「山水有清音」，点击链接或复制整段内容，打开「夸克网盘APP」即可获取。\n亝一五枫及并词让哈走看忛\n/~602e3cRirc~:/',
+    version: '2.6.1',
+    quarkUrl: 'https://pan.quark.cn/s/336d260cb1b6',
+    quarkCode: '我用夸克网盘给你分享了「山水有清音 2.6」，点击链接或复制整段内容，打开「夸克网盘APP」即可获取。\n亝低诶闭闭并词纳北五北忛\n/~eb463cnBXm~:/\n链接：https://pan.quark.cn/s/336d260cb1b6',
+    githubReleaseUrl: 'https://github.com/gxslcl/Sonance/releases/download/v2.6.1/%E5%B1%B1%E6%B0%B4%E6%9C%89%E6%B8%85%E9%9F%B3-v2.6.1-release.apk',
+    githubReleasesPage: 'https://github.com/gxslcl/Sonance/releases/tag/v2.6.1',
     qqGroup: '1129486853',
     wechat: 'gxslcl',
-    sha256: '6F96F0780C00067027455C92B7C40075CB0EC5AC6DFB6169E4D44FABFA03E913',
+    sha256: 'AE803363B6A1F4B1F3AD6BAC54BEF0E8E642E6793E03C7859FDFD7DF12755378',
     minAndroid: 'Android 7.0+',
     repo: 'https://github.com/gxslcl/Sonance'
   };
@@ -153,7 +155,7 @@
     // 配置注入
     S.$$('[data-cfg]').forEach(el => {
       const k = el.dataset.cfg;
-      if (k === 'quarkUrl') el.setAttribute('href', S.config.quarkUrl);
+      if (k === 'quarkUrl' || k === 'githubReleaseUrl' || k === 'githubReleasesPage') el.setAttribute('href', S.config[k]);
       else if (S.config[k] != null) el.textContent = S.config[k];
     });
     if (S.config.repo) {

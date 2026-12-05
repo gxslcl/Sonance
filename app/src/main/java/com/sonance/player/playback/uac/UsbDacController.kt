@@ -13,6 +13,7 @@ import android.hardware.usb.UsbManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.PerformanceHintManager
 import android.os.PowerManager
 import android.util.Log
 import androidx.media3.common.C
@@ -52,12 +53,15 @@ object UsbDacController {
     private var hwVolMin = 0
     private var hwVolMax = 0
     private var currentVolume = 1.0f
+    private var lastAppliedHwVolQ8: Int? = null
 
     private var detachReceiver: BroadcastReceiver? = null
     private var permReceiver: BroadcastReceiver? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private var watchdogTask: Runnable? = null
     private var wakeLock: PowerManager.WakeLock? = null
+    private var perfHintSession: PerformanceHintManager.Session? = null
+    private var perfHintTid: Int = 0
     private var appContext: Context? = null
 
     @Volatile
@@ -208,6 +212,7 @@ object UsbDacController {
 
         // 探测硬件音量范围并解除静音
         hwVolSupported = false
+        lastAppliedHwVolQ8 = null
         if (parsed.featureUnitId > 0) {
             probeFeatureUnitVolume(conn, parsed)
         }
@@ -317,6 +322,7 @@ object UsbDacController {
             (1000 shr (alt.bInterval - 1).coerceIn(0, 4)).coerceAtLeast(125)
         }
 
+        lastAppliedHwVolQ8 = null
         applyVolumeLocked(currentVolume)
 
         val rc = UacNative.nativeStart(
@@ -340,7 +346,10 @@ object UsbDacController {
         activeAlt = alt
         activeSampleRate = chosenRate
         activeChannels = alt.channels
-        appContext?.let { updateWakeLockLocked(it, acquire = true) }
+        appContext?.let {
+            updateWakeLockLocked(it, acquire = true)
+            updatePerfHintLocked(it, active = true)
+        }
         updateLabelLocked()
         return@synchronized chosenRate
     }
@@ -362,7 +371,11 @@ object UsbDacController {
         val handle = nativeHandle
         if (handle != 0L) UacNative.nativePause(handle, paused)
         synchronized(lock) {
-            appContext?.let { updateWakeLockLocked(it, acquire = isAttached && !paused) }
+            val active = isAttached && !paused
+            appContext?.let {
+                updateWakeLockLocked(it, acquire = active)
+                updatePerfHintLocked(it, active = active)
+            }
         }
     }
 
@@ -373,6 +386,7 @@ object UsbDacController {
 
     fun setVolume(volume: Float) = synchronized(lock) {
         currentVolume = volume.coerceIn(0f, 1f)
+        lastAppliedHwVolQ8 = null
         applyVolumeLocked(currentVolume)
     }
 
@@ -424,6 +438,7 @@ object UsbDacController {
 
     private fun detachLocked(app: Context) {
         stopWatchdogLocked()
+        updatePerfHintLocked(app, active = false)
         updateWakeLockLocked(app, acquire = false)
         detachReceiver?.let { runCatching { app.unregisterReceiver(it) } }
         detachReceiver = null
@@ -452,6 +467,7 @@ object UsbDacController {
         activeSampleRate = 0
         activeChannels = 0
         hwVolSupported = false
+        lastAppliedHwVolQ8 = null
         isAttached = false
         deviceProductName = null
         if (activeFormatLabel != null) {
@@ -489,6 +505,33 @@ object UsbDacController {
     private fun stopWatchdogLocked() {
         watchdogTask?.let { mainHandler.removeCallbacks(it) }
         watchdogTask = null
+    }
+
+    private fun updatePerfHintLocked(app: Context, active: Boolean) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+        if (!active) {
+            runCatching { perfHintSession?.close() }
+            perfHintSession = null
+            perfHintTid = 0
+            return
+        }
+        val handle = nativeHandle
+        val tid = if (handle != 0L) UacNative.nativeGetIoThreadId(handle) else 0
+        if (tid <= 0) return
+        if (perfHintSession != null && perfHintTid == tid) return
+        runCatching { perfHintSession?.close() }
+        perfHintSession = null
+        perfHintTid = 0
+        runCatching {
+            val mgr = app.getSystemService(PerformanceHintManager::class.java) ?: return
+            // 目标 16ms 周期（与 128-packet HS URB 对齐），通知内核 EAS 调度器保护后台音频线程
+            val session = mgr.createHintSession(intArrayOf(tid), 16_000_000L)
+            if (session != null) {
+                perfHintSession = session
+                perfHintTid = tid
+                Log.i(TAG, "ADPF PerformanceHintSession active for UAC IO tid=$tid")
+            }
+        }
     }
 
     private fun updateWakeLockLocked(app: Context, acquire: Boolean) {
@@ -634,10 +677,13 @@ object UsbDacController {
                 val q8 = (hwVolMax + (db * 256.0).toInt()).coerceIn(hwVolMin, hwVolMax)
                 q8
             }
-            val buf = byteArrayOf((targetQ8 and 0xFF).toByte(), ((targetQ8 ushr 8) and 0xFF).toByte())
-            // Set master (0) and L/R (1,2)
-            for (ch in 0..2) {
-                conn.controlTransfer(0x21, 0x01, (0x02 shl 8) or ch, wIndex, buf, 2, 150)
+            if (lastAppliedHwVolQ8 != targetQ8) {
+                val buf = byteArrayOf((targetQ8 and 0xFF).toByte(), ((targetQ8 ushr 8) and 0xFF).toByte())
+                // Set master (0) and L/R (1,2)
+                for (ch in 0..2) {
+                    conn.controlTransfer(0x21, 0x01, (0x02 shl 8) or ch, wIndex, buf, 2, 150)
+                }
+                lastAppliedHwVolQ8 = targetQ8
             }
             // Keep native software gain at 1.0 (bit-exact!) when hardware DAC volume is active
             if (handle != 0L) UacNative.nativeSetSoftwareGain(handle, 1.0f)

@@ -290,6 +290,7 @@ object UsbExclusive {
         lastTrackEncoding = pcmEncoding
         lastTrackChannels = channelCount.coerceIn(1, 2)
         val app = context.applicationContext
+        if (UsbDacController.isAttached) return
         if (Build.VERSION.SDK_INT < 34 || !Prefs(app).usbExclusiveEnabled) return
         synchronized(lock) {
             pendingFormatSync?.let { mainHandler.removeCallbacks(it) }

@@ -147,7 +147,48 @@
 .ph-prog { margin-top: auto; padding-top: 10px; }
 .ph-track { position: relative; height: 4px; border-radius: 4px; background: rgba(255, 255, 255, .62); }
 .ph-track i { position: absolute; inset: 0; border-radius: 4px; background: var(--text-dim); transform-origin: left; transform: scaleX(0); }
-.ph-track b { position: absolute; top: 50%; width: 11px; height: 11px; border-radius: 50%; background: var(--text-dim); transform: translate(-50%, -50%); box-shadow: 0 1px 4px rgba(0, 0, 0, .22); }
+.ph-track b { position: absolute; top: 50%; width: 11px; height: 11px; border-radius: 50%; background: var(--text-dim); transform: translate(-50%, -50%); box-shadow: 0 1px 4px rgba(0, 0, 0, .22); z-index: 2; }
+.ph-pglow { position: absolute; top: 50%; left: 0; width: 0; height: 0; pointer-events: none; z-index: 3; }
+.ph-track[data-pglow="off"] .ph-pglow { display: none; }
+.ph-track[data-pglow="plasma"] .ph-pglow::before {
+  content: ""; position: absolute; left: -24px; top: -11px; width: 48px; height: 22px; border-radius: 50%;
+  background: radial-gradient(circle, rgba(255,255,255,.95) 0%, color-mix(in srgb, var(--drop, #5b8def) 65%, #fff) 42%, transparent 74%);
+  filter: blur(2px); animation: pgPulse 2.4s ease-in-out infinite;
+}
+.ph-track[data-pglow="plasma"] .ph-pglow em {
+  position: absolute; left: -18px; top: -10px; width: 36px; height: 20px; display: block;
+  background:
+    radial-gradient(circle at 18% 30%, #fff 0 1.4px, transparent 2.4px),
+    radial-gradient(circle at 38% 78%, rgba(255,255,255,.9) 0 1.2px, transparent 2.2px),
+    radial-gradient(circle at 62% 20%, #fff 0 1.5px, transparent 2.5px),
+    radial-gradient(circle at 82% 70%, rgba(255,255,255,.85) 0 1.1px, transparent 2px);
+  animation: pgTwinkle 1.8s ease-in-out infinite alternate;
+}
+.ph-track[data-pglow="starlight"] .ph-pglow::before {
+  content: ""; position: absolute; left: -34px; top: -4px; width: 42px; height: 8px; border-radius: 99px;
+  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--drop, #5b8def) 75%, #fff), #fff);
+  filter: blur(1.5px);
+}
+.ph-track[data-pglow="starlight"] .ph-pglow em {
+  position: absolute; left: -9px; top: -9px; width: 18px; height: 18px; display: block;
+  background:
+    linear-gradient(90deg, transparent 42%, #fff 50%, transparent 58%),
+    linear-gradient(0deg, transparent 42%, #fff 50%, transparent 58%);
+  filter: drop-shadow(0 0 4px #fff); animation: pgPulse 1.6s ease-in-out infinite;
+}
+.ph-track[data-pglow="mach"] .ph-pglow::before {
+  content: ""; position: absolute; left: -44px; top: -7px; width: 52px; height: 14px;
+  clip-path: polygon(0 50%, 100% 0, 100% 100%);
+  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--drop, #5b8def) 70%, #fff) 65%, #fff);
+  filter: blur(1.5px);
+}
+.ph-track[data-pglow="mach"] .ph-pglow em {
+  position: absolute; left: -6px; top: -6px; width: 12px; height: 12px; border-radius: 50%; display: block;
+  background: radial-gradient(circle, #fff 0%, var(--drop, #5b8def) 70%, transparent 100%);
+  box-shadow: 0 0 10px #fff;
+}
+@keyframes pgPulse { 0%, 100% { transform: scale(.9); opacity: .82; } 50% { transform: scale(1.12); opacity: 1; } }
+@keyframes pgTwinkle { 0% { opacity: .45; transform: translateY(-1px); } 100% { opacity: 1; transform: translateY(1px); } }
 .ph-times { display: flex; justify-content: space-between; font-size: 9.5px; color: rgba(28, 29, 33, .55); margin-top: 5px; font-variant-numeric: tabular-nums; }
 
 .ph-ctrl { display: flex; align-items: center; justify-content: space-between; padding: 6px 4px 4px; }
@@ -708,6 +749,94 @@ html.wall-lock, html.wall-lock body { overflow: hidden; }
 .changelog summary { display: flex; justify-content: space-between; cursor: pointer; list-style: none; font-size: 16px; }
 .changelog summary span { font-size: 13px; color: var(--text-dim); font-family: var(--font-mono); }
 .changelog ul { margin: 14px 0 0; padding-left: 18px; display: grid; gap: 6px; font-size: 14.5px; color: var(--text-dim); }
+
+/* ---------- v2.6.1 新增：真机实景画廊 & 新歌词样式 & UAC 卡片 ---------- */
+.sc-tabs { margin: 0 auto 24px; }
+.showcase-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 18px;
+}
+.shot-card {
+  appearance: none; border: 0; padding: 10px; border-radius: 22px; text-align: left;
+  display: flex; flex-direction: column; gap: 10px; cursor: pointer;
+  background: rgba(255, 255, 255, .52); box-shadow: var(--glass-stroke);
+  transition: transform .26s cubic-bezier(.22, 1, .36, 1), box-shadow .26s ease;
+}
+.shot-card[hidden] { display: none; }
+.shot-card:hover { transform: translateY(-4px); box-shadow: 0 18px 36px -18px rgba(20, 24, 34, .28), var(--glass-stroke); }
+.shot-card img {
+  width: 100%; aspect-ratio: 9 / 16; object-fit: cover; object-position: top center;
+  border-radius: 14px; display: block; background: rgba(0, 0, 0, .06);
+}
+.shot-cap { display: flex; flex-direction: column; gap: 2px; padding: 0 4px 4px; }
+.shot-cap b { font-size: 14.5px; color: var(--text); font-weight: 650; }
+.shot-cap small { font-size: 12.5px; color: var(--text-dim); line-height: 1.4; }
+.shot-modal-card { max-width: min(92vw, 480px); padding: 16px; }
+.shot-modal-card img { width: auto; max-width: 100%; max-height: 78vh; height: auto; object-fit: contain; border-radius: 16px; margin: 0 auto; display: block; }
+
+/* 7 种全屏歌词新增样式（宣纸诗笺 / 动态海报声纹 / 透明彩胶唱机 / 镜湖水波空间） */
+.ly-ink { background: linear-gradient(180deg, #F6F1E5 0%, #ECE4D2 100%); color: #2B2A27; }
+.ly-ink .ly-line span { font-family: "Songti SC", "Noto Serif SC", Georgia, serif; letter-spacing: .04em; }
+.ly-ink .ly-line.cur span { color: #1E3A34; }
+.ly-ink-mt {
+  position: absolute; inset: auto 0 0 0; height: 34%; pointer-events: none;
+  background:
+    radial-gradient(60% 90% at 22% 100%, rgba(128, 134, 122, .22), transparent 72%),
+    radial-gradient(55% 95% at 78% 100%, rgba(92, 110, 102, .26), transparent 70%);
+}
+.ly-ink-seal {
+  position: absolute; right: 24px; bottom: 22px; width: 34px; height: 34px; border-radius: 6px;
+  background: #A9382E; color: #F7EFE2; font-size: 12px; font-weight: 700; letter-spacing: 1px;
+  display: grid; place-items: center; transform: rotate(-6deg); opacity: .88; pointer-events: none;
+}
+.ly-poster .ly-line, .ly-crystal .ly-line { left: 8%; text-align: left; max-width: 68%; }
+.ly-poster .ly-line.cur span { font-size: clamp(22px, 3.2vw, 34px); font-weight: 800; letter-spacing: -.01em; }
+.ly-poster-bars {
+  position: absolute; right: 24px; top: 18%; bottom: 18%; display: flex; flex-direction: column;
+  justify-content: space-between; align-items: flex-end; pointer-events: none; opacity: .55;
+}
+.ly-poster-bars i {
+  display: block; height: 3px; border-radius: 99px; background: currentColor;
+  width: calc(10px + 28px * abs(sin(var(--i) * 0.65)));
+  animation: pgPulse 2.2s ease-in-out calc(var(--i) * -0.11s) infinite;
+}
+.ly-crystal { overflow: hidden; }
+.ly-crystal .ly-crystal {
+  position: absolute; right: -56px; top: -28px; width: 230px; height: 230px; border-radius: 50%;
+  background: radial-gradient(circle, rgba(255,255,255,.55) 0 22%, rgba(255,255,255,.16) 23% 70%, rgba(255,255,255,.32) 100%);
+  border: 1.5px solid rgba(255,255,255,.45); box-shadow: inset 0 0 24px rgba(255,255,255,.35);
+  pointer-events: none; animation: spin 16s linear infinite;
+}
+.ly-crystal .ly-crystal i {
+  position: absolute; inset: 32%; border-radius: 50%;
+  background: linear-gradient(135deg, var(--accent), color-mix(in srgb, var(--accent) 45%, #fff));
+  box-shadow: inset 0 0 0 8px rgba(255,255,255,.28);
+}
+.ly-crystal .ly-arm {
+  position: absolute; right: 18px; top: 38px; width: 3px; height: 112px; border-radius: 4px;
+  background: rgba(255,255,255,.78); box-shadow: 0 0 10px rgba(255,255,255,.5); pointer-events: none;
+}
+.ly-lake-horizon {
+  position: absolute; inset: 58% 0 0 0; pointer-events: none;
+  background: linear-gradient(180deg, rgba(255,255,255,.26) 0%, rgba(255,255,255,.04) 40%, rgba(0,0,0,.06) 100%);
+  border-top: 1px solid rgba(255,255,255,.45);
+}
+.ly-lake-horizon i {
+  display: block; height: 1px; margin: 14px auto 0; width: 64%; opacity: .38;
+  background: linear-gradient(90deg, transparent, currentColor, transparent);
+  animation: pgPulse 3s ease-in-out infinite;
+}
+.ly-lake-horizon i:nth-child(2) { width: 46%; animation-delay: -.9s; }
+.ly-lake-horizon i:nth-child(3) { width: 32%; animation-delay: -1.8s; }
+
+/* 音效工作室 3 卡布局 */
+.studio-foot-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.sf-uac { border: 1px solid color-mix(in srgb, var(--accent) 26%, transparent); }
+@media (max-width: 900px) {
+  .studio-foot-3 { grid-template-columns: 1fr; }
+  .showcase-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+}
 
 #foot { border-top: 1px solid var(--line); padding: 48px 0 120px; font-size: 13.5px; color: var(--text-dim); }
 .foot-grid { display: grid; gap: 16px; }

@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>山水有清音 · Sonance — 干净的 Android 本地音乐播放器</title>
-  <meta name="description" content="山水有清音（Sonance）是一个干净的 Android 本地音乐播放器：界面只留曲库与播放，封面晕染、水滴播放键、五种全屏歌词、律动可视化、封面墙、3D 黑胶唱机、10 段音效工作室，能力都收在深处。免费开源，MIT 协议。">
+  <meta name="description" content="山水有清音（Sonance）是一个干净的 Android 本地音乐播放器：界面只留曲库与播放，宣纸诗画、封面晕染、液态能量进度条流光、七种全屏歌词、水墨山峦与古琴墨丝律动、3D 黑胶唱机、20 套胆机/蝰蛇音效与免 Root USB DAC 独占直驱，能力都收在深处。免费开源，MIT 协议。">
   <meta name="theme-color" content="#F5F6F8">
   <meta property="og:type" content="website">
   <meta property="og:title" content="山水有清音 · Sonance">
@@ -16,7 +16,7 @@
   <link rel="stylesheet" href="css/base.css">
   <link rel="stylesheet" href="css/sections.css">
   <script type="application/ld+json">
-  {"@context":"https://schema.org","@type":"SoftwareApplication","name":"山水有清音 Sonance","alternateName":"Sonance","operatingSystem":"Android 7.0+","applicationCategory":"MultimediaApplication","softwareVersion":"2.5","offers":{"@type":"Offer","price":"0","priceCurrency":"CNY"},"license":"https://opensource.org/licenses/MIT"}
+  {"@context":"https://schema.org","@type":"SoftwareApplication","name":"山水有清音 Sonance","alternateName":"Sonance","operatingSystem":"Android 7.0+","applicationCategory":"MultimediaApplication","softwareVersion":"2.6.1","offers":{"@type":"Offer","price":"0","priceCurrency":"CNY"},"license":"https://opensource.org/licenses/MIT"}
   </script>
 </head>
 <body>
@@ -29,7 +29,7 @@
   <header id="nav">
     <a class="brand" href="#hero" aria-label="山水有清音 首页"><span class="brand-ic" id="brandIc"></span><span class="brand-name">山水有清音</span></a>
     <nav class="seg nav-seg" aria-label="主导航">
-      <a href="#player">功能</a><a href="#skins">皮肤</a><a href="#download">下载</a><a href="#community">交流赞赏</a>
+      <a href="#player">功能</a><a href="#showcase">实景</a><a href="#skins">皮肤</a><a href="#download">下载</a><a href="#community">交流赞赏</a>
     </nav>
     <div class="nav-right">
       <button type="button" id="bgmBtn" class="bgm-btn" aria-label="背景音乐：星轨（原创氛围曲）" title="背景音乐：星轨（点击播放/暂停）" aria-pressed="false"><span class="bgm-bars" aria-hidden="true"><i></i><i></i><i></i></span><span class="bgm-lbl">星轨</span></button>
@@ -46,19 +46,20 @@
     <section id="hero" class="sec hero" data-cover="sunset" data-title="山水有清音" data-sub="Sonance · 序曲">
       <div class="wrap hero-grid">
         <div class="hero-copy">
-          <p class="eyebrow" data-reveal>ANDROID 本地音乐播放器 · v<span data-cfg="version">2.5</span></p>
+          <p class="eyebrow" data-reveal>ANDROID 本地音乐播放器 · v<span data-cfg="version">2.6.1</span></p>
           <h1 class="hero-title" data-reveal>山水有清音</h1>
           <p class="hero-en" data-reveal>Sonance</p>
           <blockquote class="hero-quote" data-reveal>非必丝与竹，山水有清音。<cite>—— 左思《招隐诗》</cite></blockquote>
           <p class="hero-lead" data-reveal>界面只留曲库和播放，其余的能力都收在深处。<br>颜色从封面里来，换一首歌，整块屏幕跟着换一种心情。</p>
           <div class="hero-cta" data-reveal>
-            <a class="cta-main" data-cfg="quarkUrl" href="https://pan.quark.cn/s/f5e9b71419b3" target="_blank" rel="noopener noreferrer">
+            <a class="cta-main" data-cfg="quarkUrl" href="https://pan.quark.cn/s/336d260cb1b6" target="_blank" rel="noopener noreferrer">
               <s-drop ambient><i data-ic="download"></i></s-drop>
-              <span><b>夸克网盘下载</b><small>v<span data-cfg="version">2.5</span> · Android 7.0+</small></span>
+              <span><b>夸克网盘下载</b><small>v<span data-cfg="version">2.6.1</span> · Android 7.0+</small></span>
             </a>
+            <a class="btn-glass" data-cfg="githubReleaseUrl" href="https://github.com/gxslcl/Sonance/releases/download/v2.6.1/%E5%B1%B1%E6%B0%B4%E6%9C%89%E6%B8%85%E9%9F%B3-v2.6.1-release.apk" target="_blank" rel="noopener noreferrer"><i data-ic="github"></i>GitHub 直链 APK</a>
             <button type="button" class="btn-glass" data-copy="quark"><i data-ic="copy"></i>复制下载口令</button>
           </div>
-          <ul class="hero-meta" data-reveal><li>Android 7.0+</li><li>免费开源 · MIT</li><li>无广告 · 无追踪</li></ul>
+          <ul class="hero-meta" data-reveal><li>Android 7.0+ · 双架构</li><li>免费开源 · MIT</li><li>无广告 · 免 Root USB DAC</li></ul>
           <div class="hero-comm" data-reveal>
             <button type="button" class="pill-mini" data-copy="qq"><i data-ic="chat"></i>QQ 交流群：<b>1129486853</b><span>复制</span></button>
             <a class="pill-mini accent" href="#community"><i data-ic="heart"></i>扫码入群 / 赞赏支持 ↓</a>
@@ -133,6 +134,13 @@
               </label>
             </div>
             <div class="ctrl-group">
+              <h3>进度条流光（v2.6.1 新增）</h3>
+              <div class="seg seg-wrap" id="progGlowSeg" role="radiogroup" aria-label="进度条流光风格">
+                <button type="button" data-v="plasma" class="on">液态能量</button><button type="button" data-v="starlight">星芒极光</button><button type="button" data-v="mach">音速光锥</button><button type="button" data-v="off">关闭</button>
+              </div>
+              <p class="ctrl-hint" id="progGlowHint">液态能量（默认）：柔光能量触点 + 8 颗浅色自发光星尘微粒，顺滑跟手</p>
+            </div>
+            <div class="ctrl-group">
               <h3>切歌动效</h3>
               <div class="seg seg-wrap" id="motionSeg" role="radiogroup" aria-label="切歌动效">
                 <button type="button" data-v="slide" class="on">丝滑横推</button><button type="button" data-v="depth">景深叠切</button><button type="button" data-v="tilt">3D 轻掀</button><button type="button" data-v="dissolve">焦点溶切</button>
@@ -157,31 +165,112 @@
           </article>
           <article class="card glass mc" data-reveal>
             <div class="mc-visual"><span class="hires-badge big"><b>Hi·Res</b><small>AUDIO</small></span></div>
-            <h3>Hi·Res 金标</h3>
-            <p>按音频流的真实采样率、位深、码率和容器判定，不看文件后缀。可以关掉，也可以换尺寸。</p>
+            <h3>Hi·Res 金标 &amp; USB DAC 徽标</h3>
+            <p>按音频流真实采样率、位深、码率分级判定，连接 USB DAC 独占直驱时自动点亮专属硬件徽标。</p>
           </article>
           <article class="card glass mc" data-reveal>
             <div class="mc-visual gesture">
               <span class="g-arrow v"><i data-ic="chevronDown"></i></span><span class="g-dot"></span><span class="g-arrow h"><i data-ic="next"></i></span>
             </div>
-            <h3>顺手的手势</h3>
-            <p>上下滑换晕染方式，左右滑切到歌词或律动柱。单击封面看整块歌词，双击换晕染，长按换封面。</p>
+            <h3>顺手手势 · A-B 循环 · 宣纸诗画</h3>
+            <p>上下滑换晕染，左右滑切歌词与律动；支持经典黑胶无缝续转、A-B 区间复读，以及「宣纸诗画」长按印章导出明信片。</p>
           </article>
         </div>
       </div>
     </section>
 
-    <!-- 03 · 五种歌词 -->
-    <section id="lyrics" class="sec" data-cover="halftone" data-title="五种歌词" data-sub="Track 03 · 逐字高亮，也能浮在桌面上">
+    <!-- 02.5 · 真机实景画廊 -->
+    <section id="showcase" class="sec" data-cover="mint" data-title="真机实景" data-sub="Track 02.5 · v2.6.1 真机实拍与宣纸国风">
+      <div class="wrap">
+        <header class="sec-head" data-reveal>
+          <span class="sec-no">实景</span>
+          <h2>真机实拍 · 东方意境与发烧实力</h2>
+          <p>所有界面均来自 v2.6.1 真实运行截图与国风实拍。点击任意卡片可放大查看细节。</p>
+        </header>
+        <div class="seg seg-wrap sc-tabs" id="showcaseTabs" role="tablist" aria-label="真机实景分类" data-reveal>
+          <button type="button" data-cat="all" class="on" aria-selected="true">全部精选</button>
+          <button type="button" data-cat="ink">宣纸国风</button>
+          <button type="button" data-cat="player">播放与流光</button>
+          <button type="button" data-cat="lyrics">现代歌词</button>
+          <button type="button" data-cat="audio">律动与音效</button>
+          <button type="button" data-cat="more">大屏与定制</button>
+        </div>
+        <div class="showcase-grid" id="showcaseGrid" data-reveal>
+          <button type="button" class="shot-card glass shot-zoom" data-cat="player" data-shot="img/showcase/player-vinyl-uac.webp" data-shot-title="经典旋转黑胶 · USB DAC 独占直驱 · 液态能量进度条流光">
+            <img src="img/showcase/player-vinyl-uac.webp" alt="经典旋转黑胶与液态能量流光" loading="lazy">
+            <span class="shot-cap"><b>黑胶续转 · 液态流光</b><small>USB DAC 独占徽标 + 水滴键</small></span>
+          </button>
+          <button type="button" class="shot-card glass shot-zoom" data-cat="player" data-shot="img/showcase/player-sleeve-uac.webp" data-shot-title="沉浸出鞘黑胶 · USB DAC 独占 · 封面下三行歌词与液态流光">
+            <img src="img/showcase/player-sleeve-uac.webp" alt="沉浸黑胶与封面下歌词" loading="lazy">
+            <span class="shot-cap"><b>沉浸播放 · 液态流光</b><small>三行歌词 + A-B 区间复读</small></span>
+          </button>
+          <button type="button" class="shot-card glass shot-zoom" data-cat="ink" data-shot="img/showcase/poster-ink-play.webp" data-shot-title="清昼 · 宣纸清音沉浸播放页与水墨波浪底栏">
+            <img src="img/showcase/poster-ink-play.webp" alt="清昼宣纸清音播放页" loading="lazy">
+            <span class="shot-cap"><b>清昼 · 宣纸清音</b><small>宣纸肌理 + 水墨波浪底栏</small></span>
+          </button>
+          <button type="button" class="shot-card glass shot-zoom" data-cat="ink" data-shot="img/showcase/ink-postcard.webp" data-shot-title="长按宣纸印章导出「一纸诗笺」歌词明信片">
+            <img src="img/showcase/ink-postcard.webp" alt="一纸诗笺歌词明信片" loading="lazy">
+            <span class="shot-cap"><b>一纸诗笺 · 导出明信片</b><small>长按清音朱印一键存相册</small></span>
+          </button>
+          <button type="button" class="shot-card glass shot-zoom" data-cat="lyrics" data-shot="img/showcase/lyrics-poster.webp" data-shot-title="全屏歌词 · 动态海报声纹（右侧雕塑声纹带）">
+            <img src="img/showcase/lyrics-poster.webp" alt="动态海报声纹全屏歌词" loading="lazy">
+            <span class="shot-cap"><b>动态海报声纹</b><small>2× 海报字重 + 雕塑声纹带</small></span>
+          </button>
+          <button type="button" class="shot-card glass shot-zoom" data-cat="lyrics" data-shot="img/showcase/lyrics-crystal.webp" data-shot-title="全屏歌词 · 透明彩胶唱机（右上水晶彩胶 + 线性唱臂）">
+            <img src="img/showcase/lyrics-crystal.webp" alt="透明彩胶唱机全屏歌词" loading="lazy">
+            <span class="shot-cap"><b>透明彩胶唱机</b><small>水晶彩胶 + SIDE A 刻印</small></span>
+          </button>
+          <button type="button" class="shot-card glass shot-zoom" data-cat="lyrics" data-shot="img/showcase/lyrics-vinyl.webp" data-shot-title="全屏歌词 · 黑胶环形声轨（升级光学唱针与逐字高亮）">
+            <img src="img/showcase/lyrics-vinyl.webp" alt="黑胶环形声轨全屏歌词" loading="lazy">
+            <span class="shot-cap"><b>黑胶环形声轨</b><small>真实旋转中标 + 逐字高亮</small></span>
+          </button>
+          <button type="button" class="shot-card glass shot-zoom" data-cat="lyrics" data-shot="img/showcase/lyrics-settings.webp" data-shot-title="歌词外观设置 · 实时预览卡片与 7 种风格切换">
+            <img src="img/showcase/lyrics-settings.webp" alt="歌词设置与7种风格预览" loading="lazy">
+            <span class="shot-cap"><b>歌词设置 · 实时预览</b><small>7 种风格 + 液态玻璃背景</small></span>
+          </button>
+          <button type="button" class="shot-card glass shot-zoom" data-cat="ink" data-shot="img/showcase/poster-viz-mountain.webp" data-shot-title="东方意境律动 · 水墨山峦（实时 FFT 120Hz 顺滑）">
+            <img src="img/showcase/poster-viz-mountain.webp" alt="水墨山峦实时律动" loading="lazy">
+            <span class="shot-cap"><b>意境律动 · 水墨山峦</b><small>多层墨峰随 FFT 实时起伏</small></span>
+          </button>
+          <button type="button" class="shot-card glass shot-zoom" data-cat="ink" data-shot="img/showcase/poster-viz-guqin.webp" data-shot-title="东方意境律动 · 古琴墨丝（七弦共振朱砂点徽）">
+            <img src="img/showcase/poster-viz-guqin.webp" alt="古琴墨丝七弦律动" loading="lazy">
+            <span class="shot-cap"><b>意境律动 · 古琴墨丝</b><small>七弦拨动共振 + 朱砂点徽</small></span>
+          </button>
+          <button type="button" class="shot-card glass shot-zoom" data-cat="audio" data-shot="img/showcase/viz-120fps.webp" data-shot-title="律动可视化 · 120Hz 原生高刷 48 柱琥珀金直立柱">
+            <img src="img/showcase/viz-120fps.webp" alt="120Hz直立柱律动" loading="lazy">
+            <span class="shot-cap"><b>120Hz 原生高刷律动</b><small>48 柱琥珀金 · 暂停自动 0fps</small></span>
+          </button>
+          <button type="button" class="shot-card glass shot-zoom" data-cat="audio" data-shot="img/showcase/eq-aurora-uac.webp" data-shot-title="音效工作室 · 极光舱 + UAC2 硬件独占直驱（44.1kHz / 32bit）">
+            <img src="img/showcase/eq-aurora-uac.webp" alt="音效工作室极光舱与UAC2硬件独占" loading="lazy">
+            <span class="shot-cap"><b>极光舱 · UAC2 独占</b><small>免 Root 直驱 + 64-bit DSP</small></span>
+          </button>
+          <button type="button" class="shot-card glass shot-zoom" data-cat="audio" data-shot="img/showcase/eq-master-viper.webp" data-shot-title="音效工作室 · 大师廊（蝰蛇超重低音 LR4 零浑浊 + 20 套预设）">
+            <img src="img/showcase/eq-master-viper.webp" alt="音效工作室大师廊与蝰蛇低音" loading="lazy">
+            <span class="shot-cap"><b>大师廊 · 胆机与蝰蛇</b><small>20 套预设 + 按住 A/B 对比</small></span>
+          </button>
+          <button type="button" class="shot-card glass shot-zoom" data-cat="more" data-shot="img/showcase/poster-tablet-dual.webp" data-shot-title="平板横屏大屏 · 原生三栏曲库与宣纸诗画双栏无缝歌词">
+            <img src="img/showcase/poster-tablet-dual.webp" alt="平板三栏曲库与宣纸诗画双栏" loading="lazy">
+            <span class="shot-cap"><b>平板大屏 · 三栏与双栏</b><small>宣纸诗画左封面右歌词</small></span>
+          </button>
+          <button type="button" class="shot-card glass shot-zoom" data-cat="more" data-shot="img/showcase/poster-skins-icons.webp" data-shot-title="极客自定义 · 33 套主题皮肤（含宣纸国风）× 53 款独立桌面图标">
+            <img src="img/showcase/poster-skins-icons.webp" alt="33套皮肤与53款桌面图标" loading="lazy">
+            <span class="shot-cap"><b>33 套皮肤 × 53 款图标</b><small>生宣素笺 / 磁青洒金免重装秒切</small></span>
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- 03 · 七种全屏歌词 -->
+    <section id="lyrics" class="sec" data-cover="halftone" data-title="七种歌词" data-sub="Track 03 · 逐字高亮，也能浮在桌面上">
       <div class="wrap">
         <header class="sec-head" data-reveal>
           <span class="sec-no">03</span>
-          <h2>五种全屏歌词</h2>
-          <p>经典列表之外，还有竖排、流体景深、黑胶环形声轨和 3D 星廊。支持 TTML / Apple Music 逐字歌词，内嵌翻译一起显示。</p>
+          <h2>七种全屏歌词</h2>
+          <p>除经典与竖排外，全新升级「宣纸诗笺」「动态海报声纹」「透明彩胶唱机」「镜湖水波空间」与光学唱针版「黑胶环形声轨」。支持 TTML / Apple Music 逐字歌词与内嵌翻译。</p>
         </header>
         <div class="ly-wrap" data-reveal>
           <div class="seg seg-wrap ly-tabs" id="lyTabs" role="tablist" aria-label="歌词风格">
-            <button type="button" data-style="classic" class="on">经典</button><button type="button" data-style="vertical">竖屏歌词</button><button type="button" data-style="fluid">流体声波景深</button><button type="button" data-style="vinyl">黑胶环形声轨</button><button type="button" data-style="spatial">3D 深空星廊</button>
+            <button type="button" data-style="classic" class="on">经典</button><button type="button" data-style="vertical">竖屏歌词</button><button type="button" data-style="ink">宣纸诗笺</button><button type="button" data-style="vinyl">黑胶环形声轨</button><button type="button" data-style="poster">动态海报声纹</button><button type="button" data-style="crystal">透明彩胶唱机</button><button type="button" data-style="lake">镜湖水波空间</button>
           </div>
           <div class="ly-stage glass" id="lyStage" aria-live="off"></div>
           <p class="ly-note">示例歌词为本站原创文字，仅用于演示排版。</p>
@@ -197,7 +286,7 @@
             <li><b>来源有先后</b>手动导入 &gt; 内嵌 &gt; 本地缓存 &gt; 在线补全，在线补全带时长校验，避开同名不同版本。</li>
             <li><b>繁转简只改显示</b>缓存里保留原文，切回来不丢字。</li>
             <li><b>自动避开撞色</b>按每行在屏幕上的位置取背景色，把歌词明度调到刚好看得清。</li>
-            <li><b>桌面悬浮歌词</b>三种背景、自由拖动、锁定后手势完全穿透。</li>
+            <li><b>桌面悬浮歌词（v2.6.1 全面升级）</b>全新逐字舞台与封面取色适配，三种背景、自由拖动、迷你播控，锁定后手势完全穿透。</li>
           </ul>
         </div>
       </div>
@@ -220,9 +309,9 @@
           <div class="viz-meta"><span id="vizHz">-- Hz</span><span>当前屏幕刷新率 · 衰减速度与帧率无关</span></div>
         </div>
         <div class="viz-facts">
-          <div class="fact" data-reveal><b>解析解</b><span>物理衰减直接用公式算，不靠逐帧累加。60Hz 和 120Hz 屏幕上落下的速度一样。</span></div>
-          <div class="fact" data-reveal><b>3 种样式</b><span>直立柱、镜像柱、波形。颜色可以跟随皮肤，也可以单独选。</span></div>
-          <div class="fact" data-reveal><b>不需要录音权限</b><span>读的是本应用自己的音频会话，App 不会去听你的麦克风。</span></div>
+          <div class="fact" data-reveal><b>120fps 解析解</b><span>解除 60fps 限帧，播放态原生 90/120Hz 丝滑 VSync，暂停或退后台自动 0fps 零耗电。</span></div>
+          <div class="fact" data-reveal><b>6 种样式 · 含东方意境</b><span>直立柱、镜像柱、波形之外，更有「水墨山峦」「古琴墨丝」「青绿墨韵」三套国风意境可视化。</span></div>
+          <div class="fact" data-reveal><b>不需要录音权限</b><span>在 64-bit EQ 之后读取本应用自己的音频会话，所听即所见，App 不会碰你的麦克风。</span></div>
         </div>
       </div>
     </section>
@@ -280,12 +369,12 @@
     </section>
 
     <!-- 07 · 音效工作室 -->
-    <section id="studio" class="sec" data-cover="rings" data-title="音效工作室" data-sub="Track 07 · 10 段 EQ 与 13 套预设">
+    <section id="studio" class="sec" data-cover="rings" data-title="音效工作室" data-sub="Track 07 · 10 段 EQ · 20 套预设 · UAC2 独占">
       <div class="wrap">
         <header class="sec-head" data-reveal>
           <span class="sec-no">07</span>
-          <h2>音效工作室</h2>
-          <p>64 位双精度 biquad 的 10 段均衡器，不走系统 AudioEffect，在一些会拒绝它的机型上也能用。13 套预设按耳机、外放、空间分类。</p>
+          <h2>音效工作室 &amp; USB DAC 直驱</h2>
+          <p>64 位双精度 10 段均衡器 + 20 套音色预设（含 300B / KT88 电子管胆机与蝰蛇超重低音），配「大师廊 / 极光舱 / 曜金阁」三套旗舰动效视觉与按住 A/B 瞬时对比。</p>
         </header>
         <div class="studio glass" id="studioPanel" data-reveal>
           <div class="studio-tabs seg" role="tablist">
@@ -317,15 +406,20 @@
                   <text x="20" y="194" class="kara-ax">20 Hz</text><text x="560" y="194" class="kara-ax">20 kHz</text>
                 </svg>
                 <div class="kara-side">
-                  <h3>频带限制的中置消除</h3>
-                  <p>只在人声所在的 160 Hz 到 4.8 kHz 之间做中置消除，低频的鼓和贝斯原样保留，单声道歌曲也不会被消成静音。</p>
+                  <h3>LR4 三频段伴奏消音与升降调</h3>
+                  <p>相位对齐 LR4 三频段 + 自适应中置人声置信度门控，支持 0–100% 消除强度与 ±6 半音实时升降调，低频鼓点与贝斯原样保留。</p>
                   <label class="switch"><input type="checkbox" id="karaOn"><span></span>开启伴奏消音</label>
                 </div>
               </div>
             </div>
           </div>
         </div>
-        <div class="studio-foot">
+        <div class="studio-foot studio-foot-3">
+          <div class="card glass sf sf-uac" data-reveal>
+            <h3><i data-ic="usb"></i>免 Root USB DAC 硬件独占直驱</h3>
+            <p>纯 C11 用户态 UAC 1.0 / 2.0 同步传输引擎，绕过系统混音器同时保留完整 64-bit EQ / 胆机 / 蝰蛇 DSP 链路；与系统音频焦点解耦，刷视频互不打断，拔出即停。</p>
+            <div class="chips"><span>UAC 1.0 / 2.0</span><span>免 Root / Shizuku</span><span>32bit 直出</span><span>焦点解耦</span></div>
+          </div>
           <div class="card glass sf" data-reveal>
             <h3><i data-ic="speaker"></i>接入系统音效</h3>
             <p>把播放会话交给系统音效链，厂商面板可以直接拉起。</p>
@@ -334,7 +428,7 @@
           <div class="card glass sf" data-reveal>
             <h3><i data-ic="headphone"></i>按输出设备记住音色</h3>
             <p>插上耳机、连上蓝牙或接上 USB DAC 时，自动切到你上次给它调的那套（默认关闭）。</p>
-            <div class="chips"><span>外放</span><span>平板</span><span>有线</span><span>蓝牙</span><span>USB</span></div>
+            <div class="chips"><span>外放</span><span>平板</span><span>有线</span><span>蓝牙</span><span>USB DAC</span></div>
           </div>
         </div>
       </div>
@@ -367,7 +461,7 @@
           <div class="feat-grid">
             <article class="feat" data-reveal><i data-ic="scan"></i><h3>四层扫描</h3><p>MediaStore、Files 表补漏、磁盘直扫、外置盘授权目录，再用文件头确认一次。</p></article>
             <article class="feat" data-reveal><i data-ic="usb"></i><h3>车机 / U 盘</h3><p>自动探测车机挂载点，勾选即可扫描；拔盘时静默跳过。</p></article>
-            <article class="feat" data-reveal><i data-ic="open"></i><h3>从文件管理器打开</h3><p>“打开方式”选它就能播，优先认出曲库里已有的那首。</p></article>
+            <article class="feat" data-reveal><i data-ic="open"></i><h3>全格式软解与 DSD</h3><p>内置裁剪版音频 FFmpeg + 纯 Kotlin DSD 引擎，通吃 FLAC / ALAC / DSD64-256 / TrueHD / DTS，读取同目录歌词与封面。</p></article>
             <article class="feat" data-reveal><i data-ic="tag"></i><h3>标签写回</h3><p>mp3 · m4a · aac · flac · ogg · opus · wav · aiff · dsf，按各自规范改写，先改副本再写回。</p></article>
             <article class="feat" data-reveal><i data-ic="info"></i><h3>歌曲信息</h3><p>真实的采样率、位深、码率和声道。读不到就写“未知”。</p></article>
             <article class="feat" data-reveal><i data-ic="shuffle"></i><h3>聪明的随机</h3><p>一轮不重复，少听的优先，同一位歌手、同一张专辑的歌会被打散。</p></article>
@@ -382,7 +476,7 @@
         <header class="sec-head" data-reveal>
           <span class="sec-no">09</span>
           <h2>不止在播放页里</h2>
-          <p>投到音箱和电视上，放在桌面上，浮在别的应用上面。</p>
+          <p>投到音箱和电视上，平板三栏大屏与 TV 遥控器方向键全适配，浮在桌面上随时看词。</p>
         </header>
         <div class="conn-grid">
           <article class="card glass conn dlna" data-reveal>
@@ -391,8 +485,8 @@
               <span class="node n1"><i data-ic="tv"></i></span><span class="node n2"><i data-ic="speaker"></i></span><span class="node n3"><i data-ic="nas"></i></span>
               <svg viewBox="0 0 300 160" class="dlna-lines"><path d="M150 80 L50 30"/><path d="M150 80 L250 30"/><path d="M150 80 L150 145"/></svg>
             </div>
-            <h3>D-LAN 投屏与局域网曲库</h3>
-            <p>浏览 NAS 或电脑上的共享目录直接播放，也能投到音箱、电视并远程控制。纯 Kotlin 实现，不暴露你的目录。</p>
+            <h3>D-LAN 投屏 · 平板双栏 · TV 遥控</h3>
+            <p>浏览 NAS 或电脑共享目录直连播放并投屏；支持平板三栏曲库 / 宣纸双栏播放，以及电视遥控器（D-Pad）方向键焦点高亮与大屏自适应多列。</p>
           </article>
           <article class="card glass conn widgets" data-reveal>
             <div class="wg-vis" aria-hidden="true">
@@ -419,13 +513,13 @@
     </section>
 
     <!-- 10 · 皮肤 -->
-    <section id="skins" class="sec" data-cover="arcs" data-title="31 套皮肤" data-sub="Track 10 · 从午夜琥珀到青花瓷">
+    <section id="skins" class="sec" data-cover="arcs" data-title="33 套皮肤" data-sub="Track 10 · 从生宣素笺到磁青洒金">
       <div class="skins-bg" aria-hidden="true"></div>
       <div class="wrap">
         <header class="sec-head" data-reveal>
           <span class="sec-no">10</span>
-          <h2>31 套皮肤</h2>
-          <p>17 套深色、14 套浅色，还有液态玻璃、霜华玻璃和会跟着封面变色的沉浸皮肤。把鼠标移到一张卡片上试试。</p>
+          <h2>33 套皮肤</h2>
+          <p>含全新「生宣素笺」「磁青洒金」双宣纸国风，以及深浅纯色、液态玻璃、霜华玻璃与随封面变色的沉浸皮肤，并支持主界面自定义背景图。把鼠标移到卡片上试试。</p>
         </header>
         <div class="seg sm" id="skinFilter" data-reveal><button type="button" data-v="all" class="on">全部</button><button type="button" data-v="dark">深色</button><button type="button" data-v="light">浅色</button></div>
       </div>
@@ -442,10 +536,10 @@
         </header>
         <div class="nums">
           <div class="num" data-reveal><b data-count="707">0</b><span>个单元测试</span></div>
-          <div class="num" data-reveal><b data-count="10">0</b><span>段均衡器</span></div>
-          <div class="num" data-reveal><b data-count="5">0</b><span>种全屏歌词</span></div>
-          <div class="num" data-reveal><b data-count="31">0</b><span>套皮肤</span></div>
-          <div class="num" data-reveal><b data-count="53">0</b><span>款图标</span></div>
+          <div class="num" data-reveal><b data-count="20">0</b><span>套音效预设</span></div>
+          <div class="num" data-reveal><b data-count="7">0</b><span>种全屏歌词</span></div>
+          <div class="num" data-reveal><b data-count="33">0</b><span>套主题皮肤</span></div>
+          <div class="num" data-reveal><b data-count="53">0</b><span>款桌面图标</span></div>
           <div class="num" data-reveal><b data-count="0">0</b><span>个广告</span></div>
         </div>
         <div class="craft-grid">
@@ -477,18 +571,20 @@
             <h2>把山水装进口袋</h2>
             <p class="dl-lead">非必丝与竹，山水有清音。</p>
             <div class="dl-actions">
-              <a class="cta-main big" data-cfg="quarkUrl" href="https://pan.quark.cn/s/f5e9b71419b3" target="_blank" rel="noopener noreferrer">
+              <a class="cta-main big" data-cfg="quarkUrl" href="https://pan.quark.cn/s/336d260cb1b6" target="_blank" rel="noopener noreferrer">
                 <s-drop playing><i data-ic="open"></i></s-drop>
-                <span><b>打开夸克网盘下载 · v<span data-cfg="version">2.5</span></b><small>pan.quark.cn · Android 7.0+</small></span>
+                <span><b>打开夸克网盘下载 · v<span data-cfg="version">2.6.1</span></b><small>pan.quark.cn · Android 7.0+ 双架构</small></span>
               </a>
+              <a class="btn-glass" data-cfg="githubReleaseUrl" href="https://github.com/gxslcl/Sonance/releases/download/v2.6.1/%E5%B1%B1%E6%B0%B4%E6%9C%89%E6%B8%85%E9%9F%B3-v2.6.1-release.apk" target="_blank" rel="noopener noreferrer"><i data-ic="download"></i>GitHub 直链 APK（7.07 MB）</a>
               <button type="button" class="btn-glass" data-copy="quark"><i data-ic="copy"></i>复制夸克口令</button>
             </div>
             <div class="quark-box" data-copy="quark" role="button" tabindex="0" title="点击复制整段夸克口令">
               <div class="qb-top"><span>夸克网盘口令（打开夸克 APP 即可获取）</span><b><i data-ic="copy"></i>点击复制</b></div>
-              <p class="qb-url">链接：https://pan.quark.cn/s/f5e9b71419b3</p>
-              <pre class="qb-code">我用夸克网盘给你分享了「山水有清音」，点击链接或复制整段内容，打开「夸克网盘APP」即可获取。
-亝一五枫及并词让哈走看忛
-/~602e3cRirc~:/</pre>
+              <p class="qb-url">链接：https://pan.quark.cn/s/336d260cb1b6</p>
+              <pre class="qb-code">我用夸克网盘给你分享了「山水有清音 2.6」，点击链接或复制整段内容，打开「夸克网盘APP」即可获取。
+亝低诶闭闭并词纳北五北忛
+/~eb463cnBXm~:/
+链接：https://pan.quark.cn/s/336d260cb1b6</pre>
             </div>
             <p class="dl-links"><a class="gh-link" data-repo href="https://github.com/gxslcl/Sonance" target="_blank" rel="noopener noreferrer"><i data-ic="github"></i><span>GitHub 开源仓库 · github.com/gxslcl/Sonance ↗</span></a></p>
             <p class="sha">SHA-256 <code data-cfg="sha256" data-copy="sha256" title="点击复制 SHA-256"></code></p>
@@ -527,6 +623,27 @@
         <div class="changelog" data-reveal>
           <h3>更新日志</h3>
           <details open>
+            <summary><b>v2.6.1</b><span>2026-12-06</span></summary>
+            <ul>
+              <li>新增「音速光锥 / 星芒极光 / 液态能量」三套进度条流光特效（默认开启「液态能量」，支持浅色自发光与星尘微粒）</li>
+              <li>桌面歌词全面重构升级：全新逐字舞台、封面取色适配与迷你悬浮播控</li>
+              <li>修复经典模式黑胶切歌闪回与停转问题，实现丝滑无缝续转；优化封面内嵌歌词上下边距、边缘渐隐蒙版与居中锚点</li>
+              <li>新增电视遥控器（D-Pad）方向键焦点高亮与大屏自适应多列布局，优化在线搜索框与歌单遥控体验</li>
+              <li>arm64-v8a + armeabi-v7a 双架构 V1+V2 签名正式包发布（7.07 MB）</li>
+            </ul>
+          </details>
+          <details>
+            <summary><b>v2.6</b><span>2026-12-05</span></summary>
+            <ul>
+              <li>全新「宣纸诗画」东方高定主题（长卷疏朗 / 居中画轴 / 青绿叠翠，长按印章导出「一纸诗笺」明信片）与平板横屏三栏/双栏无缝歌词</li>
+              <li>新增免 Root / Shizuku 用户态 UAC 1.0 / 2.0 USB DAC 硬件独占直驱引擎，保留完整 64-bit DSP 链路并与系统音频焦点解耦</li>
+              <li>音效工作室旗舰重构：扩至 20 套预设（含 300B/KT88 胆机与蝰蛇超重低音）、大师廊/极光舱/曜金阁三套动效、按住 A/B 对比、LR4 伴奏消音与 ±6 半音升降调</li>
+              <li>全屏歌词升级为 7 种方案：新增动态海报声纹、透明彩胶唱机、镜湖水波空间与宣纸诗笺，升级黑胶环形声轨光学唱针</li>
+              <li>律动可视化解除 60fps 限帧支持 120Hz 原生高刷（暂停/后台自动 0fps 省电），新增封面墙沉浸播放页与主界面自定义背景图</li>
+              <li>支持同目录 .lrc 与封面读取、独立下载管理、列表播放次数开关、宽卡小组件排版修复及双架构全机型兼容打包</li>
+            </ul>
+          </details>
+          <details>
             <summary><b>v2.5.6</b><span>2026-11-22</span></summary>
             <ul>
               <li>新增无损音频软解与 DSD（.dsf / .dff）支持，通吃 FLAC / ALAC / DSD / TrueHD / DTS</li>
@@ -582,7 +699,7 @@
 
   <footer id="foot">
     <div class="wrap foot-grid">
-      <div class="foot-brand"><span class="brand-ic" id="footIc"></span><div><b>山水有清音</b><small>Sonance · v<span data-cfg="version">2.5</span></small></div></div>
+      <div class="foot-brand"><span class="brand-ic" id="footIc"></span><div><b>山水有清音</b><small>Sonance · v<span data-cfg="version">2.6.1</span></small></div></div>
       <p class="disclaimer">本项目仅供个人学习与技术研究使用，请勿用于商业用途或传播受版权保护的内容。联网补全歌词与封面使用第三方接口，接口可能随时变更失效，相关功能可以在设置中随时关闭。因使用本项目产生的一切后果由使用者自行承担。</p>
       <p class="foot-meta">QQ 交流群：1129486853 · 微信：gxslcl · <a data-repo href="https://github.com/gxslcl/Sonance" target="_blank" rel="noopener noreferrer">GitHub：gxslcl/Sonance ↗</a></p>
       <p class="foot-meta">MIT License · © 2026 山水有清音 · 本站封面均为程序生成</p>
