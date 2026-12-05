@@ -100,6 +100,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -2329,6 +2330,10 @@ fun InlineLyrics(
     seekEnabled: Boolean = true,
     /** 是否仅根据背景明暗采用亮/暗两色，不随主题色变换 */
     binaryContrast: Boolean = false,
+    /** 当前句在可视容器中的纵向锚点比例（默认 0.34f；封面内嵌模式传更偏上的值避免留白过大） */
+    anchorFraction: Float = LYRIC_ANCHOR_FRACTION,
+    /** 覆写同步歌词的左右内边距（null 时走默认 28dp / 横屏 40dp）；外层已有水平边距时传小值避免多余折行 */
+    horizontalPadding: Dp? = null,
     positionMsProvider: (() -> Long)? = null,
     modifier: Modifier = Modifier
 ) {
@@ -2444,7 +2449,9 @@ fun InlineLyrics(
                 seekEnabled = seekEnabled,
                 timelineOffsetMs = offsetMs,
                 scrollHaptic = scrollHaptic,
-                binaryPalette = binaryPalette
+                binaryPalette = binaryPalette,
+                anchorFraction = anchorFraction,
+                horizontalPadding = horizontalPadding
             )
 
             else -> PlainLyrics((lyrics as Lyrics.Plain).lines, fontSize, bgProfile, adaptMode, binaryPalette = binaryPalette)
@@ -2615,6 +2622,8 @@ internal fun SyncedLyrics(
     timelineOffsetMs: Long = 0L,
     scrollHaptic: Boolean = true,
     binaryPalette: BinaryLyricPalette? = null,
+    anchorFraction: Float = LYRIC_ANCHOR_FRACTION,
+    horizontalPadding: Dp? = null,
     positionMsProvider: (() -> Long)? = null
 ) {
     val skin = LocalSkin.current
@@ -2724,7 +2733,9 @@ internal fun SyncedLyrics(
     ) {
         val isLandscape = maxWidth > maxHeight * 1.15f
         val effectiveFontSizeSp = if (isLandscape) (fontSizeSp * 1.15f).roundToInt() else fontSizeSp
-        val centerPad = if (isLandscape) maxHeight * 0.32f else maxHeight * LYRIC_ANCHOR_FRACTION
+        val clampedAnchor = anchorFraction.coerceIn(0.18f, 0.45f)
+        val effectiveAnchor = if (isLandscape) minOf(0.32f, clampedAnchor) else clampedAnchor
+        val centerPad = maxHeight * effectiveAnchor
 
         // 「行号差 → 屏幕纵向比例」的换算：当前句停在锚点处，往上 / 往下每行移动
         // linePx（行高 + 行距 + 上下各 2dp 的 padding）。有了它，某一行歌词就能
@@ -2734,18 +2745,19 @@ internal fun SyncedLyrics(
         // 用户手动翻到别处时会有偏差 —— 但那种时候他正在读的也不是当前句，
         // 颜色差一点点看不出来，不值得为此挂一层逐项布局回调。
         val containerPx = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
-        val lineSpacingDp = if (isLandscape) (effectiveFontSizeSp * 0.45f).dp else (fontSizeSp * 0.62f).dp
+        val lineSpacingDp = if (isLandscape) (effectiveFontSizeSp * 0.45f).dp else (fontSizeSp * 0.68f).dp
         val linePx = with(density) {
             (effectiveFontSizeSp * 1.5f).sp.toPx() + lineSpacingDp.toPx() + 4.dp.toPx()
         }
-        val anchorPx = containerPx * (if (isLandscape) 0.32f else LYRIC_ANCHOR_FRACTION)
+        val anchorPx = containerPx * effectiveAnchor
+        val sidePad = horizontalPadding ?: if (isLandscape) 40.dp else 28.dp
 
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(
-                start = if (isLandscape) 40.dp else 28.dp,
-                end = if (isLandscape) 40.dp else 28.dp,
+                start = sidePad,
+                end = sidePad,
                 top = centerPad,
                 bottom = centerPad
             ),

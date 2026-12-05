@@ -55,14 +55,27 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
@@ -946,10 +959,10 @@ private const val GLOW_BMP_PX = 128
 
 private class GlowDrawCache {
     private val outerPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-        style = android.graphics.Paint.Style.FILL
+        this.style = android.graphics.Paint.Style.FILL
     }
     private val innerPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-        style = android.graphics.Paint.Style.FILL
+        this.style = android.graphics.Paint.Style.FILL
     }
     var lastLight = 0
     var lastMain = 0
@@ -1097,6 +1110,243 @@ private fun FluidBar(
  * - 纵向意图明确 → 直接放弃这次手势，不消耗事件，交还给系统 / 外层滚动容器。
  * - 整个手势都没有超过 slop → 认定为**精确点击**，按落点跳一次。
  */
+/** 播放页进度条末端流光尾迹开关（由 SonanceRoot 下发，经典 / 封面墙 / 宣纸诗画共用） */
+val LocalProgressBarGlowEnabled = androidx.compose.runtime.compositionLocalOf { true }
+
+/** 播放页进度条流光风格（音爆马赫锥 / 极光星芒 / 液态能量） */
+val LocalProgressGlowStyle = androidx.compose.runtime.compositionLocalOf {
+    com.sonance.player.ui.theme.ProgressGlowStyle.PLASMA
+}
+
+/** 当前播放状态（供极光星芒呼吸与液态能量流光脉冲按需驱动，暂停时自动 0fps 省电） */
+val LocalProgressGlowPlaying = androidx.compose.runtime.compositionLocalOf { false }
+
+@Composable
+internal fun rememberProgressGlowPhase(
+    enabled: Boolean,
+    style: com.sonance.player.ui.theme.ProgressGlowStyle,
+    isPlaying: Boolean
+): State<Float> {
+    val phase = remember { mutableFloatStateOf(0f) }
+    val needAnim = enabled && isPlaying && style != com.sonance.player.ui.theme.ProgressGlowStyle.MACH_CONE
+    LaunchedEffect(needAnim) {
+        if (!needAnim) return@LaunchedEffect
+        var prev = withFrameNanos { it }
+        while (true) {
+            val now = withFrameNanos { it }
+            val dt = ((now - prev) / 1_000_000_000f).coerceIn(0f, 0.05f)
+            prev = now
+            phase.floatValue = (phase.floatValue + dt) % 600f
+        }
+    }
+    return phase
+}
+
+/**
+ * 进度条三套流光特效（完全无 clipRect 硬切、零竖直分隔线）：
+ * - [ProgressGlowStyle.MACH_CONE]：音爆马赫锥（严格复刻参考图，尖端在 tipX-3dp 自然收拢为 0，靠高斯柔焦自然过渡）
+ * - [ProgressGlowStyle.STARLIGHT]：极光呼吸星芒（紧贴进度条的丝绸微光带 + 末端克制呼吸星芒光核）
+ * - [ProgressGlowStyle.PLASMA]：液态能量流体（柔和光晕 + 末端轻飘星尘微光）
+ */
+/** 提纯光晕色度：低饱和灰/暗色进度条自动注入微弱主题色并提亮饱和度，呈现通透光感而不发灰发雾 */
+private fun resolveLuminousGlowColor(baseColor: Color, accentHint: Color?): Color {
+    val hsv = FloatArray(3)
+    android.graphics.Color.colorToHSV(baseColor.toArgb(), hsv)
+    val baseLifted = if (hsv[1] < 0.22f && accentHint != null) {
+        val accHsv = FloatArray(3)
+        android.graphics.Color.colorToHSV(accentHint.toArgb(), accHsv)
+        if (accHsv[1] >= 0.25f) lerp(baseColor, accentHint, 0.34f) else baseColor
+    } else baseColor
+    android.graphics.Color.colorToHSV(baseLifted.toArgb(), hsv)
+    hsv[1] = (hsv[1] * 1.35f).coerceIn(0.28f, 0.78f)
+    hsv[2] = hsv[2].coerceAtLeast(0.88f)
+    return Color(android.graphics.Color.HSVToColor(hsv))
+}
+
+internal fun DrawScope.drawProgressCometGlow(
+    tipX: Float,
+    centerY: Float,
+    trackHeight: Float,
+    baseColor: Color,
+    isLightBackdrop: Boolean = false,
+    style: com.sonance.player.ui.theme.ProgressGlowStyle = com.sonance.player.ui.theme.ProgressGlowStyle.MACH_CONE,
+    phaseSec: Float = 0f,
+    isPlaying: Boolean = false,
+    accentHint: Color? = null
+) {
+    if (tipX <= 6f || size.width <= 0f || size.height <= 0f) return
+    val glowHue = resolveLuminousGlowColor(baseColor, accentHint)
+    val hotWhite = if (isLightBackdrop) lerp(glowHue, Color.White, 0.76f) else Color.White
+    val midBright = lerp(glowHue, Color.White, 0.36f)
+    val alphaScale = if (isLightBackdrop) 0.80f else 1.0f
+
+    if (style == com.sonance.player.ui.theme.ProgressGlowStyle.STARLIGHT) {
+        // === 方案 2：极光呼吸星芒（丝绸微光带 + 精致凹弧四芒星辉，无笨重大白球） ===
+        val breath = if (isPlaying) 0.84f + 0.16f * kotlin.math.sin(phaseSec * 2.6f) else 0.92f
+        val bandLen = tipX.coerceAtMost(92.dp.toPx())
+        drawIntoCanvas { canvas ->
+            val nc = canvas.nativeCanvas
+            val bandPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                this.style = android.graphics.Paint.Style.FILL
+                maskFilter = BlurMaskFilter(5.dp.toPx(), BlurMaskFilter.Blur.NORMAL)
+                shader = LinearGradient(
+                    tipX - bandLen, centerY, tipX, centerY,
+                    intArrayOf(
+                        glowHue.copy(alpha = 0f).toArgb(),
+                        glowHue.copy(alpha = 0.40f * alphaScale * breath).toArgb(),
+                        hotWhite.copy(alpha = 0.72f * alphaScale * breath).toArgb()
+                    ),
+                    floatArrayOf(0f, 0.62f, 1f),
+                    Shader.TileMode.CLAMP
+                )
+            }
+            val bandH = 4.6.dp.toPx()
+            nc.drawRoundRect(
+                tipX - bandLen,
+                centerY - bandH * 0.5f,
+                tipX,
+                centerY + bandH * 0.5f,
+                bandH * 0.5f,
+                bandH * 0.5f,
+                bandPaint
+            )
+
+            // 精致四芒菱形星辉（水平长芒 ±16dp、垂直短芒 ±8.5dp，内凹弧边）
+            val sx = (tipX - 1.dp.toPx()).coerceAtLeast(0f)
+            val rx = 16.dp.toPx() * breath
+            val ry = 8.5.dp.toPx() * breath
+            val waist = 1.6.dp.toPx() * breath
+            val starPath = android.graphics.Path().apply {
+                moveTo(sx, centerY - ry)
+                quadTo(sx + waist * 0.45f, centerY - waist * 0.45f, sx + rx * 0.65f, centerY)
+                quadTo(sx + waist * 0.45f, centerY + waist * 0.45f, sx, centerY + ry)
+                quadTo(sx - waist * 0.55f, centerY + waist * 0.45f, sx - rx, centerY)
+                quadTo(sx - waist * 0.55f, centerY - waist * 0.45f, sx, centerY - ry)
+                close()
+            }
+            val starHaloPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                this.style = android.graphics.Paint.Style.FILL
+                maskFilter = BlurMaskFilter(3.2.dp.toPx(), BlurMaskFilter.Blur.NORMAL)
+                color = glowHue.copy(alpha = 0.75f * alphaScale * breath).toArgb()
+            }
+            nc.drawPath(starPath, starHaloPaint)
+            val starCorePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                this.style = android.graphics.Paint.Style.FILL
+                color = hotWhite.copy(alpha = 0.94f * alphaScale).toArgb()
+            }
+            nc.drawPath(starPath, starCorePaint)
+        }
+        val coreR = 3.8.dp.toPx() * breath
+        val coreCenter = Offset((tipX - 1.dp.toPx()).coerceAtLeast(0f), centerY)
+        drawCircle(
+            brush = Brush.radialGradient(
+                0.0f to hotWhite.copy(alpha = 0.96f * alphaScale),
+                0.55f to midBright.copy(alpha = 0.45f * alphaScale),
+                1.0f to glowHue.copy(alpha = 0f),
+                center = coreCenter,
+                radius = coreR * 2f
+            ),
+            radius = coreR * 2f,
+            center = coreCenter
+        )
+        return
+    }
+
+    // === 方案 1（音爆马赫锥精修）与 方案 3（液态能量）共用的紧致流线马赫锥 ===
+    val wingLen = (tipX * 0.68f).coerceIn(42.dp.toPx(), 124.dp.toPx()).coerceAtMost(tipX)
+    val tipInset = (tipX - 3.dp.toPx()).coerceAtLeast(0f)
+    val tailX = (tipInset - wingLen).coerceAtLeast(0f)
+    val bellyX = (tipInset - wingLen * 0.36f).coerceAtLeast(0f)
+
+    drawIntoCanvas { canvas ->
+        val nc = canvas.nativeCanvas
+
+        // 1. 外层紧致彩色流线光翼（收紧上下发散，提纯色彩饱和度，避免发灰发胖）
+        val outerY = 7.4.dp.toPx()
+        val outerPath = android.graphics.Path().apply {
+            moveTo(tipInset, centerY)
+            cubicTo(tipInset - wingLen * 0.14f, centerY - outerY * 0.92f, bellyX, centerY - outerY, tailX, centerY)
+            cubicTo(bellyX, centerY + outerY, tipInset - wingLen * 0.14f, centerY + outerY * 0.92f, tipInset, centerY)
+            close()
+        }
+        val outerPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            this.style = android.graphics.Paint.Style.FILL
+            maskFilter = BlurMaskFilter(6.5.dp.toPx(), BlurMaskFilter.Blur.NORMAL)
+            shader = LinearGradient(
+                tailX, centerY, tipInset.coerceAtLeast(tailX + 1f), centerY,
+                intArrayOf(
+                    glowHue.copy(alpha = 0f).toArgb(),
+                    glowHue.copy(alpha = 0.50f * alphaScale).toArgb(),
+                    midBright.copy(alpha = 0.74f * alphaScale).toArgb(),
+                    hotWhite.copy(alpha = 0.48f * alphaScale).toArgb()
+                ),
+                floatArrayOf(0f, 0.42f, 0.80f, 1f),
+                Shader.TileMode.CLAMP
+            )
+        }
+        nc.drawPath(outerPath, outerPaint)
+
+        // 2. 内层高亮度暖白光刃核心
+        val innerLen = (wingLen * 0.58f).coerceAtLeast(18.dp.toPx()).coerceAtMost(tipInset.coerceAtLeast(1f))
+        val innerTailX = (tipInset - innerLen).coerceAtLeast(0f)
+        val innerY = 3.4.dp.toPx()
+        val innerPath = android.graphics.Path().apply {
+            moveTo(tipInset, centerY)
+            cubicTo(tipInset - innerLen * 0.18f, centerY - innerY, tipInset - innerLen * 0.5f, centerY - innerY * 0.85f, innerTailX, centerY)
+            cubicTo(tipInset - innerLen * 0.5f, centerY + innerY * 0.85f, tipInset - innerLen * 0.18f, centerY + innerY, tipInset, centerY)
+            close()
+        }
+        val innerPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            this.style = android.graphics.Paint.Style.FILL
+            maskFilter = BlurMaskFilter(3.dp.toPx(), BlurMaskFilter.Blur.NORMAL)
+            shader = LinearGradient(
+                innerTailX, centerY, tipInset.coerceAtLeast(innerTailX + 1f), centerY,
+                intArrayOf(
+                    midBright.copy(alpha = 0f).toArgb(),
+                    midBright.copy(alpha = 0.66f * alphaScale).toArgb(),
+                    hotWhite.copy(alpha = 0.94f * alphaScale).toArgb()
+                ),
+                floatArrayOf(0f, 0.52f, 1f),
+                Shader.TileMode.CLAMP
+            )
+        }
+        nc.drawPath(innerPath, innerPaint)
+    }
+
+    // === 方案 3（液态能量）专属：8 颗大小错落、带柔光晕的星尘亮光点 ===
+    if (style == com.sonance.player.ui.theme.ProgressGlowStyle.PLASMA && tipX > 20.dp.toPx()) {
+        val driftT = if (isPlaying) phaseSec else 0.35f
+        for (i in 0 until 8) {
+            val seed = i * 1.37f + 0.18f
+            val speed = 0.52f + (i % 4) * 0.19f
+            val life = (driftT * speed + seed) % 1f
+            val px = tipX - 4.dp.toPx() - life * (52.dp.toPx() + (i % 3) * 18.dp.toPx())
+            if (px < 4f) continue
+            val dir = if (i % 2 == 0) 1f else -1f
+            val spread = (2.8f + (i % 3) * 2.6f).dp.toPx()
+            val py = centerY + dir * spread * (0.35f + life * 0.95f) +
+                kotlin.math.sin(driftT * 3.4f + seed * 2f) * 1.6.dp.toPx()
+            val env = kotlin.math.sin(life * kotlin.math.PI).toFloat().coerceAtLeast(0f)
+            val twinkle = 0.65f + 0.35f * kotlin.math.sin(driftT * 6.5f + seed * 3.1f)
+            val a = (env * twinkle * 0.88f * alphaScale).coerceIn(0f, 1f)
+            val coreR = (if (i % 3 == 0) 1.8.dp.toPx() else 1.15.dp.toPx()) * (1f - life * 0.35f)
+            // 每颗光点外圈带柔和光晕
+            drawCircle(
+                brush = Brush.radialGradient(
+                    0.0f to hotWhite.copy(alpha = a * 0.85f),
+                    0.45f to glowHue.copy(alpha = a * 0.42f),
+                    1.0f to glowHue.copy(alpha = 0f),
+                    center = Offset(px, py),
+                    radius = coreR * 3.2f
+                ),
+                radius = coreR * 3.2f,
+                center = Offset(px, py)
+            )
+            drawCircle(color = hotWhite.copy(alpha = a), radius = coreR, center = Offset(px, py))
+        }
+    }
+}
+
 @Composable
 fun SonanceSlider(
     value: Float,
@@ -1116,6 +1366,8 @@ fun SonanceSlider(
     gradientEnd: Color? = null,
     /** 拇指外圈加一层柔光（参考样机 0 0 0 3px accent-soft），进度条用 */
     thumbHalo: Boolean = false,
+    /** 播放页进度条末端彗尾流光特效（颜色取自 activeColor 本身） */
+    cometGlow: Boolean = false,
     /** 双向滑杆的中性点；不传时沿用从左端填充的普通进度条。 */
     neutralPoint: Float? = null,
     /**
@@ -1133,6 +1385,15 @@ fun SonanceSlider(
     // pointerInput(enabled) 的 key 不含回调，持续读取最新 lambda。
     val latestValueChange by rememberUpdatedState(onValueChange)
     val latestFinished by rememberUpdatedState(onValueChangeFinished)
+    val isLightSkin = LocalSkin.current.isLight
+    val skinAccentHint = LocalSkin.current.accent
+    val glowStyle = LocalProgressGlowStyle.current
+    val glowPlaying = LocalProgressGlowPlaying.current
+    val glowPhase = rememberProgressGlowPhase(
+        enabled = cometGlow && neutralPoint == null,
+        style = glowStyle,
+        isPlaying = glowPlaying
+    )
 
     Box(
         modifier = modifier
@@ -1183,7 +1444,7 @@ fun SonanceSlider(
             },
         contentAlignment = Alignment.CenterStart
     ) {
-        Canvas(Modifier.fillMaxWidth()) {
+        Canvas(Modifier.fillMaxSize()) {
             val cy = size.height / 2f
             val h = trackHeight.toPx()
             val radius = CornerRadius(h / 2f)
@@ -1198,6 +1459,19 @@ fun SonanceSlider(
             val fillStart = minOf(origin, thumbX)
             val fillWidth = kotlin.math.abs(thumbX - origin)
             if (fillWidth > 0.5f) {
+                if (cometGlow && neutralPoint == null) {
+                    drawProgressCometGlow(
+                        tipX = thumbX,
+                        centerY = cy,
+                        trackHeight = h,
+                        baseColor = gradientEnd ?: activeColor,
+                        isLightBackdrop = isLightSkin,
+                        style = glowStyle,
+                        phaseSec = glowPhase.value,
+                        isPlaying = glowPlaying,
+                        accentHint = skinAccentHint
+                    )
+                }
                 val end = gradientEnd
                 if (end != null) {
                     // 横向渐变：起点暗、终点亮，和样机一致
@@ -1207,8 +1481,26 @@ fun SonanceSlider(
                             start = Offset(0f, cy),
                             end = Offset(size.width, cy)
                         ),
-                            topLeft = Offset(fillStart, cy - h / 2f),
-                            size = Size(fillWidth, h),
+                        topLeft = Offset(fillStart, cy - h / 2f),
+                        size = Size(fillWidth, h),
+                        cornerRadius = radius
+                    )
+                } else if (cometGlow && neutralPoint == null) {
+                    val tipHot = Color.White
+                    val tipMid = lerp(activeColor, Color.White, 0.48f)
+                    val rampStart = ((fillWidth - 64.dp.toPx()) / fillWidth).coerceIn(0f, 0.88f)
+                    val rampMid = (rampStart + (1f - rampStart) * 0.62f).coerceIn(rampStart, 0.96f)
+                    drawRoundRect(
+                        brush = Brush.horizontalGradient(
+                            0.0f to activeColor,
+                            rampStart to activeColor,
+                            rampMid to tipMid,
+                            1.0f to tipHot,
+                            startX = fillStart,
+                            endX = (fillStart + fillWidth).coerceAtLeast(fillStart + 1f)
+                        ),
+                        topLeft = Offset(fillStart, cy - h / 2f),
+                        size = Size(fillWidth, h),
                         cornerRadius = radius
                     )
                 } else {
@@ -1228,7 +1520,8 @@ fun SonanceSlider(
                     strokeWidth = 1.dp.toPx()
                 )
             }
-            if (alwaysShowThumb || pressed) {
+            // 开启流光特效后，常态下隐藏圆点，让最前端纯白高亮光尖直接充当播放头；拖动时再浮现小圆点便于精准定位
+            if ((alwaysShowThumb && !cometGlow) || pressed) {
                 // 样机：按住时拇指放大到 1.3 倍
                 val r = thumbSize.toPx() / 2f * (if (pressed) 1.3f else 1f)
                 val thumbColor = gradientEnd ?: activeColor
@@ -1406,6 +1699,79 @@ fun LoadingState(
     }
 }
 
+/**
+ * 当前是否处于遥控器 / 键盘方向键导航模式（非触控）。
+ * 手机触控时为 false（零视觉变化、零性能开销）；
+ * 电视遥控器按下方向键后进入 Keyboard 模式，自动开启醒目焦点框与防吞键优化。
+ */
+@Composable
+fun isDpadNavigationMode(): Boolean =
+    LocalInputModeManager.current.inputMode == InputMode.Keyboard
+
+/**
+ * 宽屏 / TV 歌单网格自适应列数：
+ * 手机竖屏（< 520dp）保持原 2 列不变；平板 / 电视宽屏自动展开为 3~4 列，
+ * 让同屏可见 2~3 行卡片，避免遥控器上下键在单张巨型卡片间丢焦点。
+ */
+fun tvAdaptiveGridColumns(maxWidth: Dp): Int = when {
+    maxWidth < 520.dp -> 2
+    maxWidth < 760.dp -> 3
+    else -> 4
+}
+
+/**
+ * TV 遥控器 / 物理键盘焦点高亮修饰符。
+ * 必须挂在 clickable / combinedClickable 之前（外层），不会新增多余焦点节点。
+ * 触控模式下完全透传，零绘制开销。
+ */
+fun Modifier.tvFocusHighlight(
+    shape: Shape = RoundedCornerShape(10.dp),
+    borderWidth: Dp = 2.5.dp,
+    focusedScale: Float = 1.025f,
+    includeChildren: Boolean = false
+): Modifier = composed {
+    val skin = LocalSkin.current
+    val inputMode = LocalInputModeManager.current
+    var focused by remember { mutableStateOf(false) }
+    val showHighlight = focused && inputMode.inputMode == InputMode.Keyboard
+    this
+        .onFocusChanged { state ->
+            focused = if (includeChildren) state.hasFocus else state.isFocused
+        }
+        .then(
+            if (showHighlight) {
+                Modifier
+                    .graphicsLayer {
+                        if (focusedScale != 1f) {
+                            scaleX = focusedScale
+                            scaleY = focusedScale
+                        }
+                    }
+                    .drawWithContent {
+                        drawContent()
+                        val outline = shape.createOutline(size, layoutDirection, this)
+                        val strokePx = borderWidth.toPx()
+                        drawOutline(
+                            outline = outline,
+                            color = skin.accent.copy(alpha = 0.14f)
+                        )
+                        drawOutline(
+                            outline = outline,
+                            color = Color.White.copy(alpha = 0.90f),
+                            style = Stroke(width = strokePx)
+                        )
+                        drawOutline(
+                            outline = outline,
+                            color = skin.accent,
+                            style = Stroke(width = (strokePx * 0.65f).coerceAtLeast(1.5f))
+                        )
+                    }
+            } else {
+                Modifier
+            }
+        )
+}
+
 @Composable
 fun PillButton(
     label: String,
@@ -1420,6 +1786,7 @@ fun PillButton(
     val shape = RoundedCornerShape(if (compact) 8.dp else 10.dp)
     Box(
         modifier = modifier
+            .tvFocusHighlight(shape = shape, borderWidth = 2.dp, focusedScale = 1.04f)
             .pressSpring(enabled = enabled && motion.touchSpringFeedback, pressedScale = 0.96f)
             .clip(shape)
             .background(if (filled) skin.accent else skin.surface2)
@@ -1469,6 +1836,7 @@ fun GlassActionChip(
     val fg = if (accent) skin.accent else skin.textDim
     Row(
         modifier = modifier
+            .tvFocusHighlight(shape = shape, borderWidth = 2.dp, focusedScale = 1.04f)
             .alpha(if (enabled) 1f else 0.42f)
             .clip(shape)
             .background(bg)
@@ -1504,9 +1872,11 @@ fun TagChip(
     modifier: Modifier = Modifier
 ) {
     val skin = LocalSkin.current
+    val chipShape = RoundedCornerShape(20.dp)
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(20.dp))
+            .tvFocusHighlight(shape = chipShape, borderWidth = 2.dp, focusedScale = 1.04f)
+            .clip(chipShape)
             .background(if (selected) skin.accentGlow else skin.surface)
             .clickable(onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 7.dp)

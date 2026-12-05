@@ -9,6 +9,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
@@ -50,6 +51,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -71,6 +73,9 @@ import com.sonance.player.data.remoteSongId
 import com.sonance.player.ui.components.ChipsRow
 import com.sonance.player.ui.components.CountLabel
 import com.sonance.player.ui.components.EmptyState
+import com.sonance.player.ui.components.isDpadNavigationMode
+import com.sonance.player.ui.components.tvAdaptiveGridColumns
+import com.sonance.player.ui.components.tvFocusHighlight
 import com.sonance.player.ui.components.EqualizerBars
 import com.sonance.player.ui.components.LoadingState
 import com.sonance.player.ui.components.LocalDenseLayout
@@ -712,11 +717,13 @@ private fun OnlineAccountActionPill(
 ) {
     val skin = LocalSkin.current
     if (account == null) {
+        val pillShape = RoundedCornerShape(16.dp)
         Row(
             modifier = Modifier
-                .clip(RoundedCornerShape(16.dp))
+                .tvFocusHighlight(shape = pillShape, borderWidth = 2.dp, focusedScale = 1.04f)
+                .clip(pillShape)
                 .background(skin.accentGlow)
-                .border(1.dp, skin.accent.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
+                .border(1.dp, skin.accent.copy(alpha = 0.45f), pillShape)
                 .clickable(onClick = onClick)
                 .padding(horizontal = 11.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -738,12 +745,14 @@ private fun OnlineAccountActionPill(
         }
     } else {
         val avatar = rememberRemoteCover(account.avatarUrl.takeIf { it.isNotBlank() }, 96)
+        val pillShape = RoundedCornerShape(16.dp)
         Row(
             modifier = Modifier
                 .widthIn(max = 176.dp)
-                .clip(RoundedCornerShape(16.dp))
+                .tvFocusHighlight(shape = pillShape, borderWidth = 2.dp, focusedScale = 1.04f)
+                .clip(pillShape)
                 .background(skin.surface2)
-                .border(1.dp, skin.accentDim, RoundedCornerShape(16.dp))
+                .border(1.dp, skin.accentDim, pillShape)
                 .clickable(onClick = onClick)
                 .padding(start = 4.dp, end = 9.dp, top = 3.dp, bottom = 3.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -862,6 +871,8 @@ private fun LoggedInHeroHome(
         }
     }
 
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+    val gridCols = tvAdaptiveGridColumns(maxWidth)
     LazyColumn(
         state = homeListState,
         modifier = Modifier.fillMaxSize(),
@@ -881,6 +892,7 @@ private fun LoggedInHeroHome(
                     modifier = Modifier
                         .weight(1.22f)
                         .fillMaxHeight()
+                        .tvFocusHighlight(shape = RoundedCornerShape(16.dp), borderWidth = 2.5.dp, focusedScale = 1.02f)
                         .clip(RoundedCornerShape(16.dp))
                         .background(
                             Brush.linearGradient(
@@ -991,6 +1003,7 @@ private fun LoggedInHeroHome(
                         Box(
                             modifier = Modifier
                                 .size(36.dp)
+                                .tvFocusHighlight(shape = CircleShape, borderWidth = 2.dp, focusedScale = 1.08f)
                                 .clip(CircleShape)
                                 .background(skin.accent.copy(alpha = 0.92f))
                                 .border(1.dp, Color.White.copy(alpha = 0.28f), CircleShape)
@@ -1020,6 +1033,7 @@ private fun LoggedInHeroHome(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth()
+                            .tvFocusHighlight(shape = RoundedCornerShape(14.dp), borderWidth = 2.5.dp, focusedScale = 1.02f)
                             .clip(RoundedCornerShape(14.dp))
                             .background(
                                 Brush.linearGradient(
@@ -1132,6 +1146,7 @@ private fun LoggedInHeroHome(
                             .weight(1f)
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(14.dp))
+                            .tvFocusHighlight(shape = RoundedCornerShape(14.dp), borderWidth = 2.5.dp, focusedScale = 1.02f)
                             .background(
                                 Brush.linearGradient(
                                     listOf(
@@ -1291,7 +1306,7 @@ private fun LoggedInHeroHome(
                 }
             }
 
-            items(recommends.chunked(2), key = { "explore_" + it.first().remoteId }) { rowItems ->
+            items(recommends.chunked(gridCols), key = { "explore_" + it.first().remoteId }) { rowItems ->
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(14.dp)
@@ -1304,7 +1319,7 @@ private fun LoggedInHeroHome(
                             onClick = { onOpenPlaylist(p) }
                         )
                     }
-                    if (rowItems.size == 1) Spacer(Modifier.weight(1f))
+                    repeat(gridCols - rowItems.size) { Spacer(Modifier.weight(1f)) }
                 }
             }
 
@@ -1334,6 +1349,7 @@ private fun LoggedInHeroHome(
                 }
             }
         }
+    }
     }
 }
 
@@ -1391,6 +1407,8 @@ private fun HomeRecommend(
         }
     }
 
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+    val gridCols = tvAdaptiveGridColumns(maxWidth)
     LazyColumn(
         state = recListState,
         modifier = Modifier.fillMaxSize(),
@@ -1406,9 +1424,9 @@ private fun HomeRecommend(
             )
         }
 
-        // 两列网格：按 2 个一组切行。歌单本身没有"行"的概念，
-        // 这样切出来的行以第一个的 remoteId 当 key 就够稳定了。
-        items(recs.chunked(2), key = { it.first().remoteId }) { rowItems ->
+        // 自适应网格：手机保持 2 列，平板/电视宽屏展开为 3~4 列，
+        // 避免单张大卡在遥控器上下切换时越出视口导致丢焦点。
+        items(recs.chunked(gridCols), key = { it.first().remoteId }) { rowItems ->
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(14.dp)
@@ -1421,8 +1439,7 @@ private fun HomeRecommend(
                         onClick = { onOpenPlaylist(p) }
                     )
                 }
-                // 奇数个时补一个空位，否则最后一张会横向拉伸成整行宽
-                if (rowItems.size == 1) Spacer(Modifier.weight(1f))
+                repeat(gridCols - rowItems.size) { Spacer(Modifier.weight(1f)) }
             }
         }
 
@@ -1443,6 +1460,7 @@ private fun HomeRecommend(
             }
         }
     }
+    }
 }
 
 /** 官方榜紧凑横卡：收住高亮大图的视觉抢眼，方便一屏多看几张榜 */
@@ -1457,6 +1475,7 @@ private fun ToplistCompactCard(
     val cover = rememberRemoteCover(thumbUrl, THUMB_PX)
     Row(
         modifier = modifier
+            .tvFocusHighlight(shape = RoundedCornerShape(12.dp), borderWidth = 2.5.dp, focusedScale = 1.02f)
             .clip(RoundedCornerShape(12.dp))
             .background(skin.surface2.copy(alpha = 0.82f))
             .border(1.dp, skin.border, RoundedCornerShape(12.dp))
@@ -1519,6 +1538,7 @@ private fun PlaylistCard(
     val cover = rememberRemoteCover(thumbUrl, THUMB_PX)
     Column(
         modifier = modifier
+            .tvFocusHighlight(shape = RoundedCornerShape(12.dp), borderWidth = 2.5.dp, focusedScale = 1.03f)
             .clip(RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
             .padding(bottom = 4.dp)
@@ -1595,6 +1615,7 @@ private fun PlaylistRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .tvFocusHighlight(shape = RoundedCornerShape(8.dp), borderWidth = 2.dp, focusedScale = 1.01f)
             .clip(RoundedCornerShape(8.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 9.dp),
@@ -1736,6 +1757,7 @@ internal fun OnlineTrackRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .tvFocusHighlight(shape = RoundedCornerShape(8.dp), borderWidth = 2.dp, focusedScale = 1.01f)
             .clip(RoundedCornerShape(8.dp))
             .background(rowBg)
             .combinedClickable(
@@ -1990,6 +2012,7 @@ private fun SearchHistoryRow(
     modifier: Modifier = Modifier
 ) {
     val skin = LocalSkin.current
+    val dpadMode = isDpadNavigationMode()
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -2012,6 +2035,7 @@ private fun SearchHistoryRow(
             items(items, key = { it }) { term ->
                 Row(
                     modifier = Modifier
+                        .tvFocusHighlight(shape = RoundedCornerShape(14.dp), borderWidth = 2.dp, focusedScale = 1.04f)
                         .clip(RoundedCornerShape(14.dp))
                         .background(skin.surface2.copy(alpha = 0.65f))
                         .clickable { onPick(term) }
@@ -2032,6 +2056,7 @@ private fun SearchHistoryRow(
                         tint = skin.textDim,
                         modifier = Modifier
                             .size(14.dp)
+                            .focusProperties { canFocus = !dpadMode }
                             .clip(CircleShape)
                             .clickable { onRemove(term) }
                             .padding(2.dp)
@@ -2044,6 +2069,7 @@ private fun SearchHistoryRow(
                     style = MaterialTheme.typography.labelSmall,
                     color = skin.textMuted,
                     modifier = Modifier
+                        .tvFocusHighlight(shape = RoundedCornerShape(14.dp), borderWidth = 2.dp, focusedScale = 1.04f)
                         .clip(RoundedCornerShape(14.dp))
                         .clickable(onClick = onClearAll)
                         .padding(horizontal = 6.dp, vertical = 3.dp)

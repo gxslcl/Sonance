@@ -32,9 +32,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalFocusManager
 import com.sonance.player.ui.isCompactLandscapePhone
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -140,6 +147,8 @@ fun SearchField(
     var fieldBoundsInRoot by remember { mutableStateOf<Rect?>(null) }
     val focusRequester = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
+    val dpadMode = isDpadNavigationMode()
     DisposableEffect(focusTracker, focused, fieldBoundsInRoot) {
         if (focusTracker != null && focused) {
             focusTracker.focusedBounds = fieldBoundsInRoot
@@ -158,6 +167,7 @@ fun SearchField(
     }
     Row(
         modifier = modifier
+            .tvFocusHighlight(shape = HeaderFieldShape, borderWidth = 2.dp, focusedScale = 1.01f, includeChildren = true)
             .onGloballyPositioned { coords ->
                 fieldBoundsInRoot = coords.boundsInRoot()
                 if (focused && focusTracker != null) {
@@ -212,6 +222,26 @@ fun SearchField(
                     .fillMaxWidth()
                     .focusRequester(focusRequester)
                     .onFocusChanged { focused = it.isFocused }
+                    .onPreviewKeyEvent { ev ->
+                        if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                        when (ev.key) {
+                            Key.DirectionDown -> focusManager.moveFocus(FocusDirection.Down)
+                            Key.DirectionUp -> focusManager.moveFocus(FocusDirection.Up)
+                            Key.DirectionLeft -> if (value.isEmpty()) focusManager.moveFocus(FocusDirection.Left) else false
+                            Key.DirectionRight -> if (value.isEmpty()) focusManager.moveFocus(FocusDirection.Right) else false
+                            Key.Enter, Key.DirectionCenter, Key.NumPadEnter -> {
+                                if (dpadMode) {
+                                    if (value.isNotBlank() && onSearch != null) {
+                                        onSearch()
+                                    } else {
+                                        keyboard?.show()
+                                    }
+                                    true
+                                } else false
+                            }
+                            else -> false
+                        }
+                    }
             )
         }
         if (value.isNotEmpty()) {

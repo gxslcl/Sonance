@@ -49,6 +49,7 @@ import com.sonance.player.data.RemoteTrack
 import com.sonance.player.data.formatDuration
 import com.sonance.player.data.remoteSongId
 import com.sonance.player.ui.components.EmptyState
+import com.sonance.player.ui.components.tvFocusHighlight
 import com.sonance.player.ui.components.LocalDenseLayout
 import com.sonance.player.ui.components.LoadingState
 import com.sonance.player.ui.components.PillButton
@@ -422,6 +423,7 @@ private fun SmallToolbarButton(
     }
     Row(
         modifier = Modifier
+            .tvFocusHighlight(shape = shape, borderWidth = 2.dp, focusedScale = 1.04f)
             .clip(shape)
             .background(bg)
             .then(
@@ -581,6 +583,7 @@ private fun PlaylistActionButton(
     val shape = RoundedCornerShape(9.dp)
     Box(
         modifier = Modifier
+            .tvFocusHighlight(shape = shape, borderWidth = 2.dp, focusedScale = 1.04f)
             .clip(shape)
             .background(if (filled) skin.accent else skin.surface2)
             .clickable(onClick = onClick)

@@ -306,6 +306,7 @@ internal fun CoverWallPlayerPage(
                 ) {
                     WallSwitchCoverSlot(
                         song = song,
+                        streamQuality = streamQuality,
                         side = coverSide,
                         useRealCover = useRealCover,
                         activeWallColor = activeWallColor,
@@ -399,6 +400,7 @@ internal fun CoverWallPlayerPage(
                 ) {
                     WallSwitchCoverSlot(
                         song = song,
+                        streamQuality = streamQuality,
                         side = coverSide,
                         useRealCover = useRealCover,
                         activeWallColor = activeWallColor,
@@ -476,6 +478,7 @@ internal fun CoverWallPlayerPage(
 @Composable
 private fun WallSwitchCoverSlot(
     song: Song,
+    streamQuality: String?,
     side: Dp,
     useRealCover: Boolean,
     activeWallColor: () -> Color,
@@ -667,15 +670,12 @@ private fun WallSwitchCoverSlot(
         }
 
         val usbBadgeWall = LocalUsbExclusiveBadge.current
-        val badgeVisible = if (hiResBadgeEnabled) HiResQuality.peekLocalBadge(song) == true else false
-        if (hiResBadgeEnabled && !badgeVisible && song.isLocal) {
-            LaunchedEffect(song.id) {
-                withContext(Dispatchers.IO) {
-                    HiResQuality.probeLocalBadge(context, song)
-                }
-            }
-        }
-        if (badgeVisible || usbBadgeWall.active) {
+        val qualityBadge = rememberEffectiveQualityBadge(
+            song = song,
+            streamQuality = streamQuality,
+            forceGoldBadge = hiResBadgeEnabled
+        )
+        if (qualityBadge != null || usbBadgeWall.active) {
             Row(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
@@ -689,8 +689,11 @@ private fun WallSwitchCoverSlot(
                         onClick = usbBadgeWall.onClick
                     )
                 }
-                if (badgeVisible) {
-                    HiResGoldBadge(badgeSize = hiResBadgeSize)
+                if (qualityBadge != null) {
+                    TieredAudioQualityBadge(
+                        info = qualityBadge,
+                        badgeSize = hiResBadgeSize
+                    )
                 }
             }
         }
@@ -893,6 +896,10 @@ private fun WallProgressCluster(
     val context = LocalContext.current
     val latestDuration by rememberUpdatedState(durationMs)
     val latestOnSeek by rememberUpdatedState(onSeek)
+    val cometGlow = LocalProgressBarGlowEnabled.current
+    val glowStyle = LocalProgressGlowStyle.current
+    val glowPlaying = LocalProgressGlowPlaying.current
+    val glowPhase = rememberProgressGlowPhase(cometGlow, glowStyle, glowPlaying)
     var dragFraction by remember(songId) { mutableStateOf<Float?>(null) }
     val safeDuration = durationMs.coerceAtLeast(0L)
     val safePos = positionMsProvider().coerceIn(0L, safeDuration)
@@ -975,7 +982,20 @@ private fun WallProgressCluster(
                 }
             }
             if (displayedProgress > 0f) {
-                drawLine(Color.White, Offset(0f, y), Offset(size.width * displayedProgress, y), trackWidth, StrokeCap.Round)
+                val tipX = size.width * displayedProgress
+                if (cometGlow) {
+                    drawProgressCometGlow(
+                        tipX = tipX,
+                        centerY = y,
+                        trackHeight = trackWidth,
+                        baseColor = Color.White,
+                        isLightBackdrop = false,
+                        style = glowStyle,
+                        phaseSec = glowPhase.value,
+                        isPlaying = glowPlaying
+                    )
+                }
+                drawLine(Color.White, Offset(0f, y), Offset(tipX, y), trackWidth, StrokeCap.Round)
             }
             if (dragFraction != null) {
                 val radius = 5.dp.toPx()

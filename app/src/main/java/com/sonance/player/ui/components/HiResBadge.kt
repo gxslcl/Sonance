@@ -202,6 +202,29 @@ fun rememberAudioQualityBadge(song: Song, streamQuality: String?): AudioQualityB
 }
 
 /**
+ * 统一解析播放页音质徽章（经典 / 封面墙 / 宣纸诗画三套布局共用）：
+ * - [forceGoldBadge] == true（「强制开启小金标」打开）：沿用原逻辑，高音质（320k / 无损 / Hi-Res）均统一展示经典「Hi·Res AUDIO」小金标；
+ * - [forceGoldBadge] == false（「强制开启小金标」关闭）：严格按宣纸诗画分级逻辑展示（Hi·Res / SQ 无损 / HQ 320K / 标准 / 试听）。
+ */
+@Composable
+fun rememberEffectiveQualityBadge(
+    song: Song,
+    streamQuality: String?,
+    forceGoldBadge: Boolean
+): AudioQualityBadgeInfo? {
+    val tiered = rememberAudioQualityBadge(song = song, streamQuality = streamQuality)
+    if (!forceGoldBadge) return tiered
+    val goldVisible = rememberHiResBadgeVisible(song = song, streamQuality = streamQuality)
+    if (!goldVisible) return null
+    return AudioQualityBadgeInfo(
+        tier = AudioQualityTier.HI_RES,
+        primaryLabel = "Hi·Res",
+        subLabel = "AUDIO",
+        detailLabel = tiered?.detailLabel ?: "Hi-Res AUDIO"
+    )
+}
+
+/**
  * 分级音质徽章组件：
  * - [AudioQualityTier.HI_RES] → 经典黑金 JAS「Hi·Res AUDIO」小金标；
  * - [AudioQualityTier.SQ] → 墨翠鎏金「SQ · FLAC / 无损」无损印章；

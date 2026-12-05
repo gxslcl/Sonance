@@ -1,5 +1,6 @@
 package com.sonance.player.desktoplyrics
 
+import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -13,24 +14,29 @@ import android.graphics.PorterDuff
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import android.provider.Settings
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.LayoutInflater
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
+import android.view.animation.OvershootInterpolator
+import android.view.animation.PathInterpolator
 import android.view.WindowManager
 import android.widget.ImageButton
 import android.widget.LinearLayout
-import android.widget.TextView
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
-import androidx.core.view.isVisible
 import com.sonance.player.R
 import com.sonance.player.data.Prefs
 import com.sonance.player.playback.PlaybackCommands
 import com.sonance.player.playback.PlaybackService
-import com.sonance.player.widget.WidgetState
+import com.sonance.player.data.LyricLine
 import kotlin.math.hypot
 
 /**
@@ -40,6 +46,8 @@ object DesktopLyricsManager {
 
     const val COLOR_AUTO = 0
     const val COLOR_FOLLOW_COVER = -1
+    // Opaque white shares the legacy follow-cover value. Give its swatch a distinct stored value.
+    private const val COLOR_PURE_WHITE = 0xFEFFFFFF.toInt()
 
     const val ALIGN_CENTER = 0
     const val ALIGN_LEFT = 1
@@ -54,7 +62,7 @@ object DesktopLyricsManager {
     val TEXT_COLOR_OPTIONS: List<Pair<Int, String>> = listOf(
         COLOR_AUTO to "自动",
         COLOR_FOLLOW_COVER to "跟随封面",
-        0xFFFFFFFF.toInt() to "纯白",
+        COLOR_PURE_WHITE to "纯白",
         0xFFFFD98A.toInt() to "暖黄",
         0xFF9BE8C1.toInt() to "薄荷",
         0xFF9CD3FF.toInt() to "天蓝",
@@ -76,8 +84,7 @@ object DesktopLyricsManager {
         val size = sizeSp.coerceIn(12, 120)
         Prefs(context).desktopLyricsFontSizeSp = size
         mainHandler.post {
-            tvCurrent?.textSize = size.toFloat()
-            tvNext?.textSize = (size - 4).coerceAtLeast(12).toFloat()
+            lyricStage?.setFontSize(size)
         }
     }
 
@@ -99,17 +106,24 @@ object DesktopLyricsManager {
     private var windowManager: WindowManager? = null
 
     @Volatile
+    private var dismissBackdropView: View? = null
+
+    @Volatile
+    private var dismissBackdropParams: WindowManager.LayoutParams? = null
+
+    @Volatile
     private var floatingView: View? = null
 
     @Volatile
     private var layoutParams: WindowManager.LayoutParams? = null
 
     private var rootView: LinearLayout? = null
-    private var textContainer: LinearLayout? = null
-    private var tvCurrent: TextView? = null
-    private var tvNext: TextView? = null
-    private var controlsBar: LinearLayout? = null
+    private var lyricsCard: View? = null
+    private var lyricStage: DesktopLyricStage? = null
+    private var controlsBar: DesktopLyricsControls? = null
     private var controlsDivider: View? = null
+    private var controlsDivider2: View? = null
+    private var snapAnimator: ValueAnimator? = null
     private var btnPlayPause: ImageButton? = null
     private var btnPrev: ImageButton? = null
     private var btnNext: ImageButton? = null
@@ -120,16 +134,7 @@ object DesktopLyricsManager {
     private var btnLock: ImageButton? = null
     private var btnClose: ImageButton? = null
 
-    @Volatile
-    private var isPlayingState: Boolean = false
-    @Volatile
-    private var lastTitle: String = ""
-    @Volatile
-    private var lastArtist: String = ""
-    @Volatile
-    private var lastCurLyric: String = ""
-    @Volatile
-    private var lastNextLyric: String = ""
+    private var displayedPlaying: Boolean? = null
 
     private val autoHideRunnable = Runnable {
         hideControls()
@@ -174,6 +179,7 @@ object DesktopLyricsManager {
             val params = layoutParams ?: return@post
             val wm = windowManager ?: return@post
 
+            // 锁定态优先保证底层应用正常触摸（全手势穿透）
             if (locked) {
                 params.flags = params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
                 showUnlockNotification(app)
@@ -228,17 +234,18 @@ object DesktopLyricsManager {
         }
     }
 
-    /** 从专辑封面更新强调色；启用「跟随封面」时即时重刷颜色 */
+    internal fun usesCoverAccent(color: Int): Boolean = color == COLOR_AUTO || color == COLOR_FOLLOW_COVER
+
+    /** 从专辑封面更新自动配色和跟随封面的强调色 */
     fun updateCoverColor(context: Context, argb: Int) {
-        if (argb == 0) return
+        if (coverAccentArgb == argb) return
         coverAccentArgb = argb
         val app = context.applicationContext
-        if (floatingView == null) return
-        val prefs = Prefs(app)
-        if (prefs.desktopLyricsTextColor != COLOR_FOLLOW_COVER) return
+        if (floatingView == null || !usesCoverAccent(Prefs(app).desktopLyricsTextColor)) return
         mainHandler.post {
-            if (floatingView != null && Prefs(app).desktopLyricsTextColor == COLOR_FOLLOW_COVER) {
-                applyBgMode(app, DesktopLyricsBgMode.fromId(Prefs(app).desktopLyricsBgMode))
+            val prefs = Prefs(app)
+            if (floatingView != null && usesCoverAccent(prefs.desktopLyricsTextColor)) {
+                applyBgMode(app, DesktopLyricsBgMode.fromId(prefs.desktopLyricsBgMode))
             }
         }
     }
@@ -313,15 +320,13 @@ object DesktopLyricsManager {
     private fun applyAlignmentInternal(context: Context, updateLayout: Boolean) {
         val align = Prefs(context).desktopLyricsAlign
         val hGrav = textGravityForAlign(align)
-        textContainer?.gravity = hGrav
-        (textContainer?.layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
+        lyricStage?.setAlignment(hGrav)
+        (lyricsCard?.layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
             if (lp.gravity != hGrav) {
                 lp.gravity = hGrav
-                textContainer?.layoutParams = lp
+                lyricsCard?.layoutParams = lp
             }
         }
-        tvCurrent?.gravity = hGrav or Gravity.CENTER_VERTICAL
-        tvNext?.gravity = hGrav or Gravity.CENTER_VERTICAL
         (controlsBar?.layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
             if (lp.gravity != hGrav) {
                 lp.gravity = hGrav
@@ -347,11 +352,11 @@ object DesktopLyricsManager {
         val hsv = FloatArray(3)
         Color.colorToHSV(baseArgb, hsv)
         if (mode == DesktopLyricsBgMode.LIGHT) {
-            hsv[1] = hsv[1].coerceIn(0.45f, 0.90f)
-            hsv[2] = hsv[2].coerceAtMost(0.42f)
+            hsv[1] = hsv[1].coerceIn(0.35f, 0.65f)
+            hsv[2] = hsv[2].coerceIn(0.32f, 0.52f)
         } else {
-            hsv[1] = hsv[1].coerceIn(0.32f, 0.78f)
-            hsv[2] = hsv[2].coerceAtLeast(0.90f)
+            hsv[1] = hsv[1].coerceIn(0.28f, 0.52f)
+            hsv[2] = hsv[2].coerceIn(0.90f, 0.98f)
         }
         return Color.HSVToColor(0xFF, hsv)
     }
@@ -359,23 +364,20 @@ object DesktopLyricsManager {
     /** 应用背景模式到当前悬浮窗 */
     private fun applyBgMode(context: Context, mode: DesktopLyricsBgMode) {
         val root = rootView ?: return
-        val curTv = tvCurrent ?: return
-        val nextTv = tvNext ?: return
+        val card = lyricsCard ?: root
+        val stage = lyricStage ?: return
         val cBar = controlsBar ?: return
         val divider = controlsDivider
+        val divider2 = controlsDivider2
+        root.background = null
+        root.elevation = 0f
 
         when (mode) {
             DesktopLyricsBgMode.NONE -> {
-                // 没有背景：纯悬浮透明，立体高对比阴影保证在任何桌面与应用上都清晰可见
-                root.background = null
-                root.elevation = 0f
+                card.background = null
+                card.elevation = 0f
                 cBar.setBackgroundResource(R.drawable.desktop_lyrics_controls_bg)
-
-                curTv.setTextColor(Color.WHITE)
-                curTv.setShadowLayer(8f, 0f, 2f, 0xE6000000.toInt())
-
-                nextTv.setTextColor(0xD9FFFFFF.toInt())
-                nextTv.setShadowLayer(6f, 0f, 1f, 0xD9000000.toInt())
+                cBar.elevation = 0f
 
                 val tintWhite = Color.WHITE
                 btnPrev?.setColorFilter(tintWhite, PorterDuff.Mode.SRC_IN)
@@ -386,19 +388,14 @@ object DesktopLyricsManager {
                 btnFontMinus?.setColorFilter(tintWhite, PorterDuff.Mode.SRC_IN)
                 btnFontPlus?.setColorFilter(tintWhite, PorterDuff.Mode.SRC_IN)
                 btnLock?.setColorFilter(tintWhite, PorterDuff.Mode.SRC_IN)
-                divider?.setBackgroundColor(0x33FFFFFF)
+                divider?.setBackgroundColor(0x24FFFFFF)
+                divider2?.setBackgroundColor(0x24FFFFFF)
             }
             DesktopLyricsBgMode.LIGHT -> {
-                // 浅色半透明：磨砂浅白圆角底板，深色文字高清晰可读性
-                root.setBackgroundResource(R.drawable.desktop_lyrics_bg_light)
-                root.elevation = 8f
-                cBar.background = null
-
-                curTv.setTextColor(0xDE1A1A1E.toInt())
-                curTv.setShadowLayer(3f, 0f, 1f, 0x26000000.toInt())
-
-                nextTv.setTextColor(0x8A2A2A32.toInt())
-                nextTv.setShadowLayer(0f, 0f, 0f, 0)
+                card.setBackgroundResource(R.drawable.desktop_lyrics_bg_light)
+                card.elevation = 6f
+                cBar.setBackgroundResource(R.drawable.desktop_lyrics_bg_light)
+                cBar.elevation = 6f
 
                 val tintDark = 0xFF2A2A32.toInt()
                 btnPrev?.setColorFilter(tintDark, PorterDuff.Mode.SRC_IN)
@@ -410,18 +407,13 @@ object DesktopLyricsManager {
                 btnFontPlus?.setColorFilter(tintDark, PorterDuff.Mode.SRC_IN)
                 btnLock?.setColorFilter(tintDark, PorterDuff.Mode.SRC_IN)
                 divider?.setBackgroundColor(0x26000000)
+                divider2?.setBackgroundColor(0x26000000)
             }
             DesktopLyricsBgMode.DARK -> {
-                // 深色半透明：45% 轻透黑磨砂，柔和自然不压抑
-                root.setBackgroundResource(R.drawable.desktop_lyrics_bg_dark)
-                root.elevation = 8f
-                cBar.background = null
-
-                curTv.setTextColor(Color.WHITE)
-                curTv.setShadowLayer(4f, 0f, 1f, 0x80000000.toInt())
-
-                nextTv.setTextColor(0xB3FFFFFF.toInt())
-                nextTv.setShadowLayer(2f, 0f, 1f, 0x66000000.toInt())
+                card.setBackgroundResource(R.drawable.desktop_lyrics_bg_dark)
+                card.elevation = 6f
+                cBar.setBackgroundResource(R.drawable.desktop_lyrics_controls_bg)
+                cBar.elevation = 6f
 
                 val tintWhite = Color.WHITE
                 btnPrev?.setColorFilter(tintWhite, PorterDuff.Mode.SRC_IN)
@@ -432,24 +424,34 @@ object DesktopLyricsManager {
                 btnFontMinus?.setColorFilter(tintWhite, PorterDuff.Mode.SRC_IN)
                 btnFontPlus?.setColorFilter(tintWhite, PorterDuff.Mode.SRC_IN)
                 btnLock?.setColorFilter(tintWhite, PorterDuff.Mode.SRC_IN)
-                divider?.setBackgroundColor(0x33FFFFFF)
+                divider?.setBackgroundColor(0x24FFFFFF)
+                divider2?.setBackgroundColor(0x24FFFFFF)
             }
         }
-        btnClose?.setColorFilter(0xFFEF5350.toInt(), PorterDuff.Mode.SRC_IN)
+        val closeTint = if (mode == DesktopLyricsBgMode.LIGHT) 0x992A2A32.toInt() else 0xB8FFFFFF.toInt()
+        btnClose?.setColorFilter(closeTint, PorterDuff.Mode.SRC_IN)
 
-        // 用户自定义文字颜色或跟随封面色彩覆盖背景模式自带配色；
-        // 「跟随封面」若暂未拿到封面强调色则平滑回退自动对比色。
-        val customPref = Prefs(context).desktopLyricsTextColor
-        val resolvedColor = when (customPref) {
-            COLOR_AUTO -> 0
-            COLOR_FOLLOW_COVER -> coverAccentArgb.takeIf { it != 0 }?.let { tuneCoverColorForBg(it, mode) } ?: 0
-            else -> customPref
+        val colorPref = Prefs(context).desktopLyricsTextColor
+        val light = mode == DesktopLyricsBgMode.LIGHT
+        val accent = coverAccentArgb
+        val highlight = when (colorPref) {
+            COLOR_AUTO -> if (light) 0xFF18191F.toInt() else Color.WHITE
+            COLOR_FOLLOW_COVER -> if (accent != 0) tuneCoverColorForBg(accent, mode) else if (light) 0xFF18191F.toInt() else Color.WHITE
+            COLOR_PURE_WHITE -> Color.WHITE
+            else -> colorPref
         }
-        if (resolvedColor != 0) {
-            curTv.setTextColor(resolvedColor)
-            val alpha = (Color.alpha(resolvedColor) * 0.72f).toInt().coerceIn(90, 255)
-            nextTv.setTextColor(Color.argb(alpha, Color.red(resolvedColor), Color.green(resolvedColor), Color.blue(resolvedColor)))
-            val tint = (resolvedColor and 0x00FFFFFF) or (0xE0 shl 24)
+        val unsung = when (colorPref) {
+            COLOR_AUTO -> if (light) 0x7318191F else 0x85FFFFFF.toInt()
+            COLOR_PURE_WHITE -> 0x85FFFFFF.toInt()
+            else -> if (light) 0x7824262C else 0xB8FFFFFF.toInt()
+        }
+        when (mode) {
+            DesktopLyricsBgMode.NONE -> stage.setPalette(highlight, unsung, 6.0f, 1.2f, 0x6B000000, 0f, Color.TRANSPARENT)
+            DesktopLyricsBgMode.LIGHT -> stage.setPalette(highlight, unsung, 3f, 1f, 0x26000000)
+            DesktopLyricsBgMode.DARK -> stage.setPalette(highlight, unsung, 4f, 1f, 0x80000000.toInt())
+        }
+        if (colorPref != COLOR_AUTO && (colorPref != COLOR_FOLLOW_COVER || accent != 0)) {
+            val tint = (highlight and 0x00FFFFFF) or (0xE0 shl 24)
             listOf(btnPrev, btnPlayPause, btnNext, btnBgStyle, btnTextColor, btnFontMinus, btnFontPlus, btnLock)
                 .forEach { it?.setColorFilter(tint, PorterDuff.Mode.SRC_IN) }
         }
@@ -477,7 +479,8 @@ object DesktopLyricsManager {
                 WindowManager.LayoutParams.TYPE_PHONE
             }
 
-            var flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            var flags = WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED or
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
             if (locked) {
                 flags = flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
@@ -506,11 +509,11 @@ object DesktopLyricsManager {
             floatingView = view
 
             rootView = view.findViewById(R.id.desktop_lyrics_root)
-            textContainer = view.findViewById(R.id.desktop_lyrics_text_container)
-            tvCurrent = view.findViewById(R.id.tv_lyric_current)
-            tvNext = view.findViewById(R.id.tv_lyric_next)
+            lyricsCard = view.findViewById(R.id.desktop_lyrics_card)
+            lyricStage = view.findViewById(R.id.desktop_lyrics_text_container)
             controlsBar = view.findViewById(R.id.desktop_lyrics_controls)
             controlsDivider = view.findViewById(R.id.controls_divider)
+            controlsDivider2 = view.findViewById(R.id.controls_divider_2)
             btnPrev = view.findViewById(R.id.btn_prev)
             btnPlayPause = view.findViewById(R.id.btn_play_pause)
             btnNext = view.findViewById(R.id.btn_next)
@@ -521,9 +524,7 @@ object DesktopLyricsManager {
             btnLock = view.findViewById(R.id.btn_lock)
             btnClose = view.findViewById(R.id.btn_close)
 
-            val fontSize = prefs.desktopLyricsFontSizeSp
-            tvCurrent?.textSize = fontSize.toFloat()
-            tvNext?.textSize = (fontSize - 4).coerceAtLeast(12).toFloat()
+            lyricStage?.setFontSize(prefs.desktopLyricsFontSizeSp)
 
             applyAlignmentInternal(app, updateLayout = false)
 
@@ -531,54 +532,212 @@ object DesktopLyricsManager {
             val bgMode = DesktopLyricsBgMode.fromId(prefs.desktopLyricsBgMode)
             applyBgMode(app, bgMode)
 
-            // 恢复/渲染最新文本
-            renderLyricsInternal(lastTitle, lastArtist, isPlayingState, lastCurLyric, lastNextLyric)
-
-            // 触摸与拖动手势
+            // 触摸收缩回弹、拖动磁吸（左/中/右同步对齐）、双击暂停/播放与长按震动呼出播控
             var initialX = 0
             var initialY = 0
             var initialTouchX = 0f
             var initialTouchY = 0f
             var isDragging = false
+            var longPressTriggered = false
+            var lastTapUpTimeMs = 0L
+            var dragSnapZone: Int? = null
+            var dragAlignPreview = prefs.desktopLyricsAlign
             val touchSlop = ViewConfiguration.get(app).scaledTouchSlop
-
-            view.setOnTouchListener { _, event ->
-                if (Prefs(app).desktopLyricsLocked) return@setOnTouchListener false
-                when (event.action) {
+            val touchTarget = lyricsCard ?: view
+            val longPressRunnable = Runnable {
+                val expanded = controlsBar?.isExpanded == true
+                if (!isDragging && !prefs.desktopLyricsLocked && !expanded) {
+                    longPressTriggered = true
+                    lastTapUpTimeMs = 0L
+                    performLightHaptic(app, touchTarget)
+                    animatePressScale(touchTarget, pressed = false)
+                    showControls()
+                }
+            }
+            touchTarget.setOnTouchListener { _, event ->
+                val isLocked = prefs.desktopLyricsLocked
+                when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
+                        snapAnimator?.cancel()
                         initialX = params.x
                         initialY = params.y
                         initialTouchX = event.rawX
                         initialTouchY = event.rawY
                         isDragging = false
+                        longPressTriggered = false
+                        dragSnapZone = null
+                        dragAlignPreview = prefs.desktopLyricsAlign
+                        animatePressScale(touchTarget, pressed = true)
+                        mainHandler.removeCallbacks(longPressRunnable)
+                        if (!isLocked && controlsBar?.isExpanded != true) {
+                            mainHandler.postDelayed(longPressRunnable, LONG_PRESS_TRIGGER_MS)
+                        }
                         true
                     }
                     MotionEvent.ACTION_MOVE -> {
+                        if (isLocked) return@setOnTouchListener true
                         val dx = event.rawX - initialTouchX
                         val dy = event.rawY - initialTouchY
                         if (!isDragging && hypot(dx.toDouble(), dy.toDouble()) > touchSlop) {
+                            mainHandler.removeCallbacks(longPressRunnable)
+                            lastTapUpTimeMs = 0L
                             isDragging = true
+                            animatePressScale(touchTarget, pressed = false)
                             hideControls()
                         }
                         if (isDragging) {
-                            val curAlign = Prefs(app).desktopLyricsAlign
-                            params.x = if (curAlign == ALIGN_RIGHT) {
-                                (initialX - dx).toInt()
-                            } else {
-                                (initialX + dx).toInt()
+                            val density = app.resources.displayMetrics.density
+                            val screenW = app.resources.displayMetrics.widthPixels.coerceAtLeast(1)
+                            val winW = view.width.coerceAtLeast(1)
+                            val curAlign = prefs.desktopLyricsAlign
+                            val edgeMargin = (8f * density).toInt()
+                            val stageView = lyricStage
+                            val stageOffsetInRoot = (lyricsCard?.left ?: 0) + (stageView?.left ?: 0)
+                            val (textLInStage, textRInStage) = stageView?.visibleTextHorizontalBounds() ?: (0f to winW.toFloat())
+                            val textLInWin = stageOffsetInRoot + textLInStage
+                            val textRInWin = stageOffsetInRoot + textRInStage
+
+                            val rawX = if (curAlign == ALIGN_RIGHT) (initialX - dx).toInt() else (initialX + dx).toInt()
+                            val rawLeft = when (curAlign) {
+                                ALIGN_LEFT -> rawX
+                                ALIGN_RIGHT -> screenW - winW - rawX
+                                else -> (screenW - winW) / 2 + rawX
+                            }
+                            val minWinLeft = (edgeMargin - textLInWin).toInt()
+                            val maxWinLeft = (screenW - edgeMargin - textRInWin).toInt().coerceAtLeast(minWinLeft)
+                            var clampedLeft = rawLeft.coerceIn(minWinLeft, maxWinLeft)
+
+                            // 窄磁吸判定：文字碰左右边线（<=4dp）贴边；文字中心或窗口中心进入中线 ±12dp 窄带时直接磁吸锁中线
+                            val textScreenL = clampedLeft + textLInWin
+                            val textScreenR = clampedLeft + textRInWin
+                            val textCenterX = (textScreenL + textScreenR) / 2f
+                            val winCenterX = clampedLeft + winW / 2f
+                            val edgeStickPx = 4f * density
+                            val centerBandPx = 12f * density
+                            val atLeftEdge = textScreenL <= edgeMargin + edgeStickPx
+                            val atRightEdge = textScreenR >= screenW - edgeMargin - edgeStickPx
+                            val atCenter = !atLeftEdge && !atRightEdge && (
+                                kotlin.math.abs(textCenterX - screenW / 2f) <= centerBandPx ||
+                                    kotlin.math.abs(winCenterX - screenW / 2f) <= 10f * density
+                            )
+                            val zone: Int? = when {
+                                atLeftEdge -> ALIGN_LEFT
+                                atRightEdge -> ALIGN_RIGHT
+                                atCenter -> ALIGN_CENTER
+                                else -> null
+                            }
+                            if (zone == ALIGN_CENTER) {
+                                clampedLeft = (screenW - winW) / 2
+                            }
+                            params.x = when (curAlign) {
+                                ALIGN_LEFT -> clampedLeft
+                                ALIGN_RIGHT -> screenW - winW - clampedLeft
+                                else -> clampedLeft - (screenW - winW) / 2
                             }
                             params.y = (initialY + dy).toInt().coerceIn(0, (dm.heightPixels - 80).coerceAtLeast(0))
                             runCatching { wm.updateViewLayout(view, params) }
+
+                            val prevZone = dragSnapZone
+                            dragSnapZone = zone
+                            if (zone != null && (zone != dragAlignPreview || zone != prevZone)) {
+                                dragAlignPreview = zone
+                                lyricStage?.setAlignment(textGravityForAlign(zone))
+                                performLightHaptic(app, touchTarget, durationMs = 10L, amplitude = 48)
+                            }
                         }
                         true
                     }
                     MotionEvent.ACTION_UP -> {
+                        mainHandler.removeCallbacks(longPressRunnable)
+                        animatePressScale(touchTarget, pressed = false)
                         if (isDragging) {
-                            prefs.desktopLyricsOffsetX = params.x
-                            prefs.desktopLyricsY = params.y
-                        } else {
-                            toggleControls(app)
+                            val screenW = app.resources.displayMetrics.widthPixels.coerceAtLeast(1)
+                            val winW = view.width.coerceAtLeast(1)
+                            val oldAlign = prefs.desktopLyricsAlign
+                            val zone = dragSnapZone
+                            if (zone != null) {
+                                val curLeft = when (oldAlign) {
+                                    ALIGN_LEFT -> params.x
+                                    ALIGN_RIGHT -> screenW - winW - params.x
+                                    else -> (screenW - winW) / 2 + params.x
+                                }
+                                val edgeMargin = (8f * app.resources.displayMetrics.density).toInt()
+                                val targetX = if (zone == ALIGN_CENTER) 0 else edgeMargin
+                                val startXInNewCoord = when (zone) {
+                                    ALIGN_LEFT -> curLeft
+                                    ALIGN_RIGHT -> screenW - winW - curLeft
+                                    else -> curLeft - (screenW - winW) / 2
+                                }
+                                prefs.desktopLyricsAlign = zone
+                                prefs.desktopLyricsOffsetX = targetX
+                                prefs.desktopLyricsY = params.y
+                                params.gravity = windowGravityForAlign(zone)
+                                params.x = startXInNewCoord
+                                applyAlignmentInternal(app, updateLayout = false)
+                                runCatching { wm.updateViewLayout(view, params) }
+                                snapAnimator?.cancel()
+                                snapAnimator = ValueAnimator.ofInt(startXInNewCoord, targetX).apply {
+                                    duration = 160L
+                                    interpolator = controlsEase
+                                    addUpdateListener { anim ->
+                                        if (floatingView === view) {
+                                            params.x = anim.animatedValue as Int
+                                            runCatching { wm.updateViewLayout(view, params) }
+                                        }
+                                    }
+                                    start()
+                                }
+                            } else {
+                                // 自由区松手：保留当前位置与拖动中已切换好的对齐状态
+                                if (dragAlignPreview != oldAlign) {
+                                    val curLeft = when (oldAlign) {
+                                        ALIGN_LEFT -> params.x
+                                        ALIGN_RIGHT -> screenW - winW - params.x
+                                        else -> (screenW - winW) / 2 + params.x
+                                    }
+                                    val newX = when (dragAlignPreview) {
+                                        ALIGN_LEFT -> curLeft
+                                        ALIGN_RIGHT -> screenW - winW - curLeft
+                                        else -> curLeft - (screenW - winW) / 2
+                                    }
+                                    prefs.desktopLyricsAlign = dragAlignPreview
+                                    prefs.desktopLyricsOffsetX = newX
+                                    params.gravity = windowGravityForAlign(dragAlignPreview)
+                                    params.x = newX
+                                    applyAlignmentInternal(app, updateLayout = true)
+                                } else {
+                                    prefs.desktopLyricsOffsetX = params.x
+                                }
+                                prefs.desktopLyricsY = params.y
+                            }
+                            lastTapUpTimeMs = 0L
+                        } else if (!longPressTriggered) {
+                            if (controlsBar?.isExpanded == true) {
+                                lastTapUpTimeMs = 0L
+                                hideControls()
+                            } else {
+                                val now = SystemClock.uptimeMillis()
+                                if (now - lastTapUpTimeMs in 1L..DOUBLE_TAP_TIMEOUT_MS) {
+                                    lastTapUpTimeMs = 0L
+                                    performLightHaptic(app, touchTarget, durationMs = 12L, amplitude = 55)
+                                    PlaybackService.executeWidgetCommand(PlaybackCommands.PLAY_PAUSE)
+                                } else {
+                                    lastTapUpTimeMs = now
+                                }
+                            }
                         }
+                        isDragging = false
+                        longPressTriggered = false
+                        true
+                    }
+                    MotionEvent.ACTION_CANCEL -> {
+                        mainHandler.removeCallbacks(longPressRunnable)
+                        animatePressScale(touchTarget, pressed = false)
+                        if (isDragging) {
+                            lyricStage?.setAlignment(textGravityForAlign(prefs.desktopLyricsAlign))
+                        }
+                        isDragging = false
+                        longPressTriggered = false
                         true
                     }
                     else -> false
@@ -622,6 +781,28 @@ object DesktopLyricsManager {
                 setEnabled(app, false)
             }
 
+            // 在歌词窗口正下方预挂载全屏透明防穿透拦截层（默认 0x0 不可触摸），展开播控时激活以拦截任意外部点击并关闭
+            val backdrop = View(app).apply {
+                setBackgroundColor(Color.TRANSPARENT)
+                setOnTouchListener { _, ev ->
+                    if (ev.actionMasked == MotionEvent.ACTION_DOWN && controlsBar?.isExpanded == true) {
+                        hideControls()
+                    }
+                    true
+                }
+            }
+            val backdropParams = WindowManager.LayoutParams(
+                0,
+                0,
+                windowType,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT
+            )
+            dismissBackdropView = backdrop
+            dismissBackdropParams = backdropParams
+            runCatching { wm.addView(backdrop, backdropParams) }
             runCatching { wm.addView(view, params) }
             PlaybackService.wakePlaybackTicker()
 
@@ -635,21 +816,31 @@ object DesktopLyricsManager {
     fun hide(context: Context? = null) {
         val app = context?.applicationContext
         mainHandler.post {
-            hideControls()
+            mainHandler.removeCallbacks(autoHideRunnable)
+            snapAnimator?.cancel()
+            snapAnimator = null
+            controlsBar?.animate()?.cancel()
             val view = floatingView
+            val backdrop = dismissBackdropView
             val wm = windowManager
             if (view != null && wm != null) {
                 runCatching { wm.removeView(view) }
             }
+            if (backdrop != null && wm != null) {
+                runCatching { wm.removeView(backdrop) }
+            }
+            dismissBackdropView = null
+            dismissBackdropParams = null
             floatingView = null
             layoutParams = null
             windowManager = null
             rootView = null
-            textContainer = null
-            tvCurrent = null
-            tvNext = null
+            lyricStage = null
+            displayedPlaying = null
             controlsBar = null
+            lyricsCard = null
             controlsDivider = null
+            controlsDivider2 = null
             btnPrev = null
             btnPlayPause = null
             btnNext = null
@@ -664,20 +855,101 @@ object DesktopLyricsManager {
         }
     }
 
-    /** 切换控制面板可见性 */
-    private fun toggleControls(context: Context) {
-        val bar = controlsBar ?: return
-        if (bar.isVisible) {
-            hideControls()
+    private val controlsEase = PathInterpolator(0.22f, 1f, 0.36f, 1f)
+
+    private const val LONG_PRESS_TRIGGER_MS = 380L
+    private const val DOUBLE_TAP_TIMEOUT_MS = 280L
+    private val pressDownEase = PathInterpolator(0.2f, 0f, 0.2f, 1f)
+    private val pressUpEase = OvershootInterpolator(1.5f)
+
+    private fun animatePressScale(target: View, pressed: Boolean) {
+        target.animate().cancel()
+        if (pressed) {
+            target.animate()
+                .scaleX(0.94f)
+                .scaleY(0.94f)
+                .setDuration(110L)
+                .setInterpolator(pressDownEase)
+                .start()
         } else {
-            bar.isVisible = true
-            scheduleAutoHide()
+            target.animate()
+                .scaleX(1f)
+                .scaleY(1f)
+                .setDuration(190L)
+                .setInterpolator(pressUpEase)
+                .start()
         }
+    }
+
+    private fun performLightHaptic(context: Context, view: View, durationMs: Long = 18L, amplitude: Int = 75) {
+        val vibrated = runCatching {
+            val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                context.getSystemService(VibratorManager::class.java)?.defaultVibrator
+            } else {
+                @Suppress("DEPRECATION")
+                context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+            }
+            if (vibrator?.hasVibrator() == true) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    vibrator.vibrate(VibrationEffect.createOneShot(durationMs, amplitude))
+                } else {
+                    @Suppress("DEPRECATION")
+                    vibrator.vibrate(durationMs)
+                }
+                true
+            } else false
+        }.getOrDefault(false)
+        if (!vibrated) {
+            runCatching { view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS) }
+        }
+    }
+
+    private fun setDismissBackdropActive(active: Boolean) {
+        val wm = windowManager ?: return
+        val backdrop = dismissBackdropView ?: return
+        val bp = dismissBackdropParams ?: return
+        if (active) {
+            bp.width = WindowManager.LayoutParams.MATCH_PARENT
+            bp.height = WindowManager.LayoutParams.MATCH_PARENT
+            bp.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+        } else {
+            bp.width = 0
+            bp.height = 0
+            bp.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+        }
+        runCatching { wm.updateViewLayout(backdrop, bp) }
+    }
+
+    /** 展开播控条：只改变透明度零重排，同时激活全屏透明防穿透拦截层 */
+    private fun showControls() {
+        val bar = controlsBar ?: return
+        if (bar.isExpanded) return
+        bar.isExpanded = true
+        setDismissBackdropActive(true)
+        bar.animate().cancel()
+        bar.animate()
+            .alpha(1f)
+            .setDuration(160L)
+            .setInterpolator(controlsEase)
+            .start()
+        scheduleAutoHide()
     }
 
     private fun hideControls() {
         mainHandler.removeCallbacks(autoHideRunnable)
-        controlsBar?.isVisible = false
+        setDismissBackdropActive(false)
+        val bar = controlsBar ?: return
+        if (!bar.isExpanded) return
+        bar.isExpanded = false
+        bar.animate().cancel()
+        bar.animate()
+            .alpha(0f)
+            .setDuration(130L)
+            .setInterpolator(controlsEase)
+            .start()
     }
 
     private fun scheduleAutoHide() {
@@ -685,64 +957,32 @@ object DesktopLyricsManager {
         mainHandler.postDelayed(autoHideRunnable, 4500L)
     }
 
-    /** 随播放进度与状态刷新歌词 */
-    @Synchronized
-    fun onTick(
+    /** PlaybackService publishes one authoritative snapshot on the player thread (main). */
+    internal fun onTick(
         context: Context,
-        isPlaying: Boolean,
+        trackKey: String,
         title: String,
         artist: String,
-        lyricTriplet: WidgetState.LyricTriplet
+        lines: List<LyricLine>,
+        positionMs: Long,
+        isPlaying: Boolean,
+        speed: Float
     ) {
-        val cur = lyricTriplet.cur.ifBlank {
-            if (title.isNotBlank()) {
-                if (artist.isNotBlank()) "$title · $artist" else title
-            } else "山水有清音"
-        }
-        val next = lyricTriplet.next
-
-        val textChanged = cur != lastCurLyric || next != lastNextLyric
-        val playStateChanged = isPlaying != isPlayingState
-
-        lastTitle = title
-        lastArtist = artist
-        isPlayingState = isPlaying
-        lastCurLyric = cur
-        lastNextLyric = next
-
-        if (floatingView == null) {
-            val app = context.applicationContext
-            if (Prefs(app).desktopLyricsEnabled && hasOverlayPermission(app)) {
-                show(app)
-            }
+        val stage = lyricStage
+        if (stage == null) {
+            if (isEnabled(context) && hasOverlayPermission(context)) show(context)
             return
         }
-
-        // 仅在文本或播放状态发生实质改变时才 post 到主线程重绘，避免高频无谓刷新
-        if (textChanged || playStateChanged) {
-            mainHandler.post {
-                renderLyricsInternal(lastTitle, lastArtist, isPlayingState, lastCurLyric, lastNextLyric)
-            }
+        val fallback = when {
+            title.isBlank() -> "山水有清音"
+            artist.isBlank() -> title
+            else -> "$title · $artist"
         }
-    }
-
-    private fun renderLyricsInternal(
-        title: String,
-        artist: String,
-        isPlaying: Boolean,
-        cur: String,
-        next: String
-    ) {
-        tvCurrent?.text = cur
-        if (next.isNotBlank()) {
-            tvNext?.text = next
-            tvNext?.isVisible = true
-        } else {
-            tvNext?.isVisible = false
+        stage.sync(trackKey, lines, fallback, positionMs, if (isPlaying) speed else 0f)
+        if (displayedPlaying != isPlaying) {
+            btnPlayPause?.setImageResource(if (isPlaying) R.drawable.widget_ic_pause else R.drawable.widget_ic_play)
+            displayedPlaying = isPlaying
         }
-        btnPlayPause?.setImageResource(
-            if (isPlaying) R.drawable.widget_ic_pause else R.drawable.widget_ic_play
-        )
     }
 
     /** 发送锁定状态的通知 */

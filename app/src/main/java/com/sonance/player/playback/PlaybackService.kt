@@ -1288,10 +1288,13 @@ class PlaybackService : MediaLibraryService() {
 
         DesktopLyricsManager.onTick(
             context = applicationContext,
-            isPlaying = player.isPlaying,
+            trackKey = query.lyricKey,
             title = query.title,
             artist = query.artist,
-            lyricTriplet = triplet
+            lines = widgetLyricLines,
+            positionMs = posMs + offsetMs,
+            isPlaying = player.isPlaying,
+            speed = player.playbackParameters.speed
         )
         ExternalLyricBridge.onTick(
             context = applicationContext,
@@ -1526,7 +1529,7 @@ class PlaybackService : MediaLibraryService() {
 
                 val desktopKey = "${s.mediaId}|${s.coverKey.orEmpty()}"
                 if (servicePrefs.desktopLyricsEnabled &&
-                    servicePrefs.desktopLyricsTextColor == DesktopLyricsManager.COLOR_FOLLOW_COVER &&
+                    DesktopLyricsManager.usesCoverAccent(servicePrefs.desktopLyricsTextColor) &&
                     desktopKey != lastDesktopCoverSyncKey
                 ) {
                     lastDesktopCoverSyncKey = desktopKey
@@ -1539,15 +1542,12 @@ class PlaybackService : MediaLibraryService() {
                             sourceUri = parsedUri,
                             coverKey = s.coverKey
                         ) ?: ArtworkLoader.online(s.mediaId)
-                        if (img != null) {
-                            val argb = DesktopLyricsManager.extractVibrantAccent(img.asAndroidBitmap())
-                            if (argb != 0) {
-                                DesktopLyricsManager.updateCoverColor(applicationContext, argb)
-                                return@launch
-                            }
+                        val accent = img?.let { DesktopLyricsManager.extractVibrantAccent(it.asAndroidBitmap()) } ?: 0
+                        val color = if (accent != 0) accent else {
+                            ArtworkLoader.tintOf(s.albumId, parsedUri, s.coverKey)?.center ?: 0
                         }
-                        ArtworkLoader.tintOf(s.albumId, parsedUri, s.coverKey)?.center?.let { c ->
-                            if (c != 0) DesktopLyricsManager.updateCoverColor(applicationContext, c)
+                        if (desktopKey == lastDesktopCoverSyncKey) {
+                            DesktopLyricsManager.updateCoverColor(applicationContext, color)
                         }
                     }
                 }
@@ -1585,13 +1585,6 @@ class PlaybackService : MediaLibraryService() {
                         triplet
                     )
                 }
-                DesktopLyricsManager.onTick(
-                    context = applicationContext,
-                    isPlaying = s.isPlaying,
-                    title = s.title,
-                    artist = s.artist,
-                    lyricTriplet = triplet
-                )
             }
         }
     }

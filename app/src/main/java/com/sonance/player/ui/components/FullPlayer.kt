@@ -1425,9 +1425,40 @@ fun FullPlayer(
             }
         )
     }
+    // 共享黑胶旋转时钟：所有分页共享同一份实时角度状态，彻底消除按钮/自动切歌后
+    // HorizontalPager 静默对齐页码时新旧 VinylCover 切换导致的「闪回 0° 重转」卡顿感，
+    // 同时让退场旧唱片从当前角度自然滑出而不瞬间归零。
+    val vinylSpinClock = remember { VinylSpinClock() }
+    val vinylSpinSongId = queue.getOrNull(displayedQueueIndex)?.id ?: state.mediaId
+    remember(vinylSpinSongId) {
+        vinylSpinClock.syncSong(vinylSpinSongId)
+        true
+    }
+    val vinylLifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(vinylMode, state.isPlaying, layer, coveredByVinyl, vinylLifecycleOwner) {
+        if (!vinylMode || !state.isPlaying || layer != PlayerLayer.COVER || coveredByVinyl) {
+            return@LaunchedEffect
+        }
+        vinylLifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            var last = withFrameNanos { it }
+            var accNs = 0L
+            while (true) {
+                val now = withFrameNanos { it }
+                val dtNs = (now - last).coerceIn(0L, 100_000_000L)
+                last = now
+                accNs += dtNs
+                if (accNs >= 16_000_000L) {
+                    vinylSpinClock.activeAngleState.floatValue =
+                        (vinylSpinClock.activeAngleState.floatValue + accNs / 1_000_000_000f * VINYL_DEG_PER_SEC) % 360f
+                    accNs = 0L
+                }
+            }
+        }
+    }
     androidx.compose.runtime.CompositionLocalProvider(
         LocalSkin provides playerUiSkin,
-        LocalUsbExclusiveBadge provides usbBadgeState
+        LocalUsbExclusiveBadge provides usbBadgeState,
+        LocalVinylSpinClock provides vinylSpinClock
     ) {
     Box(
         modifier
@@ -2965,18 +2996,57 @@ private val VINYL_BRUSH = Brush.radialGradient(
  *
  * 长按换封面、双击开晕染面板的手势由调用方挂在外层（[onCoverGesture]），照旧可用。
  */
+/**
+ * 跨分页共享的黑胶旋转状态容器：
+ * - 当前曲目在切换动效期间（原页）与动效落定后（Pager 对齐的新页）读取同一份实时角度，零闪回；
+ * - 切歌瞬间将上一首的角度快照到 [exitingAngle]，退场旧唱片保持原角度平滑滑出，不瞬间跳回 0°。
+ */
+private class VinylSpinClock {
+    val activeSongIdState = androidx.compose.runtime.mutableLongStateOf(Long.MIN_VALUE)
+    val exitingSongIdState = androidx.compose.runtime.mutableLongStateOf(Long.MIN_VALUE)
+    val exitingAngleState = mutableFloatStateOf(0f)
+    val activeAngleState = mutableFloatStateOf(0f)
+
+    fun syncSong(songId: Long) {
+        val cur = activeSongIdState.longValue
+        if (songId == cur) return
+        if (cur != Long.MIN_VALUE) {
+            exitingSongIdState.longValue = cur
+            exitingAngleState.floatValue = activeAngleState.floatValue
+        }
+        activeSongIdState.longValue = songId
+        activeAngleState.floatValue = 0f
+    }
+
+    fun angleFor(songId: Long, isExitingGhost: Boolean): Float {
+        if (isExitingGhost) {
+            return if (songId == exitingSongIdState.longValue) exitingAngleState.floatValue else 0f
+        }
+        if (songId == activeSongIdState.longValue) {
+            return activeAngleState.floatValue
+        }
+        if (songId == exitingSongIdState.longValue) {
+            return exitingAngleState.floatValue
+        }
+        return 0f
+    }
+}
+
+private val LocalVinylSpinClock = androidx.compose.runtime.staticCompositionLocalOf<VinylSpinClock?> { null }
+
 @Composable
 private fun VinylCover(
     song: Song,
     isPlaying: Boolean,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isExitingGhost: Boolean = false
 ) {
-    // 自己拿 withFrameNanos 累加角度并写进 State 在 graphicsLayer 绘制期读取：
-    // 避免 120Hz 触发 CoverArt 重组、暂停时立即进入 0fps、退后台自动停帧，旋转节流到 ~60fps。
-    val angleState = remember { mutableFloatStateOf(0f) }
+    val sharedClock = LocalVinylSpinClock.current
+    // 兜底：若未挂载在 FullPlayer 共享时钟下，仍保留独立 60fps 帧循环
+    val fallbackAngleState = remember { mutableFloatStateOf(0f) }
     val lifecycleOwner = LocalLifecycleOwner.current
-    LaunchedEffect(isPlaying, lifecycleOwner) {
-        if (!isPlaying) return@LaunchedEffect
+    LaunchedEffect(sharedClock, isPlaying, isExitingGhost, lifecycleOwner) {
+        if (sharedClock != null || !isPlaying || isExitingGhost) return@LaunchedEffect
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             var last = withFrameNanos { it }
             var accNs = 0L
@@ -2986,8 +3056,8 @@ private fun VinylCover(
                 last = now
                 accNs += dtNs
                 if (accNs >= 16_000_000L) {
-                    angleState.floatValue =
-                        (angleState.floatValue + accNs / 1_000_000_000f * VINYL_DEG_PER_SEC) % 360f
+                    fallbackAngleState.floatValue =
+                        (fallbackAngleState.floatValue + accNs / 1_000_000_000f * VINYL_DEG_PER_SEC) % 360f
                     accNs = 0L
                 }
             }
@@ -3002,7 +3072,8 @@ private fun VinylCover(
             Modifier
                 .aspectRatio(1f)
                 .graphicsLayer {
-                    rotationZ = angleState.floatValue
+                    rotationZ = sharedClock?.angleFor(song.id, isExitingGhost)
+                        ?: fallbackAngleState.floatValue
                 },
             contentAlignment = Alignment.Center
         ) {
@@ -3382,7 +3453,6 @@ private fun PlayerMoreActionsSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val prefs = remember { com.sonance.player.data.Prefs(context) }
     var desktopLyricsOn by remember { mutableStateOf(prefs.desktopLyricsEnabled) }
-    var expandMotionAndDir by remember { mutableStateOf(false) }
 
     val eqActive = com.sonance.player.playback.EqBus.enabled ||
         (com.sonance.player.playback.SoundFxBus.enabled && !com.sonance.player.playback.SoundFxBus.bypass)
@@ -3783,66 +3853,41 @@ private fun PlayerMoreActionsSheet(
                     )
                 }
 
-                // 折叠微调：切歌动效与更多方向（默认收起，保持首屏高度极度克制）
+                // 切歌动效与氛围方向（常驻展开，不可收起）
                 if (layoutStyle == PlayerLayoutStyle.CLASSIC || layoutStyle == PlayerLayoutStyle.INK_SCROLL) {
-                    val currentMotionLabel = if (layoutStyle == PlayerLayoutStyle.CLASSIC) {
-                        switchMotion.label
-                    } else {
-                        inkSwitchMotion.label
-                    }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable {
-                                hapticTick(context)
-                                expandMotionAndDir = !expandMotionAndDir
-                            }
-                            .padding(vertical = 2.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "切歌动效与氛围方向",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = skin.textMuted
-                        )
-                        Text(
-                            text = if (expandMotionAndDir) "收起" else "$currentMotionLabel · 展开",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = skin.accent,
-                            fontWeight = FontWeight.Medium
-                        )
-                    }
-                    if (expandMotionAndDir) {
-                        if (layoutStyle == PlayerLayoutStyle.CLASSIC) {
-                            FluidSegmentedBar(
-                                options = PlayerSwitchMotion.entries.map { it.label },
-                                selectedIndex = PlayerSwitchMotion.entries.indexOf(switchMotion),
-                                onSelect = { idx ->
-                                    hapticTick(context)
-                                    onSwitchMotionChange(PlayerSwitchMotion.entries[idx])
-                                }
-                            )
-                        } else {
-                            FluidSegmentedBar(
-                                options = InkSwitchMotion.entries.map { it.label },
-                                selectedIndex = InkSwitchMotion.entries.indexOf(inkSwitchMotion),
-                                onSelect = { idx ->
-                                    hapticTick(context)
-                                    onInkSwitchMotionChange(InkSwitchMotion.entries[idx])
-                                }
-                            )
-                        }
+                    Text(
+                        text = "切歌动效与氛围方向",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = skin.textMuted,
+                        modifier = Modifier.padding(vertical = 2.dp)
+                    )
+                    if (layoutStyle == PlayerLayoutStyle.CLASSIC) {
                         FluidSegmentedBar(
-                            options = GlowMode.entries.map { it.label },
-                            selectedIndex = GlowMode.entries.indexOf(glowMode),
+                            options = PlayerSwitchMotion.entries.map { it.label },
+                            selectedIndex = PlayerSwitchMotion.entries.indexOf(switchMotion),
                             onSelect = { idx ->
                                 hapticTick(context)
-                                onGlowModeChange(GlowMode.entries[idx])
+                                onSwitchMotionChange(PlayerSwitchMotion.entries[idx])
+                            }
+                        )
+                    } else {
+                        FluidSegmentedBar(
+                            options = InkSwitchMotion.entries.map { it.label },
+                            selectedIndex = InkSwitchMotion.entries.indexOf(inkSwitchMotion),
+                            onSelect = { idx ->
+                                hapticTick(context)
+                                onInkSwitchMotionChange(InkSwitchMotion.entries[idx])
                             }
                         )
                     }
+                    FluidSegmentedBar(
+                        options = GlowMode.entries.map { it.label },
+                        selectedIndex = GlowMode.entries.indexOf(glowMode),
+                        onSelect = { idx ->
+                            hapticTick(context)
+                            onGlowModeChange(GlowMode.entries[idx])
+                        }
+                    )
                 }
             }
 
@@ -4352,7 +4397,8 @@ private fun SwitchCoverSlot(
                 VinylCover(
                     song = activeSwitch.fromSong,
                     isPlaying = false,
-                    modifier = outMod
+                    modifier = outMod,
+                    isExitingGhost = true
                 )
             } else {
                 // 退场旧封面直接画内存快照位图/静态占位，避免 Frame 0 触发 CoverArt 状态与异步解码
@@ -4593,11 +4639,12 @@ private fun PlayerPage(
     // ArtworkLoader.tintOf 读的是 SnapshotStateMap，于是分页器里**同时组合的 3 页**
     // 都对 tints 建立了快照依赖，任何一首歌的色卡被算出来都会让它们全部失效重组。
     val coverKey = OnlineCover.keyOf(song.title, song.artist)
-    val showHiResBadge = if (hiResBadgeEnabled) {
-        rememberHiResBadgeVisible(song, streamQuality)
-    } else {
-        false
-    }
+    val qualityBadge = rememberEffectiveQualityBadge(
+        song = song,
+        streamQuality = streamQuality,
+        forceGoldBadge = hiResBadgeEnabled
+    )
+    val showHiResBadge = qualityBadge != null
     val hiResBadgeAlpha by animateFloatAsState(
         targetValue = if (!lyricsExpanded && showHiResBadge) 1f else 0f,
         animationSpec = tween(durationMillis = 150),
@@ -4723,8 +4770,9 @@ private fun PlayerPage(
                                                     onClick = usbBadge.onClick
                                                 )
                                             }
-                                            if (hiResBadgeAlpha > 0.001f) {
-                                                HiResGoldBadge(
+                                            if (hiResBadgeAlpha > 0.001f && qualityBadge != null) {
+                                                TieredAudioQualityBadge(
+                                                    info = qualityBadge,
                                                     badgeSize = hiResBadgeSize,
                                                     modifier = Modifier.graphicsLayer { alpha = hiResBadgeAlpha }
                                                 )
@@ -4900,8 +4948,9 @@ private fun PlayerPage(
                                                     onClick = usbBadge.onClick
                                                 )
                                             }
-                                            if (hiResBadgeAlpha > 0.001f) {
-                                                HiResGoldBadge(
+                                            if (hiResBadgeAlpha > 0.001f && qualityBadge != null) {
+                                                TieredAudioQualityBadge(
+                                                    info = qualityBadge,
                                                     badgeSize = hiResBadgeSize,
                                                     modifier = Modifier.graphicsLayer { alpha = hiResBadgeAlpha }
                                                 )
@@ -5062,8 +5111,9 @@ private fun PlayerPage(
                                         onClick = usbBadge.onClick
                                     )
                                 }
-                                if (hiResBadgeAlpha > 0.001f) {
-                                    HiResGoldBadge(
+                                if (hiResBadgeAlpha > 0.001f && qualityBadge != null) {
+                                    TieredAudioQualityBadge(
+                                        info = qualityBadge,
                                         badgeSize = hiResBadgeSize,
                                         modifier = Modifier.graphicsLayer { alpha = hiResBadgeAlpha }
                                     )
@@ -5240,12 +5290,26 @@ private fun PlayerPage(
                             Box(
                                 Modifier
                                     .fillMaxSize()
+                                    .padding(vertical = 18.dp)
                                     .nestedScroll(lyricsScrollGuard)
                                     .clickable(
                                         interactionSource = remember { MutableInteractionSource() },
                                         indication = null,
                                         onClick = onCoverTap
                                     )
+                                    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                                    .drawWithContent {
+                                        drawContent()
+                                        drawRect(
+                                            brush = Brush.verticalGradient(
+                                                0.00f to Color.Transparent,
+                                                0.16f to Color.Black,
+                                                0.84f to Color.Black,
+                                                1.00f to Color.Transparent
+                                            ),
+                                            blendMode = androidx.compose.ui.graphics.BlendMode.DstIn
+                                        )
+                                    }
                             ) {
                                 InlineLyrics(
                                     song = song,
@@ -5256,6 +5320,8 @@ private fun PlayerPage(
                                     glowImage = glowImage,
                                     seekEnabled = false,
                                     binaryContrast = true,
+                                    anchorFraction = 0.24f,
+                                    horizontalPadding = 12.dp,
                                     modifier = Modifier.fillMaxSize()
                                 )
                             }
@@ -5294,8 +5360,9 @@ private fun PlayerPage(
                                         onClick = usbBadgeWide.onClick
                                     )
                                 }
-                                if (hiResBadgeAlpha > 0.001f) {
-                                    HiResGoldBadge(
+                                if (hiResBadgeAlpha > 0.001f && qualityBadge != null) {
+                                    TieredAudioQualityBadge(
+                                        info = qualityBadge,
                                         badgeSize = hiResBadgeSize,
                                         modifier = Modifier.graphicsLayer { alpha = hiResBadgeAlpha }
                                     )
@@ -5471,12 +5538,26 @@ private fun PlayerPage(
                             Box(
                                 Modifier
                                     .fillMaxSize()
+                                    .padding(top = 24.dp, bottom = 28.dp)
                                     .nestedScroll(lyricsScrollGuard)
                                     .clickable(
                                         interactionSource = remember { MutableInteractionSource() },
                                         indication = null,
                                         onClick = onCoverTap
                                     )
+                                    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                                    .drawWithContent {
+                                        drawContent()
+                                        drawRect(
+                                            brush = Brush.verticalGradient(
+                                                0.00f to Color.Transparent,
+                                                0.16f to Color.Black,
+                                                0.84f to Color.Black,
+                                                1.00f to Color.Transparent
+                                            ),
+                                            blendMode = androidx.compose.ui.graphics.BlendMode.DstIn
+                                        )
+                                    }
                             ) {
                                 InlineLyrics(
                                     song = song,
@@ -5487,6 +5568,8 @@ private fun PlayerPage(
                                     glowImage = glowImage,
                                     seekEnabled = false,
                                     binaryContrast = true,
+                                    anchorFraction = 0.24f,
+                                    horizontalPadding = 8.dp,
                                     modifier = Modifier.fillMaxSize()
                                 )
                             }
@@ -5557,8 +5640,9 @@ private fun PlayerPage(
                                         onClick = usbBadgePortrait.onClick
                                     )
                                 }
-                                if (hiResBadgeAlpha > 0.001f) {
-                                    HiResGoldBadge(
+                                if (hiResBadgeAlpha > 0.001f && qualityBadge != null) {
+                                    TieredAudioQualityBadge(
+                                        info = qualityBadge,
                                         badgeSize = hiResBadgeSize,
                                         modifier = Modifier.graphicsLayer { alpha = hiResBadgeAlpha }
                                     )
@@ -6016,18 +6100,20 @@ private fun ProgressBlock(
     val abLooping = abHasA && abLoopEndMs > abLoopStartMs
     Column(Modifier.fillMaxWidth()) {
         Box(Modifier.fillMaxWidth()) {
+            val progressGlow = LocalProgressBarGlowEnabled.current
             SonanceSlider(
                 value = frac,
                 onValueChange = { f -> onSeek((f * durationMs).toLong()) },
                 modifier = Modifier.fillMaxWidth(),
-                trackHeight = 4.dp,
+                trackHeight = if (progressGlow) 5.dp else 4.dp,
                 thumbSize = 13.dp,
                 alwaysShowThumb = true,
                 // 与下方音量滑块同一套配色：已播放/滑块 = textDim，未播放 = surface3。
                 // 不再用 accent 渐变 —— 深色皮肤里 accent 近似黑色，和界面不协调。
                 activeColor = skin.textDim,
                 inactiveColor = skin.surface3,
-                thumbHalo = true
+                thumbHalo = true,
+                cometGlow = progressGlow
             )
             if (durationMs > 0L && abHasA) {
                 androidx.compose.foundation.Canvas(Modifier.matchParentSize()) {

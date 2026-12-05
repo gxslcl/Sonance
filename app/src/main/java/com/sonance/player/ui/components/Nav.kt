@@ -331,11 +331,13 @@ private fun NavRow(
 ) {
     val skin = LocalSkin.current
     if (expanded) {
+        val rowShape = RoundedCornerShape(9.dp)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp, vertical = 2.dp)
-                .clip(RoundedCornerShape(9.dp))
+                .tvFocusHighlight(shape = rowShape, borderWidth = 2.dp, focusedScale = 1.02f)
+                .clip(rowShape)
                 .background(if (selected) skin.accentGlow else Color.Transparent)
                 .clickable(onClick = onClick)
                 .padding(horizontal = 12.dp, vertical = 11.dp),
@@ -370,11 +372,13 @@ private fun NavRow(
         }
     } else {
         val dense = LocalDenseLayout.current
+        val railShape = RoundedCornerShape(11.dp)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = if (dense) 10.dp else 16.dp, vertical = if (dense) 1.dp else 2.dp)
-                .clip(RoundedCornerShape(11.dp))
+                .tvFocusHighlight(shape = railShape, borderWidth = 2.dp, focusedScale = 1.04f)
+                .clip(railShape)
                 .background(if (selected) skin.accentGlow else Color.Transparent)
                 .clickable(onClick = onClick)
                 .padding(vertical = if (dense) 6.dp else 10.dp),

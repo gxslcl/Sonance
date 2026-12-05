@@ -3802,6 +3802,26 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
         prefs.hiResBadgeSize = size.ordinal
     }
 
+    /** 播放页进度条末端同色系流光尾迹特效（默认开启） */
+    var progressBarGlowEnabled by mutableStateOf(prefs.progressBarGlowEnabled)
+        private set
+
+    fun changeProgressBarGlowEnabled(enabled: Boolean) {
+        progressBarGlowEnabled = enabled
+        prefs.progressBarGlowEnabled = enabled
+    }
+
+    /** 播放页进度条流光风格（音爆马赫锥 / 极光星芒 / 液态能量） */
+    var progressGlowStyle by mutableStateOf(
+        com.sonance.player.ui.theme.ProgressGlowStyle.fromId(prefs.progressGlowStyle)
+    )
+        private set
+
+    fun changeProgressGlowStyle(style: com.sonance.player.ui.theme.ProgressGlowStyle) {
+        progressGlowStyle = style
+        prefs.progressGlowStyle = style.id
+    }
+
     /** 黑胶页机械音效开关（页面内小喇叭按钮与设置页读写同一份 Prefs） */
     var vinylSfxEnabled by mutableStateOf(prefs.vinylSfxEnabled)
         private set

@@ -41,6 +41,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -1009,7 +1010,7 @@ private fun Shell(vm: SonanceViewModel, playerState: PlayerUiState) {
         shellArt
     ) {
         if (!vm.desktopLyricsEnabled ||
-            vm.desktopLyricsTextColor != com.sonance.player.desktoplyrics.DesktopLyricsManager.COLOR_FOLLOW_COVER
+            !com.sonance.player.desktoplyrics.DesktopLyricsManager.usesCoverAccent(vm.desktopLyricsTextColor)
         ) {
             return@LaunchedEffect
         }
@@ -1249,7 +1250,10 @@ private fun Shell(vm: SonanceViewModel, playerState: PlayerUiState) {
 
     CompositionLocalProvider(
         LocalDenseLayout provides dense,
-        LocalSearchFocusTracker provides searchFocusTracker
+        LocalSearchFocusTracker provides searchFocusTracker,
+        com.sonance.player.ui.components.LocalProgressBarGlowEnabled provides vm.progressBarGlowEnabled,
+        com.sonance.player.ui.components.LocalProgressGlowStyle provides vm.progressGlowStyle,
+        com.sonance.player.ui.components.LocalProgressGlowPlaying provides structuralPlayerState.isPlaying
     ) {
         Box(
             Modifier
@@ -2737,7 +2741,7 @@ private fun ExpandedLayout(
             onBrandDoubleTap = { showBrandEditor = true },
             // 沉浸皮肤下侧栏也半透明，与右侧面板同一层背景；系统栏内边距由侧栏内部处理
             translucent = skin.immersive,
-            modifier = Modifier
+            modifier = Modifier.focusGroup()
         )
         Row(Modifier.width(1.dp).fillMaxHeight().background(skin.border)) {}
 
@@ -2748,7 +2752,7 @@ private fun ExpandedLayout(
                     .fillMaxWidth()
                     .statusBarsPadding()
             ) {
-                Column(Modifier.weight(1f).fillMaxHeight()) {
+                Column(Modifier.weight(1f).fillMaxHeight().focusGroup()) {
                     AppTopBar(
                         title = detail?.let { detailTitle(vm, it) } ?: vm.tab.label,
                         subtitle = detail?.let { detailSubtitle(vm, it) } ?: tabSubtitle(vm),
@@ -2899,6 +2903,7 @@ private fun ExpandedLayout(
                     modifier = Modifier
                         .width(if (wide) 344.dp else 312.dp)
                         .fillMaxHeight()
+                        .focusGroup()
                 )
             }
 

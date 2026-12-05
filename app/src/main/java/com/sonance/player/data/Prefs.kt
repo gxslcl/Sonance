@@ -1088,15 +1088,25 @@ class Prefs(context: Context) {
 
     // ===== 播放页 Hi-Res 小金标 =====
 
-    /** 是否在播放主界面高音质/无损歌曲的封面外右下角显示「Hi·Res AUDIO」小金标 */
+    /** 强制开启小金标：开启时沿用原逻辑统一展示 Hi·Res 小金标；关闭时严格按真实规格分级显示（默认关闭） */
     var hiResBadgeEnabled: Boolean
-        get() = sp.getBoolean(KEY_HIRES_BADGE_ENABLED, true)
+        get() = sp.getBoolean(KEY_HIRES_BADGE_ENABLED, false)
         set(v) = sp.edit().putBoolean(KEY_HIRES_BADGE_ENABLED, v).apply()
 
     /** 小金标尺寸：[HiResBadgeSize] 的 ordinal（0=小 1=中 2=大，默认中） */
     var hiResBadgeSize: Int
         get() = sp.getInt(KEY_HIRES_BADGE_SIZE, HiResBadgeSize.MEDIUM.ordinal)
         set(v) = sp.edit().putInt(KEY_HIRES_BADGE_SIZE, v).apply()
+
+    /** 播放页进度条末端彗尾流光特效开关（默认开启） */
+    var progressBarGlowEnabled: Boolean
+        get() = sp.getBoolean(KEY_PROGRESS_BAR_GLOW, true)
+        set(v) = sp.edit().putBoolean(KEY_PROGRESS_BAR_GLOW, v).apply()
+
+    /** 播放页进度条流光风格 ID（默认音爆马赫锥） */
+    var progressGlowStyle: String
+        get() = sp.getString(KEY_PROGRESS_GLOW_STYLE, "plasma") ?: "plasma"
+        set(v) = sp.edit().putString(KEY_PROGRESS_GLOW_STYLE, v).apply()
 
     // ===== 顶栏品牌 =====
 
@@ -2199,6 +2209,8 @@ class Prefs(context: Context) {
         private const val KEY_SHOW_LIST_PLAY_COUNT = "show_list_play_count"
         private const val KEY_HIRES_BADGE_ENABLED = "hires_badge_enabled"
         private const val KEY_HIRES_BADGE_SIZE = "hires_badge_size"
+        private const val KEY_PROGRESS_BAR_GLOW = "progress_bar_glow_enabled"
+        private const val KEY_PROGRESS_GLOW_STYLE = "progress_glow_style"
         private const val KEY_TOP_BAR_LOGO = "top_bar_logo_id"
         private const val KEY_SCROLL_HAPTIC = "scroll_haptic_enabled"
         private const val KEY_RIGHT_RAIL_LETTERS = "right_rail_letters"

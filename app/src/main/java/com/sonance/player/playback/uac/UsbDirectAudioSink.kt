@@ -49,6 +49,7 @@ class UsbDirectAudioSink(
     private var encoding = C.ENCODING_PCM_16BIT
     private var playing = false
     private var startPresentationTimeUs = C.TIME_UNSET
+    private var startFramesPlayed = 0L
     private var inputEnded = false
     private var pendingOut: ByteBuffer? = null
     private var pendingScratch: ByteBuffer? = null
@@ -227,6 +228,8 @@ class UsbDirectAudioSink(
         }
         if (startPresentationTimeUs == C.TIME_UNSET) {
             startPresentationTimeUs = presentationTimeUs
+            // 记录当前新曲首帧对应的原生累计已播帧基准：避免复用同采样率 UAC 流切歌时把上一曲累计帧数算进新歌进度
+            startFramesPlayed = UsbDacController.getFramesPlayed()
         }
 
         // 先排空上一帧尚未全部写入环形缓冲的数据
@@ -320,6 +323,15 @@ class UsbDirectAudioSink(
         }
     }
 
+    override fun handleDiscontinuity() {
+        if (directActive) {
+            // 无缝自动切下一曲时重新锚定新曲时间基准，确保进度条从 0:00 精准起步
+            startPresentationTimeUs = C.TIME_UNSET
+        } else {
+            delegate.handleDiscontinuity()
+        }
+    }
+
     override fun flush() {
         if (directActive) {
             UsbDacController.flush()
@@ -327,6 +339,7 @@ class UsbDirectAudioSink(
             audioProcessor.flush()
             pendingOut = null
             startPresentationTimeUs = C.TIME_UNSET
+            startFramesPlayed = 0L
             inputEnded = false
         } else {
             delegate.flush()
@@ -361,6 +374,7 @@ class UsbDirectAudioSink(
         playing = false
         pendingOut = null
         startPresentationTimeUs = C.TIME_UNSET
+        startFramesPlayed = 0L
         inputEnded = false
         if (directActive) {
             UsbDacController.flush()
@@ -395,8 +409,8 @@ class UsbDirectAudioSink(
     override fun getCurrentPositionUs(sourceEnded: Boolean): Long {
         if (!directActive) return delegate.getCurrentPositionUs(sourceEnded)
         if (startPresentationTimeUs == C.TIME_UNSET) return AudioSink.CURRENT_POSITION_NOT_SET
-        val playedFrames = UsbDacController.getFramesPlayed()
-        return startPresentationTimeUs + (playedFrames * 1_000_000L) / sampleRate.coerceAtLeast(1)
+        val deltaFrames = (UsbDacController.getFramesPlayed() - startFramesPlayed).coerceAtLeast(0L)
+        return startPresentationTimeUs + (deltaFrames * 1_000_000L) / sampleRate.coerceAtLeast(1)
     }
 
     override fun setVolume(volume: Float) {

@@ -228,7 +228,11 @@ internal fun InkScrollPlayerPage(
     }
     val resolvedArt = art ?: syncPeekedArt
     val qualityBadge = rememberAudioQualityBadge(song = song, streamQuality = streamQuality)
-    val displayedBadge = if (hiResBadgeEnabled) qualityBadge else null
+    val displayedBadge = rememberEffectiveQualityBadge(
+        song = song,
+        streamQuality = streamQuality,
+        forceGoldBadge = hiResBadgeEnabled
+    )
 
     val targetPalette = remember(prefs.lyricsInkPaper, skin, artBands) {
         resolveInkPoemPalette(prefs.lyricsInkPaper, skin, artBands, InkLyricVariant.SCROLL)
@@ -1832,6 +1836,11 @@ private fun PluckedSilkProgressBar(
                     }
                 }
         ) {
+            val cometGlow = LocalProgressBarGlowEnabled.current
+            val glowStyle = LocalProgressGlowStyle.current
+            val glowPlaying = LocalProgressGlowPlaying.current
+            val glowPhase = rememberProgressGlowPhase(cometGlow, glowStyle, glowPlaying)
+            val isLightInkBackdrop = LocalSkin.current.isLight
             // 将 positionMsProvider() 读取完全下沉至 Canvas 绘制期，播放中零重组 + 复用 Path 零 GC
             Canvas(Modifier.fillMaxSize()) {
                 val livePos = positionMsProvider().coerceIn(0L, safeDuration)
@@ -1853,6 +1862,18 @@ private fun PluckedSilkProgressBar(
                 drawPath(bgPath, color = palette.inkBorder, style = Stroke(width = 1.8.dp.toPx(), cap = StrokeCap.Round))
 
                 // 已播青绿/泥金游丝
+                if (cometGlow && shownFrac > 0.005f) {
+                    drawProgressCometGlow(
+                        tipX = beadX,
+                        centerY = cy + bowY * 0.35f,
+                        trackHeight = 2.4.dp.toPx(),
+                        baseColor = palette.accentLine,
+                        isLightBackdrop = isLightInkBackdrop,
+                        style = glowStyle,
+                        phaseSec = glowPhase.value,
+                        isPlaying = glowPlaying
+                    )
+                }
                 fgPath.reset()
                 fgPath.moveTo(0f, cy)
                 fgPath.quadraticTo(beadX * 0.5f, cy + bowY * 0.65f, beadX, cy + bowY * 0.35f)

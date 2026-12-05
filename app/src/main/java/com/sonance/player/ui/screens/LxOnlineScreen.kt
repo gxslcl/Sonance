@@ -11,6 +11,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -50,10 +51,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -70,6 +79,9 @@ import com.sonance.player.data.lx.LxSheetSummary
 import com.sonance.player.data.remoteSongId
 import com.sonance.player.playback.PlayerUiState
 import com.sonance.player.ui.components.EmptyState
+import com.sonance.player.ui.components.isDpadNavigationMode
+import com.sonance.player.ui.components.tvAdaptiveGridColumns
+import com.sonance.player.ui.components.tvFocusHighlight
 import com.sonance.player.ui.components.LoadingState
 import com.sonance.player.ui.components.PillButton
 import com.sonance.player.ui.components.PlaceholderCover
@@ -461,13 +473,18 @@ private fun LxSearchBar(
     modifier: Modifier = Modifier
 ) {
     val skin = LocalSkin.current
+    val focusManager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    val dpadMode = isDpadNavigationMode()
+    val barShape = RoundedCornerShape(10.dp)
     Row(
         modifier = modifier
             .fillMaxWidth()
             .height(42.dp)
-            .clip(RoundedCornerShape(10.dp))
+            .tvFocusHighlight(shape = barShape, borderWidth = 2.dp, focusedScale = 1.01f, includeChildren = true)
+            .clip(barShape)
             .background(skin.surface2)
-            .border(1.dp, skin.border2, RoundedCornerShape(10.dp))
+            .border(1.dp, skin.border2, barShape)
             .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -491,7 +508,24 @@ private fun LxSearchBar(
                 cursorBrush = SolidColor(skin.accent),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(onSearch = { onSearch() }),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onPreviewKeyEvent { ev ->
+                        if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                        when (ev.key) {
+                            Key.DirectionDown -> focusManager.moveFocus(FocusDirection.Down)
+                            Key.DirectionUp -> focusManager.moveFocus(FocusDirection.Up)
+                            Key.DirectionLeft -> if (query.isEmpty()) focusManager.moveFocus(FocusDirection.Left) else false
+                            Key.DirectionRight -> if (query.isEmpty()) focusManager.moveFocus(FocusDirection.Right) else false
+                            Key.Enter, Key.DirectionCenter, Key.NumPadEnter -> {
+                                if (dpadMode) {
+                                    if (query.isNotBlank()) onSearch() else keyboard?.show()
+                                    true
+                                } else false
+                            }
+                            else -> false
+                        }
+                    }
             )
         }
         if (query.isNotEmpty()) {
@@ -517,6 +551,9 @@ private fun LxExploreBody(
     onOpenSheet: (LxSheetDetailTarget) -> Unit
 ) {
     val skin = LocalSkin.current
+    val dpadMode = isDpadNavigationMode()
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+    val gridCols = tvAdaptiveGridColumns(maxWidth)
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 28.dp),
@@ -536,6 +573,7 @@ private fun LxExploreBody(
                             style = MaterialTheme.typography.labelMedium,
                             color = skin.textMuted,
                             modifier = Modifier
+                                .tvFocusHighlight(shape = RoundedCornerShape(6.dp), borderWidth = 2.dp, focusedScale = 1.04f)
                                 .clip(RoundedCornerShape(6.dp))
                                 .clickable { vm.clearLxHistory() }
                                 .padding(horizontal = 6.dp, vertical = 2.dp)
@@ -549,6 +587,7 @@ private fun LxExploreBody(
                         vm.lxHistory.forEach { term ->
                             Row(
                                 modifier = Modifier
+                                    .tvFocusHighlight(shape = RoundedCornerShape(16.dp), borderWidth = 2.dp, focusedScale = 1.04f)
                                     .clip(RoundedCornerShape(16.dp))
                                     .background(skin.surface2)
                                     .border(1.dp, skin.border, RoundedCornerShape(16.dp))
@@ -570,6 +609,7 @@ private fun LxExploreBody(
                                     tint = skin.textMuted,
                                     modifier = Modifier
                                         .size(14.dp)
+                                        .focusProperties { canFocus = !dpadMode }
                                         .clickable { vm.removeLxHistory(term) }
                                 )
                             }
@@ -624,7 +664,7 @@ private fun LxExploreBody(
                     )
                 }
                 else -> {
-                    val rows = vm.lxHomeSheets.chunked(2)
+                    val rows = vm.lxHomeSheets.chunked(gridCols)
                     itemsIndexed(
                         items = rows,
                         key = { idx, pair -> "sheet_row_${idx}_${pair.first().id}" }
@@ -660,7 +700,7 @@ private fun LxExploreBody(
                                     modifier = Modifier.weight(1f)
                                 )
                             }
-                            if (pair.size == 1) Spacer(Modifier.weight(1f))
+                            repeat(gridCols - pair.size) { Spacer(Modifier.weight(1f)) }
                         }
                     }
                 }
@@ -701,7 +741,7 @@ private fun LxExploreBody(
                                 modifier = Modifier.padding(top = 4.dp)
                             )
                         }
-                        val rows = group.boards.chunked(2)
+                        val rows = group.boards.chunked(gridCols)
                         itemsIndexed(
                             items = rows,
                             key = { idx, pair -> "board_${group.title}_${idx}_${pair.first().id}" }
@@ -729,13 +769,14 @@ private fun LxExploreBody(
                                         modifier = Modifier.weight(1f)
                                     )
                                 }
-                                if (pair.size == 1) Spacer(Modifier.weight(1f))
+                                repeat(gridCols - pair.size) { Spacer(Modifier.weight(1f)) }
                             }
                         }
                     }
                 }
             }
         }
+    }
     }
 }
 
@@ -896,6 +937,7 @@ private fun LxSquareCard(
     val cover = rememberRemoteCover(coverUrl, 360)
     Column(
         modifier = modifier
+            .tvFocusHighlight(shape = RoundedCornerShape(10.dp), borderWidth = 2.5.dp, focusedScale = 1.03f)
             .clip(RoundedCornerShape(10.dp))
             .background(skin.surface2)
             .border(1.dp, skin.border, RoundedCornerShape(10.dp))

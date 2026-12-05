@@ -145,3 +145,15 @@ enum class EqStudioStyle(
             entries.firstOrNull { it.id == id } ?: MASTER_GALLERY
     }
 }
+
+/** 播放页进度条流光特效风格（设置 → 外观 → 播放页视觉与黑胶可切换） */
+enum class ProgressGlowStyle(val id: String, val label: String) {
+    MACH_CONE("mach_cone", "音爆马赫锥"),
+    STARLIGHT("starlight", "极光星芒"),
+    PLASMA("plasma", "液态能量");
+
+    companion object {
+        fun fromId(id: String?): ProgressGlowStyle =
+            entries.firstOrNull { it.id == id } ?: PLASMA
+    }
+}

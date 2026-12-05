@@ -2993,8 +2993,8 @@ private fun PlayerVisualsSettingsSection(vm: SonanceViewModel) {
         append(if (vm.vinylMode) "黑碟旋转已开启" else "标准方角封面")
         if (vm.vinylSfxEnabled) append(" · 机械音效")
         append(
-            if (vm.hiResBadgeEnabled) " · Hi-Res 金标（${vm.hiResBadgeSize.label}）"
-            else " · 金标已关"
+            if (vm.hiResBadgeEnabled) " · 强制小金标（${vm.hiResBadgeSize.label}）"
+            else " · 分级音质标（${vm.hiResBadgeSize.label}）"
         )
     }
 
@@ -3304,22 +3304,65 @@ private fun PlayerVisualsSettingsSection(vm: SonanceViewModel) {
             )
         }
 
-        // ===== 播放页 Hi-Res 小金标 =====
+        // ===== 播放页音质标与强制小金标 =====
         Spacer(Modifier.height(16.dp))
-        SettingsGroupLabel("Hi-Res 音质金标")
+        SettingsGroupLabel("音质徽章与小金标")
         SettingsSwitchRow(
-            title = "显示 Hi-Res 小金标",
-            subtitle = "播放在线高音质（320k / 无损 / Hi-Res）或本地无损、高码率歌曲时，在播放主界面封面外右下角展示「Hi·Res AUDIO」金标（不遮挡封面且不随呼吸缩放抖动）。",
+            title = "强制开启小金标",
+            subtitle = "开启后，所有高音质（320k / 无损 / Hi-Res）均统一显示「Hi·Res AUDIO」小金标；关闭则严格按真实音频规格分级显示（Hi·Res / SQ 无损 / HQ 320K / 标准）。",
             checked = vm.hiResBadgeEnabled,
             onCheckedChange = { vm.changeHiResBadgeEnabled(it) }
         )
-        if (vm.hiResBadgeEnabled) {
+        Spacer(Modifier.height(10.dp))
+        Text("音质标大小", style = MaterialTheme.typography.labelMedium, color = skin.textMuted)
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            HiResBadgeSize.entries.forEach { sizeOption ->
+                val selected = sizeOption == vm.hiResBadgeSize
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (selected) skin.accentGlow else skin.surface2)
+                        .border(
+                            width = if (selected) 1.dp else 0.dp,
+                            color = if (selected) skin.accent else Color.Transparent,
+                            shape = RoundedCornerShape(10.dp)
+                        )
+                        .clickable { vm.changeHiResBadgeSize(sizeOption) }
+                        .padding(vertical = 10.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = sizeOption.label,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (selected) skin.accent else skin.textDim
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = "当前：${vm.hiResBadgeSize.label}（${vm.hiResBadgeSize.badgeDp}dp）。同时作用于经典、封面墙与宣纸诗画的音质徽章尺寸。",
+            style = MaterialTheme.typography.labelSmall,
+            color = skin.textDim
+        )
+
+        Spacer(Modifier.height(16.dp))
+        SettingsGroupLabel("进度条光效")
+        SettingsSwitchRow(
+            title = "进度条流光特效",
+            subtitle = "开启后在播放页进度条末端呈现与进度条同色系的无硬边流光特效（默认隐藏前端圆点，以纯白高亮光尖收口）。",
+            checked = vm.progressBarGlowEnabled,
+            onCheckedChange = { vm.changeProgressBarGlowEnabled(it) }
+        )
+        if (vm.progressBarGlowEnabled) {
             Spacer(Modifier.height(10.dp))
-            Text("金标大小", style = MaterialTheme.typography.labelMedium, color = skin.textMuted)
+            Text("流光风格", style = MaterialTheme.typography.labelMedium, color = skin.textMuted)
             Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                HiResBadgeSize.entries.forEach { sizeOption ->
-                    val selected = sizeOption == vm.hiResBadgeSize
+                com.sonance.player.ui.theme.ProgressGlowStyle.entries.forEach { glowOption ->
+                    val selected = glowOption == vm.progressGlowStyle
                     Box(
                         Modifier
                             .weight(1f)
@@ -3330,12 +3373,12 @@ private fun PlayerVisualsSettingsSection(vm: SonanceViewModel) {
                                 color = if (selected) skin.accent else Color.Transparent,
                                 shape = RoundedCornerShape(10.dp)
                             )
-                            .clickable { vm.changeHiResBadgeSize(sizeOption) }
+                            .clickable { vm.changeProgressGlowStyle(glowOption) }
                             .padding(vertical = 10.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = sizeOption.label,
+                            text = glowOption.label,
                             style = MaterialTheme.typography.labelMedium,
                             color = if (selected) skin.accent else skin.textDim
                         )
@@ -3344,7 +3387,11 @@ private fun PlayerVisualsSettingsSection(vm: SonanceViewModel) {
             }
             Spacer(Modifier.height(6.dp))
             Text(
-                text = "当前：${vm.hiResBadgeSize.label}（${vm.hiResBadgeSize.badgeDp}dp）。「小」为最初经典尺寸，推荐「中」或「大」在封面外更清晰协调。",
+                text = when (vm.progressGlowStyle) {
+                    com.sonance.player.ui.theme.ProgressGlowStyle.MACH_CONE -> "音爆马赫锥：柔焦水滴形同色光翼，最还原灵动岛光感，无竖直分隔线。"
+                    com.sonance.player.ui.theme.ProgressGlowStyle.STARLIGHT -> "极光星芒：紧贴轨道的丝绸微光带 + 末端极克制呼吸星芒光核。"
+                    com.sonance.player.ui.theme.ProgressGlowStyle.PLASMA -> "液态能量：马赫锥光翼叠加轨道流动脉冲与末端轻飘微尘（暂停自动静止）。"
+                },
                 style = MaterialTheme.typography.labelSmall,
                 color = skin.textDim
             )
