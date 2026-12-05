@@ -6,7 +6,7 @@
     version: '2.6.1',
     quarkUrl: 'https://pan.quark.cn/s/336d260cb1b6',
     quarkCode: '我用夸克网盘给你分享了「山水有清音 2.6」，点击链接或复制整段内容，打开「夸克网盘APP」即可获取。\n亝低诶闭闭并词纳北五北忛\n/~eb463cnBXm~:/\n链接：https://pan.quark.cn/s/336d260cb1b6',
-    githubReleaseUrl: 'https://github.com/gxslcl/Sonance/releases/download/v2.6.1/%E5%B1%B1%E6%B0%B4%E6%9C%89%E6%B8%85%E9%9F%B3-v2.6.1-release.apk',
+    githubReleaseUrl: 'https://github.com/gxslcl/Sonance/releases/download/v2.6.1/Sonance-v2.6.1-release.apk',
     githubReleasesPage: 'https://github.com/gxslcl/Sonance/releases/tag/v2.6.1',
     qqGroup: '1129486853',
     wechat: 'gxslcl',
