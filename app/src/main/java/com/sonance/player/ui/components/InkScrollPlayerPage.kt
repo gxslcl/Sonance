@@ -1485,14 +1485,28 @@ private fun InkMountedCoverCard(
             )
         }
 
-        if (qualityBadge != null) {
-            TieredAudioQualityBadge(
-                info = qualityBadge,
-                badgeSize = badgeSize,
+        val usbBadgeInk = LocalUsbExclusiveBadge.current
+        if (qualityBadge != null || usbBadgeInk.active) {
+            Row(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(8.dp)
-            )
+                    .padding(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                if (usbBadgeInk.active) {
+                    UsbExclusiveDacBadge(
+                        badgeSize = badgeSize,
+                        onClick = usbBadgeInk.onClick
+                    )
+                }
+                if (qualityBadge != null) {
+                    TieredAudioQualityBadge(
+                        info = qualityBadge,
+                        badgeSize = badgeSize
+                    )
+                }
+            }
         }
     }
 }

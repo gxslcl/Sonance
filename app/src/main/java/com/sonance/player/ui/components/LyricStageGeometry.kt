@@ -29,36 +29,47 @@ internal fun lyricStagePose(
     // A fourth, invisible row is retained during transitions to avoid edge popping.
     val edge = (4f - a).coerceIn(0f, 1f)
     return when (style) {
-        LyricStyle.FLUID -> LyricStagePose(
-            x = 0f, y = distance,
-            scale = (1f - a * 0.08f).coerceAtLeast(0.76f) * (0.77f + 0.23f * emphasis),
-            opacity = (0.7f - a * 0.2f).coerceAtLeast(0.14f) * edge + 0.3f * emphasis,
-            blur = (a * 1.5f).coerceAtMost(5.5f) * unit,
+        LyricStyle.VINYL -> LyricStagePose(
+            x = -a.pow(1.45f) * 9.5f * unit,
+            y = distance,
+            scale = 0.80f + 0.20f * emphasis,
+            opacity = ((0.68f - a * 0.22f).coerceAtLeast(0.12f) + 0.32f * emphasis) * edge,
+            blur = if (a > 1.35f) ((a - 1.35f) * 1.15f).coerceAtMost(3.2f) * unit else 0f,
+            rotationZ = diff * 10.5f,
             emphasis = emphasis
         )
-        LyricStyle.VINYL -> LyricStagePose(
-            x = -a.pow(1.45f) * 9f * unit, y = distance,
-            scale = 0.775f + 0.225f * emphasis,
-            opacity = ((0.75f - a * 0.22f).coerceAtLeast(0.16f) + 0.25f * emphasis) * edge,
-            blur = 0f, rotationZ = diff * 10.5f, emphasis = emphasis
+        LyricStyle.POSTER_WAVE -> LyricStagePose(
+            x = 0f,
+            y = distance,
+            // 潮流海报 2x 级视觉反差：当前句 1.0，普通句收束至 0.56..0.64
+            scale = (0.56f + 0.44f * emphasis) * (1f - (a - 1f).coerceAtLeast(0f) * 0.05f).coerceAtLeast(0.84f),
+            opacity = ((if (diff < 0f) 0.44f else 0.66f) - a * 0.17f).coerceAtLeast(0.12f) * edge + 0.34f * emphasis,
+            blur = (if (diff < 0f) a * 1.35f else (a - 1f).coerceAtLeast(0f) * 1.15f).coerceAtMost(4.5f) * unit,
+            emphasis = emphasis
         )
-        LyricStyle.SPATIAL -> {
-            val future = diff > 0f
-            val z = -a * (if (future) 130f else 120f) + 35f * emphasis
-            val perspective = 700f / (700f - z)
-            val side = if (index % 2 == 0) 1f else -1f
+        LyricStyle.CRYSTAL_VINYL -> LyricStagePose(
+            x = 0f,
+            y = distance,
+            scale = (0.64f + 0.36f * emphasis) * (1f - (a - 1f).coerceAtLeast(0f) * 0.05f).coerceAtLeast(0.84f),
+            opacity = ((if (diff < 0f) 0.46f else 0.68f) - a * 0.19f).coerceAtLeast(0.12f) * edge + 0.32f * emphasis,
+            blur = (if (a > 1.2f) (a - 1.2f) * 1.2f else 0f).coerceAtMost(4.0f) * unit,
+            emphasis = emphasis
+        )
+        LyricStyle.MIRROR_LAKE -> {
+            val z = if (a < 0.001f) 24f else -a * 88f
+            val perspective = 760f / (760f - z)
             LyricStagePose(
-                x = side * (if (future) 12f else -10f) * a * unit * perspective,
-                y = -distance * perspective,
-                scale = (1f - a * 0.07f).coerceAtLeast(0.7f) * perspective,
-                opacity = ((if (future) 0.78f - a * 0.18f else 0.55f - a * 0.15f)
-                    .coerceAtLeast(0.1f) * (1f - emphasis) + emphasis) * edge,
-                blur = (a * 1.1f).coerceAtMost(4.5f) * unit,
-                rotationX = if (future) -a * 4f else 12f * (1f - emphasis),
+                x = 0f,
+                y = distance * perspective * 0.92f,
+                scale = (0.68f + 0.32f * emphasis) * perspective,
+                opacity = ((0.64f - a * 0.21f).coerceAtLeast(0.08f) * (1f - emphasis) + emphasis) * edge,
+                blur = (a * 1.15f).coerceAtMost(4.2f) * unit,
+                rotationX = (-diff * 6f).coerceIn(-18f, 18f),
                 emphasis = emphasis
             )
         }
-        LyricStyle.CLASSIC, LyricStyle.VERTICAL, LyricStyle.INK_SCROLL -> LyricStagePose(0f, distance, 1f, 1f, 0f, emphasis = emphasis)
+        LyricStyle.CLASSIC, LyricStyle.VERTICAL, LyricStyle.INK_SCROLL ->
+            LyricStagePose(0f, distance, 1f, 1f, 0f, emphasis = emphasis)
     }
 }
 

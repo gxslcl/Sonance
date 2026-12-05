@@ -24,15 +24,15 @@
         android:layout_height="match_parent"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingStart="15dp"
-        android:paddingTop="13dp"
-        android:paddingEnd="16dp"
-        android:paddingBottom="18dp">
+        android:paddingStart="14dp"
+        android:paddingTop="12dp"
+        android:paddingEnd="14dp"
+        android:paddingBottom="16dp">
 
         <ImageView
             android:id="@+id/widget_cover"
-            android:layout_width="112dp"
-            android:layout_height="112dp"
+            android:layout_width="104dp"
+            android:layout_height="104dp"
             android:contentDescription="@string/widget_cover_desc"
             android:scaleType="fitCenter"
             android:src="@drawable/widget_placeholder" />
@@ -40,7 +40,7 @@
         <LinearLayout
             android:layout_width="0dp"
             android:layout_height="match_parent"
-            android:layout_marginStart="13dp"
+            android:layout_marginStart="11dp"
             android:layout_weight="1"
             android:orientation="vertical">
 
@@ -75,7 +75,7 @@
                             android:maxLines="1"
                             android:text="@string/widget_idle_title"
                             android:textColor="#F5FFFFFF"
-                            android:textSize="15.5sp" />
+                            android:textSize="14.5dp" />
 
                         <TextView
                             android:id="@+id/widget_artist"
@@ -87,7 +87,7 @@
                             android:maxLines="1"
                             android:text="@string/widget_idle_subtitle"
                             android:textColor="#ABFFFFFF"
-                            android:textSize="11.5sp" />
+                            android:textSize="11dp" />
                     </LinearLayout>
 
                     <LinearLayout
@@ -106,7 +106,7 @@
                             android:includeFontPadding="false"
                             android:maxLines="1"
                             android:textColor="#78FFFFFF"
-                            android:textSize="10.5sp" />
+                            android:textSize="10.5dp" />
 
                         <TextView
                             android:id="@+id/widget_lyric_cur"
@@ -118,7 +118,7 @@
                             android:includeFontPadding="false"
                             android:maxLines="2"
                             android:textColor="#F5FFFFFF"
-                            android:textSize="13.5sp" />
+                            android:textSize="13dp" />
 
                         <TextView
                             android:id="@+id/widget_lyric_next"
@@ -172,16 +172,18 @@
                     android:layout_height="wrap_content"
                     android:fontFeatureSettings="tnum"
                     android:includeFontPadding="false"
+                    android:maxLines="1"
+                    android:singleLine="true"
                     android:text="@string/widget_time_zero"
                     android:textColor="#ABFFFFFF"
-                    android:textSize="10sp" />
+                    android:textSize="10dp" />
 
                 <ImageView
                     android:id="@+id/widget_progress"
                     android:layout_width="0dp"
                     android:layout_height="10dp"
-                    android:layout_marginStart="7dp"
-                    android:layout_marginEnd="7dp"
+                    android:layout_marginStart="6dp"
+                    android:layout_marginEnd="6dp"
                     android:layout_weight="1"
                     android:importantForAccessibility="no"
                     android:scaleType="fitXY" />
@@ -192,8 +194,10 @@
                     android:layout_height="wrap_content"
                     android:fontFeatureSettings="tnum"
                     android:includeFontPadding="false"
+                    android:maxLines="1"
+                    android:singleLine="true"
                     android:textColor="#ABFFFFFF"
-                    android:textSize="10sp" />
+                    android:textSize="10dp" />
             </LinearLayout>
 
             <!-- 下层：模式 + 上曲 + 圆形实心播放 + 下曲 + HQ -->
@@ -208,8 +212,8 @@
 
                 <ImageView
                     android:id="@+id/widget_mode"
-                    android:layout_width="36dp"
-                    android:layout_height="36dp"
+                    android:layout_width="34dp"
+                    android:layout_height="34dp"
                     android:background="@drawable/widget_btn_ripple"
                     android:contentDescription="@string/widget_mode_desc"
                     android:padding="5dp"
@@ -223,11 +227,11 @@
 
                 <ImageView
                     android:id="@+id/widget_prev"
-                    android:layout_width="38dp"
-                    android:layout_height="38dp"
+                    android:layout_width="34dp"
+                    android:layout_height="34dp"
                     android:background="@drawable/widget_btn_ripple"
                     android:contentDescription="@string/widget_prev_desc"
-                    android:padding="5dp"
+                    android:padding="4dp"
                     android:scaleType="fitCenter"
                     android:src="@drawable/widget_ic_prev" />
 
@@ -238,11 +242,11 @@
 
                 <ImageView
                     android:id="@+id/widget_play"
-                    android:layout_width="46dp"
-                    android:layout_height="46dp"
+                    android:layout_width="42dp"
+                    android:layout_height="42dp"
                     android:background="@drawable/widget_btn_ripple"
                     android:contentDescription="@string/widget_play_desc"
-                    android:padding="4dp"
+                    android:padding="3dp"
                     android:scaleType="fitCenter"
                     android:src="@drawable/widget_ic_play" />
 
@@ -253,11 +257,11 @@
 
                 <ImageView
                     android:id="@+id/widget_next"
-                    android:layout_width="38dp"
-                    android:layout_height="38dp"
+                    android:layout_width="34dp"
+                    android:layout_height="34dp"
                     android:background="@drawable/widget_btn_ripple"
                     android:contentDescription="@string/widget_next_desc"
-                    android:padding="5dp"
+                    android:padding="4dp"
                     android:scaleType="fitCenter"
                     android:src="@drawable/widget_ic_next" />
 
@@ -268,14 +272,17 @@
 
                 <TextView
                     android:id="@id/widget_hq_badge"
-                    android:layout_width="24dp"
+                    android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
+                    android:minWidth="24dp"
                     android:fontFamily="sans-serif-medium"
                     android:gravity="center"
                     android:includeFontPadding="false"
+                    android:maxLines="1"
+                    android:singleLine="true"
                     android:text="HQ"
                     android:textColor="#6EFFFFFF"
-                    android:textSize="9.5sp" />
+                    android:textSize="9.5dp" />
             </LinearLayout>
         </LinearLayout>
     </LinearLayout>

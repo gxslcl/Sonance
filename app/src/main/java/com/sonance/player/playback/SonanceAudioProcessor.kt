@@ -24,8 +24,7 @@ class SonanceAudioProcessor : BaseAudioProcessor() {
     private var channels = 0
     private var encoding = C.ENCODING_INVALID
 
-    private var vocalHpf: DoubleBiquad? = null
-    private var vocalLpf: DoubleBiquad? = null
+    private var vocalRemover: KaraokeVocalRemover? = null
 
     private var dsp: SoundChainDsp? = null
     private var appliedFxRevision = -1L
@@ -46,8 +45,7 @@ class SonanceAudioProcessor : BaseAudioProcessor() {
             sampleRate = 0
             channels = 0
             encoding = C.ENCODING_INVALID
-            vocalHpf = null
-            vocalLpf = null
+            vocalRemover = null
             dsp = null
             monoScratch = FloatArray(0)
             resetTapBus()
@@ -61,11 +59,9 @@ class SonanceAudioProcessor : BaseAudioProcessor() {
 
         val dspSupported = PcmCodec.isSupportedEncoding(enc)
         if (dspSupported && ch == 2) {
-            vocalHpf = DoubleBiquad(1).apply { setCoeffs(BiquadDesign.highPass(160.0, sr)) }
-            vocalLpf = DoubleBiquad(1).apply { setCoeffs(BiquadDesign.lowPass(4800.0, sr)) }
+            vocalRemover = KaraokeVocalRemover(sr)
         } else {
-            vocalHpf = null
-            vocalLpf = null
+            vocalRemover = null
         }
 
         dsp = if (dspSupported) SoundChainDsp(sr, ch) else null
@@ -86,9 +82,8 @@ class SonanceAudioProcessor : BaseAudioProcessor() {
 
         syncSettings()
 
-        val hpf = vocalHpf
-        val lpf = vocalLpf
-        val karaokeActive = KaraokeBus.enabled && channels == 2 && hpf != null && lpf != null
+        val remover = vocalRemover
+        val karaokeActive = KaraokeBus.enabled && channels == 2 && remover != null && KaraokeBus.strength > 0.001f
         val engine = dsp
         val dspActive = engine != null && engine.needsProcessing
         val tapActive = PcmBus.hasConsumers
@@ -120,16 +115,7 @@ class SonanceAudioProcessor : BaseAudioProcessor() {
         PcmCodec.readToFloat(inputBuffer, floatScratch, samples, encoding)
 
         if (karaokeActive) {
-            var i = 0
-            while (i < samples) {
-                val l = floatScratch[i]
-                val r = floatScratch[i + 1]
-                val mid = (l + r) * 0.5
-                val band = lpf!!.processSample(hpf!!.processSample(mid, 0), 0).toFloat() * 0.92f
-                floatScratch[i] = l - band
-                floatScratch[i + 1] = r - band
-                i += 2
-            }
+            remover!!.processStereoInPlace(floatScratch, samples, KaraokeBus.strength)
         }
 
         if (dspActive) {
@@ -159,8 +145,7 @@ class SonanceAudioProcessor : BaseAudioProcessor() {
     }
 
     override fun onFlush() {
-        vocalHpf?.reset()
-        vocalLpf?.reset()
+        vocalRemover?.reset()
         dsp?.reset()
         ditherSeed = 0x517CC1B7
         appliedFxRevision = -1L
@@ -172,10 +157,8 @@ class SonanceAudioProcessor : BaseAudioProcessor() {
     }
 
     override fun onReset() {
-        vocalHpf?.reset()
-        vocalLpf?.reset()
-        vocalHpf = null
-        vocalLpf = null
+        vocalRemover?.reset()
+        vocalRemover = null
         dsp?.reset()
         dsp = null
         sampleRate = 0

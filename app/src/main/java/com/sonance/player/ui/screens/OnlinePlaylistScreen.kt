@@ -149,7 +149,8 @@ fun OnlinePlaylistScreen(
                 saved = vm.playlistDownloadSaved,
                 skipped = vm.playlistDownloadSkipped,
                 failed = vm.playlistDownloadFailed,
-                onCancel = { vm.cancelPlaylistDownload() }
+                onCancel = { vm.cancelPlaylistDownload() },
+                onOpenDetail = { vm.openDownloadManager() }
             )
         }
 
@@ -609,7 +610,8 @@ internal fun OnlineDownloadProgressBanner(
     saved: Int,
     skipped: Int,
     failed: Int,
-    onCancel: () -> Unit
+    onCancel: () -> Unit,
+    onOpenDetail: (() -> Unit)? = null
 ) {
     val skin = LocalSkin.current
     val fraction = if (total > 0) (done.toFloat() / total).coerceIn(0f, 1f) else 0f
@@ -617,11 +619,12 @@ internal fun OnlineDownloadProgressBanner(
     Column(
         Modifier
             .fillMaxWidth()
+            .let { m -> if (onOpenDetail != null) m.clickable(onClick = onOpenDetail) else m }
             .padding(horizontal = 16.dp, vertical = 8.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                text = "正在下载 $done / $total",
+                text = if (onOpenDetail != null) "正在下载 $done / $total · 点击查看详情" else "正在下载 $done / $total",
                 style = MaterialTheme.typography.bodySmall,
                 color = skin.text,
                 modifier = Modifier.weight(1f)

@@ -10,6 +10,7 @@
 -keep class com.sonance.player.SonanceApplication { *; }
 -keep class com.sonance.player.MainActivity { *; }
 -keep class com.sonance.player.playback.PlaybackService { *; }
+-keep class com.sonance.player.playback.uac.UacNative { *; }
 
 # Media3 的 MediaSessionService 是按名 new 出来的，类 + 公开构造必须保留。
 # Media3 自己的 consumer rules 已经覆盖大部分，这里只补显式扩展类。

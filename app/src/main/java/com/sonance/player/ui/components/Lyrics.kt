@@ -529,8 +529,23 @@ fun LyricsOverlay(
                     .padding(horizontal = 8.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // 顶栏只有「搜索 + 外观」两个图标（歌词来源提示已按需求去掉），
-                // Spacer 把图标推到右侧。
+                // 黑胶环形声轨 / 透明彩胶唱机 / 镜湖水波空间：顶栏展示圆形封面 + 歌名/歌手悬浮胶囊
+                // （动态海报声纹自带更大的海报封面头，不重复显示胶囊）
+                val showSongCapsule = style == LyricStyle.VINYL ||
+                    style == LyricStyle.CRYSTAL_VINYL ||
+                    style == LyricStyle.MIRROR_LAKE
+                if (showSongCapsule) {
+                    val isDarkTop = effectiveBgProfile?.lighten ?: !skin.isLight
+                    LyricTopSongCapsule(
+                        song = song,
+                        art = art,
+                        isDarkCanvas = isDarkTop,
+                        skin = effectiveLyricSkin,
+                        modifier = Modifier
+                            .padding(start = 14.dp, end = 8.dp)
+                            .widthIn(max = 210.dp)
+                    )
+                }
                 Spacer(Modifier.weight(1f))
 
                 val useInkIcons = inkPalette != null || skin.inkTheme
@@ -698,6 +713,8 @@ fun LyricsOverlay(
                         else -> FullscreenThemedLyrics(
                             style = style,
                             lines = lyrics.lines,
+                            song = song,
+                            art = art,
                             positionMs = lyricPosProvider(),
                             durationMs = (song.durationMs - offsetMs).coerceAtLeast(0L),
                             timelineOffsetMs = offsetMs,
@@ -866,40 +883,69 @@ fun LyricsOverlay(
         BackHandler(enabled = showAppearance) { showAppearance = false }
 
         if (showAppearance) {
-            Column(
-                Modifier
-                    .align(Alignment.TopCenter)
-                    .statusBarsPadding()
-                    .padding(top = 50.dp, start = 12.dp, end = 12.dp, bottom = 12.dp)
-                    .fillMaxWidth()
-                    .heightIn(max = maxHeight * 0.78f)
-                    .shadow(12.dp, RoundedCornerShape(16.dp))
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(skin.surface.copy(alpha = 0.97f))
-                    .border(1.dp, skin.border, RoundedCornerShape(16.dp))
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null
-                    ) {}
-                    .verticalScroll(rememberScrollState())
-                    .padding(vertical = 14.dp)
+            UnifiedPlayerBottomSheet(
+                title = "歌词设置",
+                onDismiss = { showAppearance = false }
             ) {
-                GlassControls(
-                    style = glassStyle,
-                    blurDp = glassBlur,
-                    visibility = glassVisibility,
-                    onStyleChange = ::applyStyle,
-                    onBlurChange = {
-                        glassBlur = it
-                        prefs.glassBlurDp = it
+                // 实时歌词微预览视窗（完全跟随当前主题皮肤的柔和渐变与文字对比度）
+                val previewTextColor = if (manualColorArgb != 0) Color(manualColorArgb) else skin.text
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp)
+                        .padding(bottom = 12.dp)
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(
+                            Brush.horizontalGradient(
+                                listOf(
+                                    skin.accentGlow.copy(alpha = if (skin.isLight) 0.45f else 0.55f),
+                                    skin.surface2
+                                )
+                            )
+                        )
+                        .border(0.8.dp, skin.border, RoundedCornerShape(18.dp))
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(
+                        text = "山水清音入梦来",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = skin.textMuted.copy(alpha = 0.72f),
+                        maxLines = 1
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = if (convertT2S) "听见风的温度 · 实时预览" else "聽見風的溫度 · 實時預覽",
+                        fontSize = fontSize.coerceIn(14, 28).sp,
+                        fontWeight = FontWeight.Bold,
+                        color = previewTextColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "字号 ${fontSize}sp · ${glassStyle.label}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = skin.accent,
+                        maxLines = 1
+                    )
+                }
+
+                // 分组 1：排版与时间校准（把高频的时间偏移与字号/繁简放到最前面）
+                Text(
+                    text = "排版与时间校准",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = skin.textMuted,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
+                )
+                OffsetRow(
+                    offsetMs = offsetMs,
+                    onStep = ::stepOffset,
+                    onReset = {
+                        offsetMs = 0L
+                        prefs.setLyricsOffsetMs(song.title, song.artist, 0L)
                     },
-                    onVisibilityChange = {
-                        glassVisibility = it
-                        prefs.glassVisibility = it
-                    },
-                    // GlassControls 不自带内边距（避免双层背景）—— 这里补出与
-                    // 下方各行卡片一致的 20dp 缩进，内容不再顶到面板边框
-                    modifier = Modifier.padding(horizontal = 20.dp)
+                    skin = skin
                 )
                 FontSizeRow(
                     fontSize = fontSize,
@@ -913,6 +959,30 @@ fun LyricsOverlay(
                         prefs.lyricsConvertToSimplified = it
                     },
                     skin = skin
+                )
+
+                Spacer(Modifier.height(10.dp))
+                // 分组 2：背景与文字风格
+                Text(
+                    text = "背景与文字风格",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = skin.textMuted,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
+                )
+                GlassControls(
+                    style = glassStyle,
+                    blurDp = glassBlur,
+                    visibility = glassVisibility,
+                    onStyleChange = ::applyStyle,
+                    onBlurChange = {
+                        glassBlur = it
+                        prefs.glassBlurDp = it
+                    },
+                    onVisibilityChange = {
+                        glassVisibility = it
+                        prefs.glassVisibility = it
+                    },
+                    modifier = Modifier.padding(horizontal = 20.dp)
                 )
                 AdaptModeRow(
                     mode = adaptMode,
@@ -948,6 +1018,15 @@ fun LyricsOverlay(
                     },
                     skin = skin
                 )
+
+                Spacer(Modifier.height(10.dp))
+                // 分组 3：沉浸显示
+                Text(
+                    text = "沉浸显示",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = skin.textMuted,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
+                )
                 ToggleSettingRow(
                     title = "隐藏状态栏",
                     subtitle = "仅对全屏歌词页生效；下拉可临时呼出",
@@ -972,15 +1051,6 @@ fun LyricsOverlay(
                     onCheckedChange = {
                         scrollHaptic = it
                         prefs.lyricsScrollHapticEnabled = it
-                    },
-                    skin = skin
-                )
-                OffsetRow(
-                    offsetMs = offsetMs,
-                    onStep = ::stepOffset,
-                    onReset = {
-                        offsetMs = 0L
-                        prefs.setLyricsOffsetMs(song.title, song.artist, 0L)
                     },
                     skin = skin
                 )
@@ -1188,6 +1258,75 @@ internal fun SliderLine(
             modifier = Modifier.width(42.dp),
             textAlign = TextAlign.End
         )
+    }
+}
+
+/**
+ * 播放 3 界面（封面页 / 歌词页 / 律动柱页）共享的统一底部半屏面板容器：
+ * 统一拖拽把手、统一 `skin.surface.solidSurface()` 底板、统一标题字重与底部安全区留白。
+ */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@Composable
+internal fun UnifiedPlayerBottomSheet(
+    title: String,
+    onDismiss: () -> Unit,
+    horizontalPadding: androidx.compose.ui.unit.Dp = 0.dp,
+    headerAction: (@Composable () -> Unit)? = null,
+    content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit
+) {
+    val skin = LocalSkin.current
+    val sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    androidx.compose.material3.ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        modifier = Modifier.statusBarsPadding(),
+        containerColor = skin.surface.solidSurface(),
+        dragHandle = {
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 10.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    Modifier
+                        .width(38.dp)
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(skin.textMuted.copy(alpha = 0.45f))
+                )
+            }
+        }
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
+                .padding(horizontal = horizontalPadding)
+                .padding(bottom = 24.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(
+                        start = if (horizontalPadding == 0.dp) 20.dp else 0.dp,
+                        end = if (horizontalPadding == 0.dp) 20.dp else 0.dp,
+                        bottom = 12.dp
+                    ),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = skin.text
+                )
+                headerAction?.invoke()
+            }
+            content()
+        }
     }
 }
 
@@ -1558,9 +1697,12 @@ fun StyleRow(
                 LyricStyle.INK_SCROLL to 1.1f
             ),
             listOf(
-                LyricStyle.FLUID to 1.0f,
                 LyricStyle.VINYL to 1.0f,
-                LyricStyle.SPATIAL to 1.15f
+                LyricStyle.POSTER_WAVE to 1.0f
+            ),
+            listOf(
+                LyricStyle.CRYSTAL_VINYL to 1.0f,
+                LyricStyle.MIRROR_LAKE to 1.0f
             )
         )
     }
@@ -1688,9 +1830,10 @@ fun StyleRow(
                 LyricStyle.CLASSIC -> "逐行列表，当前句高亮滚动，偏「跟唱」"
                 LyricStyle.VERTICAL -> "古风右起竖排诗卷，支持中英混排自适应与横向滑动浏览"
                 LyricStyle.INK_SCROLL -> "${inkVariant.label}：${inkVariant.hint}"
-                LyricStyle.FLUID -> "左对齐景深，当前句放大，流光细条跟随本句播放进度"
-                LyricStyle.VINYL -> "半露黑胶与唱针，歌词沿扇形声轨轮转"
-                LyricStyle.SPATIAL -> "未唱从上方迎来，已唱向下方深空沉降，当前句居中悬浮"
+                LyricStyle.VINYL -> "优化版左侧半露旋转封面黑胶与唱针，歌词沿柔和弧轨轮转"
+                LyricStyle.POSTER_WAVE -> "潮流海报视觉：左上封面角标 + 右侧建筑感流动声纹带 + 2倍字重反差"
+                LyricStyle.CRYSTAL_VINYL -> "右上半透明磨砂水晶彩胶配极简线性唱臂，左下非对称现代大字排版"
+                LyricStyle.MIRROR_LAKE -> "镜湖水波空间：58% 地平线下实时涟漪倒影，3D 悬浮歌词浮于湖面之上"
             },
             style = MaterialTheme.typography.labelSmall,
             color = skin.textMuted,

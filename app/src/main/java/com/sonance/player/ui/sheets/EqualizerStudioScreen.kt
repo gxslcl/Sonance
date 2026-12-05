@@ -128,6 +128,7 @@ private enum class StudioTab(val label: String) {
 private enum class PresetFilter(val label: String, val category: SoundPresetCategory?) {
     ALL("全部", null),
     SONANCE("自然", SoundPresetCategory.SONANCE),
+    TUBE("胆机", SoundPresetCategory.TUBE),
     HEADPHONE("耳机", SoundPresetCategory.HEADPHONE),
     SPEAKER("外放", SoundPresetCategory.SPEAKER),
     SPACE("空间", SoundPresetCategory.SPACE),
@@ -414,14 +415,19 @@ fun EqualizerStudioScreen(
 ) {
     val outerSkin = LocalSkin.current
     val view = LocalView.current
-    var selectedTab by rememberSaveable { mutableStateOf(StudioTab.PRESETS) }
-    var presetFilter by rememberSaveable { mutableStateOf(PresetFilter.ALL) }
-    var horizontalEqMode by rememberSaveable { mutableStateOf(false) }
 
     BackHandler(enabled = true) { onDismiss() }
 
-    // 面板销毁时确保退出 A/B 旁通，并恢复外层主题对应的状态栏/导航栏明暗。
+    // 面板进入时切暗色状态栏以匹配黑曜动效画布，退出时还原外层皮肤明暗并关闭 A/B 旁通。
     DisposableEffect(outerSkin.isLight) {
+        if (!view.isInEditMode) {
+            (view.context as? Activity)?.window?.let { window ->
+                WindowCompat.getInsetsController(window, view).apply {
+                    isAppearanceLightStatusBars = false
+                    isAppearanceLightNavigationBars = false
+                }
+            }
+        }
         onDispose {
             vm.setSoundFxBypass(false)
             if (!view.isInEditMode) {
@@ -435,109 +441,13 @@ fun EqualizerStudioScreen(
         }
     }
 
-    val hasAnyProcessing = vm.soundFxEnabled || vm.eqEnabled
-    val scrollState = rememberScrollState()
-
-    val studioPalette = if (outerSkin.isLight) StudioLightPalette else StudioDarkPalette
-    androidx.compose.runtime.CompositionLocalProvider(LocalStudioPalette provides studioPalette) {
+    androidx.compose.runtime.CompositionLocalProvider(LocalStudioPalette provides StudioDarkPalette) {
         SonanceTheme(StudioConsoleSkin) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(StudioBg)
-                // 吸收底层页面点击，避免退出动画或空白区域的点击穿透到底层播放页或曲库列表。
-                .clickable(
-                    indication = null,
-                    interactionSource = remember { MutableInteractionSource() },
-                    onClick = {}
-                )
-        ) {
-            // 顶部中国红丹漆氛围光晕
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(250.dp)
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(
-                                LocalStudioPalette.current.heroGlowTop.copy(alpha = 0.72f),
-                                LocalStudioPalette.current.heroGlowBottom.copy(alpha = 0.36f),
-                                Color.Transparent
-                            )
-                        )
-                    )
+            EqStudioFlagshipScaffold(
+                vm = vm,
+                style = vm.eqStudioStyle,
+                onDismiss = onDismiss
             )
-
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .statusBarsPadding()
-                    .navigationBarsPadding(),
-                contentAlignment = Alignment.TopCenter
-            ) {
-                Column(
-                    modifier = Modifier
-                        .widthIn(max = 820.dp)
-                        .fillMaxSize()
-                ) {
-                    StudioTopHeader(
-                        route = vm.currentOutputRoute,
-                        processingActive = hasAnyProcessing,
-                        bypassing = vm.soundFxBypassed,
-                        onBypassHold = { vm.setSoundFxBypass(it) },
-                        onDismiss = onDismiss
-                    )
-
-                    StudioSegmentedTabs(
-                        selected = selectedTab,
-                        onSelect = { selectedTab = it },
-                        presetsActive = vm.soundFxEnabled && vm.soundPreset.id != SoundPresets.OFF.id,
-                        eqActive = vm.eqEnabled,
-                        fxActive = vm.soundFxEnabled && !vm.soundFxParams.isNeutral,
-                        karaokeActive = vm.karaokeEnabled,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
-                    )
-
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth()
-                            .verticalScroll(scrollState)
-                            .padding(horizontal = 16.dp)
-                            .padding(top = 8.dp, bottom = 28.dp),
-                        verticalArrangement = Arrangement.spacedBy(14.dp)
-                    ) {
-                        when (selectedTab) {
-                            StudioTab.PRESETS -> PresetsTabContent(
-                                vm = vm,
-                                filter = presetFilter,
-                                onFilterChange = { presetFilter = it }
-                            )
-
-                            StudioTab.EQUALIZER -> EqualizerTabContent(
-                                vm = vm,
-                                horizontalMode = horizontalEqMode,
-                                onToggleMode = { horizontalEqMode = !horizontalEqMode }
-                            )
-
-                            StudioTab.EFFECTS -> EffectsTabContent(vm = vm)
-
-                            StudioTab.KARAOKE -> KaraokeTabContent(vm = vm)
-                        }
-
-                        Text(
-                            text = SoundPreset.ORIGIN_SELF,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = StudioTextMuted,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 6.dp)
-                        )
-                    }
-                }
-            }
-        }
         }
     }
 }
@@ -967,8 +877,17 @@ private fun StudioHeroCard(vm: SonanceViewModel) {
                     fontWeight = FontWeight.SemiBold,
                     color = StudioText
                 )
+                val intensityHint = if (vm.soundPreset.category == SoundPresetCategory.TUBE) {
+                    when (vm.presetIntensity) {
+                        PresetIntensity.LOW -> "Hi-Fi 润色 · 外置 DAC 去冷硬"
+                        PresetIntensity.MEDIUM -> "浓郁复古 · 经典胆味"
+                        PresetIntensity.HIGH -> "强力醇厚 · 饱和张力拉满"
+                    }
+                } else {
+                    vm.presetIntensity.shortDesc
+                }
                 Text(
-                    text = vm.presetIntensity.shortDesc,
+                    text = intensityHint,
                     style = MaterialTheme.typography.labelSmall,
                     fontSize = 10.sp,
                     color = StudioTextMuted
@@ -1301,7 +1220,7 @@ private fun PresetStudioCard(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun EqualizerTabContent(
+internal fun EqualizerTabContent(
     vm: SonanceViewModel,
     horizontalMode: Boolean,
     onToggleMode: () -> Unit
@@ -1726,7 +1645,7 @@ private fun HorizontalEqBandRow(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun EffectsTabContent(vm: SonanceViewModel) {
+internal fun EffectsTabContent(vm: SonanceViewModel) {
     val fx = vm.soundFxParams
 
     // 顶栏状态与一键还原
@@ -1863,12 +1782,49 @@ private fun EffectsTabContent(vm: SonanceViewModel) {
         )
         FxSliderControl(
             label = "高频明晰度与微细节",
-            hint = "高通空气谐波 + 瞬态边缘强化并抑制 7.8 kHz 齿音，提升乐器分离度与解析力",
+            hint = "LR4 3.2 kHz 相位对齐分频 + 零混叠空气泛音与 7.5 kHz 动态去齿音，提升解析力",
             value = fx.clarity,
             min = 0f,
             max = 1f,
             valueLabel = percent(fx.clarity),
             onValue = { vm.updateSoundFx(fx.copy(clarity = it)) }
+        )
+    }
+
+    // 模块一C：电子管胆机（2× 过采样模拟谐波 + 输出牛铁芯饱和 + 电源 Sag 呼吸感）
+    FxModuleCard(title = "电子管胆机", subtitle = "2× 过采样抗混叠谐波 · 输出牛铁芯饱和 · 动态 Sag 呼吸感") {
+        Text(
+            text = "电子管拓扑",
+            style = MaterialTheme.typography.labelLarge,
+            color = StudioText
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            listOf(
+                0 to "300B 单端醇暖",
+                1 to "KT88 经典推挽"
+            ).forEach { (modeId, title) ->
+                StudioMiniFilterChip(
+                    label = title,
+                    selected = fx.tubeMode == modeId,
+                    onClick = { vm.updateSoundFx(fx.copy(tubeMode = modeId)) }
+                )
+            }
+        }
+        FxSliderControl(
+            label = "胆味驱动浓度",
+            hint = if (fx.tubeMode == 1) {
+                "推挽软饱和（H3 骨架密度）+ 输出牛深沉低频，大气厚实富有动态"
+            } else {
+                "单端甲类非对称偶次谐波（H2 主导），化去数码冷硬、人声甜润贴耳"
+            },
+            value = fx.tubeDrive,
+            min = 0f,
+            max = 1f,
+            valueLabel = percent(fx.tubeDrive),
+            onValue = { vm.updateSoundFx(fx.copy(tubeDrive = it)) }
         )
     }
 
@@ -2017,7 +1973,7 @@ private fun EffectsTabContent(vm: SonanceViewModel) {
  * ============================================================ */
 
 @Composable
-private fun KaraokeTabContent(vm: SonanceViewModel) {
+internal fun KaraokeTabContent(vm: SonanceViewModel) {
     Column(
         modifier = Modifier
             .fillMaxWidth()

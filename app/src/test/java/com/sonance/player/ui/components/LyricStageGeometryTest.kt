@@ -8,9 +8,11 @@ import org.junit.Test
 
 class LyricStageGeometryTest {
     @Test
-    fun `six styles and ink variants round trip with safe fallbacks`() {
-        assertEquals(6, LyricStyle.entries.size)
+    fun `seven styles and ink variants round trip with safe fallbacks`() {
+        assertEquals(7, LyricStyle.entries.size)
         LyricStyle.entries.forEach { assertEquals(it, LyricStyle.fromId(it.id)) }
+        assertEquals(LyricStyle.POSTER_WAVE, LyricStyle.fromId("fluid"))
+        assertEquals(LyricStyle.MIRROR_LAKE, LyricStyle.fromId("spatial"))
         listOf(null, "", "tilted", "unknown").forEach {
             assertEquals(LyricStyle.CLASSIC, LyricStyle.fromId(it))
         }
@@ -29,29 +31,30 @@ class LyricStageGeometryTest {
     }
 
     @Test
-    fun `fluid and vinyl lyrics move upward as playback advances`() {
-        listOf(LyricStyle.FLUID, LyricStyle.VINYL).forEach { style ->
+    fun `themed lyric styles move upward as playback advances`() {
+        listOf(
+            LyricStyle.VINYL,
+            LyricStyle.POSTER_WAVE,
+            LyricStyle.CRYSTAL_VINYL,
+            LyricStyle.MIRROR_LAKE
+        ).forEach { style ->
             val past = lyricStagePose(style, -1f, -100f, 1f, 1)
             val future = lyricStagePose(style, 1f, 100f, 1f, 3)
             assertTrue(past.y < 0f)
             assertTrue(future.y > 0f)
-            assertEquals(past.opacity, future.opacity, 0.001f)
         }
     }
 
     @Test
-    fun `spatial future approaches from above and past sinks below`() {
-        val past = lyricStagePose(LyricStyle.SPATIAL, -1f, -100f, 1f, 1)
-        val focus = lyricStagePose(LyricStyle.SPATIAL, 0f, 0f, 1f, 2)
-        val future = lyricStagePose(LyricStyle.SPATIAL, 1f, 100f, 1f, 3)
-        assertTrue(past.y > 0f)
-        assertTrue(future.y < 0f)
+    fun `mirror lake has crisp center focus and recessed neighbors`() {
+        val past = lyricStagePose(LyricStyle.MIRROR_LAKE, -1f, -100f, 1f, 1)
+        val focus = lyricStagePose(LyricStyle.MIRROR_LAKE, 0f, 0f, 1f, 2)
+        val future = lyricStagePose(LyricStyle.MIRROR_LAKE, 1f, 100f, 1f, 3)
         assertEquals(0f, focus.y, 0f)
         assertEquals(0f, focus.x, 0f)
         assertEquals(1f, focus.opacity, 0f)
         assertTrue(past.scale < focus.scale)
         assertTrue(future.scale < focus.scale)
-        assertTrue(past.opacity < future.opacity)
     }
 
     @Test
@@ -77,13 +80,12 @@ class LyricStageGeometryTest {
     }
 
     @Test
-    fun `fluid has increasing optical depth and vinyl has opposite arc angles`() {
-        val focus = lyricStagePose(LyricStyle.FLUID, 0f, 0f, 1f, 0)
-        val near = lyricStagePose(LyricStyle.FLUID, 1f, 76f, 1f, 1)
-        val far = lyricStagePose(LyricStyle.FLUID, 3f, 228f, 1f, 3)
+    fun `poster wave has dramatic scale contrast and vinyl has opposite arc angles`() {
+        val focus = lyricStagePose(LyricStyle.POSTER_WAVE, 0f, 0f, 1f, 0)
+        val near = lyricStagePose(LyricStyle.POSTER_WAVE, 1f, 76f, 1f, 1)
+        val far = lyricStagePose(LyricStyle.POSTER_WAVE, 3f, 228f, 1f, 3)
         assertTrue(focus.scale > near.scale && near.scale > far.scale)
         assertTrue(focus.opacity > near.opacity && near.opacity > far.opacity)
-        assertTrue(focus.blur < near.blur && near.blur < far.blur)
         val past = lyricStagePose(LyricStyle.VINYL, -1f, -56f, 1f, 1)
         val future = lyricStagePose(LyricStyle.VINYL, 1f, 56f, 1f, 3)
         assertEquals(-past.rotationZ, future.rotationZ, 0f)

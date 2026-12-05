@@ -359,6 +359,24 @@ internal object BiquadDesign {
         )
     }
 
+    /** 恒定 0 dB 峰值增益带通滤波器（RBJ），适合侧链监测与无增益漂移的频带提取 */
+    fun bandPass(f0: Double, sampleRate: Int, q: Double = 1.0): DoubleArray {
+        val fs = sampleRate.toDouble()
+        if (f0 <= 0.0 || fs <= 0.0 || f0 >= fs * 0.495 || q <= 0.0) return UNITY.copyOf()
+        val w0 = 2.0 * PI * f0 / fs
+        val cosW = cos(w0)
+        val sinW = sin(w0)
+        val alpha = sinW / (2.0 * q)
+        val a0 = 1.0 + alpha
+        return doubleArrayOf(
+            alpha / a0,
+            0.0,
+            -alpha / a0,
+            (-2.0 * cosW) / a0,
+            (1.0 - alpha) / a0
+        )
+    }
+
     fun lowShelf(f0: Double, gainDb: Double, sampleRate: Int, q: Double = 0.68): DoubleArray {
         val fs = sampleRate.toDouble()
         if (!gainDb.isFinite() || abs(gainDb) < 1e-4 || f0 <= 0.0 || fs <= 0.0 || f0 >= fs * 0.495 || q <= 0.0) {

@@ -293,6 +293,75 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
     /** 主题跟随系统深浅色（默认关）。开启后亮/暗各用一套皮肤，随系统自动切换。 */
     var skinFollowSystem by mutableStateOf(prefs.skinFollowSystem)
         private set
+
+    var appFontSize by mutableStateOf(com.sonance.player.ui.theme.AppFontSize.fromId(prefs.appFontSize))
+        private set
+
+    var eqStudioStyle by mutableStateOf(com.sonance.player.ui.theme.EqStudioStyle.fromId(prefs.eqStudioStyle))
+        private set
+
+    // ===== 下载管理详情页实时任务队列 =====
+    var showDownloadManager by mutableStateOf(false)
+        private set
+
+    var downloadTasks by mutableStateOf<List<DownloadTaskItem>>(emptyList())
+        private set
+
+    val activeDownloadCount: Int
+        get() = downloadTasks.count {
+            it.status == DownloadTaskStatus.QUEUED || it.status == DownloadTaskStatus.DOWNLOADING
+        }
+
+    val hasActiveDownloads: Boolean
+        get() = playlistDownloadActive || downloadingSongIds.isNotEmpty() || activeDownloadCount > 0
+
+    fun openDownloadManager() {
+        showDownloadManager = true
+    }
+
+    fun closeDownloadManager() {
+        showDownloadManager = false
+    }
+
+    fun clearFinishedDownloads() {
+        downloadTasks = downloadTasks.filter {
+            it.status == DownloadTaskStatus.QUEUED || it.status == DownloadTaskStatus.DOWNLOADING
+        }
+    }
+
+    fun cancelAllDownloads() {
+        cancelPlaylistDownload()
+        downloadJob?.cancel()
+        downloadJob = null
+        downloadJobSongId = 0L
+        downloadTasks = downloadTasks.map { item ->
+            if (item.status == DownloadTaskStatus.QUEUED || item.status == DownloadTaskStatus.DOWNLOADING) {
+                item.copy(status = DownloadTaskStatus.FAILED, hint = "已取消", updatedAtMs = System.currentTimeMillis())
+            } else {
+                item
+            }
+        }
+    }
+
+    private fun upsertDownloadTask(item: DownloadTaskItem) {
+        val list = downloadTasks.toMutableList()
+        val idx = list.indexOfFirst { it.key == item.key }
+        if (idx >= 0) {
+            list[idx] = item
+        } else {
+            list.add(0, item)
+        }
+        downloadTasks = if (list.size > 120) list.take(120) else list
+    }
+
+    private fun updateDownloadTask(key: String, transform: (DownloadTaskItem) -> DownloadTaskItem) {
+        val current = downloadTasks
+        val idx = current.indexOfFirst { it.key == key }
+        if (idx < 0) return
+        val next = current.toMutableList()
+        next[idx] = transform(next[idx])
+        downloadTasks = next
+    }
     var skinLightId by mutableStateOf(prefs.skinLightId)
         private set
     var skinDarkId by mutableStateOf(prefs.skinDarkId)
@@ -2910,10 +2979,11 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun changeUsbExclusive(on: Boolean) {
-        val err = com.sonance.player.playback.UsbExclusive.setEnabled(getApplication(), on)
-        usbExclusiveEnabled = prefs.usbExclusiveEnabled
-        if (err != null) showToast(err)
-        else showToast(if (on) "USB 独占已开启 · bit-perfect 直通" else "USB 独占已关闭")
+        com.sonance.player.playback.UsbExclusive.toggleWithUacDirect(getApplication(), on) { enabled, message ->
+            usbExclusiveEnabled = enabled
+            usbOutputLabel = com.sonance.player.playback.UsbExclusive.outputFormatLabel
+            showToast(message)
+        }
     }
 
     fun changeUsbRatePolicy(policy: String) {
@@ -3379,6 +3449,25 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
     fun changeHideListDuration(value: Boolean) {
         hideListDuration = value
         prefs.hideListDuration = value
+    }
+
+    /** 列表每首歌第三行显示历史播放次数（默认关闭） */
+    var showListPlayCount by mutableStateOf(prefs.showListPlayCount)
+        private set
+
+    /** 每首歌的历史播放次数快照（仅在开启显示时按需加载，播放新歌时增量刷新） */
+    var songPlayCounts by mutableStateOf<Map<Long, Int>>(
+        if (prefs.showListPlayCount) prefs.allPlayCounts() else emptyMap()
+    )
+        private set
+
+    fun changeShowListPlayCount(value: Boolean) {
+        if (showListPlayCount == value) return
+        showListPlayCount = value
+        prefs.showListPlayCount = value
+        if (value) {
+            songPlayCounts = prefs.allPlayCounts()
+        }
     }
 
     // ===== 顶栏品牌 =====
@@ -4649,6 +4738,21 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** 切换全局应用字体大小（小 / 中 / 大），默认中 = 1.00× */
+    fun changeAppFontSize(size: com.sonance.player.ui.theme.AppFontSize) {
+        if (appFontSize == size) return
+        appFontSize = size
+        prefs.appFontSize = size.id
+        showToast("字体大小 · ${size.label}")
+    }
+
+    fun changeEqStudioStyle(style: com.sonance.player.ui.theme.EqStudioStyle) {
+        if (eqStudioStyle == style) return
+        eqStudioStyle = style
+        prefs.eqStudioStyle = style.id
+        showToast("音效工作室样式 · ${style.label}")
+    }
+
     /** 设置「系统浅色模式」用的皮肤；若此刻正处浅色且跟随开启，立即套用。 */
     fun setFollowLightSkin(value: Skin) {
         skinLightId = value.id
@@ -5233,20 +5337,40 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
         }
 
         downloadingSongIds = downloadingSongIds + song.id
+        val fmt = src.downloadStreamFormat(remoteId) ?: src.streamFormat(remoteId) ?: "mp3"
+        upsertDownloadTask(
+            DownloadTaskItem(
+                key = key,
+                title = song.title,
+                artist = song.artist,
+                album = song.album,
+                coverUrl = song.coverUrl,
+                format = fmt,
+                status = DownloadTaskStatus.DOWNLOADING,
+                hint = "正在解析音频流…"
+            )
+        )
         try {
             val url = src.resolveDownloadStream(remoteId, song.durationMs) ?: run {
                 android.util.Log.i("SonanceDownload", "取流失败，跳过「${song.title}」")
+                updateDownloadTask(key) {
+                    it.copy(status = DownloadTaskStatus.FAILED, hint = "未获取到可下载音频流", updatedAtMs = System.currentTimeMillis())
+                }
                 if (notifyUser) showToast("未获取到可下载音频流：「${song.title}」")
                 return false
             }
             if (src.id == NeteaseSource.id && com.sonance.player.data.netease.NeteaseStream.isTrial(remoteId)) {
                 android.util.Log.i("SonanceDownload", "仅获取到试听片段，跳过下载「${song.title}」")
+                updateDownloadTask(key) {
+                    it.copy(status = DownloadTaskStatus.SKIPPED, hint = "仅试听片段，已跳过", updatedAtMs = System.currentTimeMillis())
+                }
                 if (notifyUser) showToast("「${song.title}」当前仅获取到试听片段，无法完整下载")
                 return false
             }
             val dlCover = prefs.downloadWithCover
             val dlLyrics = prefs.downloadWithLyrics
             val dlMeta = prefs.downloadWithMetadata
+            val realFmt = src.downloadStreamFormat(remoteId) ?: src.streamFormat(remoteId) ?: "mp3"
             val outcome = OnlineDownloader.download(
                 context = app,
                 source = song.source,
@@ -5256,31 +5380,67 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
                 album = song.album,
                 streamUrl = url,
                 coverBytes = if (dlCover) coverBytesForTag(song) else null,
-                format = src.downloadStreamFormat(remoteId) ?: src.streamFormat(remoteId) ?: "mp3",
+                format = realFmt,
                 includeCover = dlCover,
                 lyricsText = if (dlLyrics) lyricsTextForDownload(src, remoteId, song.title, song.artist, song.album, song.durationMs) else null,
-                includeMetadata = dlMeta
+                includeMetadata = dlMeta,
+                onProgress = { dlBytes, totalBytes ->
+                    viewModelScope.launch {
+                        updateDownloadTask(key) {
+                            it.copy(
+                                format = realFmt,
+                                status = DownloadTaskStatus.DOWNLOADING,
+                                downloadedBytes = dlBytes,
+                                totalBytes = totalBytes,
+                                hint = ""
+                            )
+                        }
+                    }
+                }
             )
             return when (outcome) {
                 is OnlineDownloader.Outcome.Saved -> {
                     markKeyDownloaded(key, song.title, song.artist, song.durationMs)
+                    updateDownloadTask(key) {
+                        val doneBytes = if (it.totalBytes > 0L) it.totalBytes else it.downloadedBytes
+                        it.copy(
+                            status = DownloadTaskStatus.COMPLETED,
+                            downloadedBytes = doneBytes,
+                            hint = "已保存到「${OnlineDownloader.FOLDER_NAME}」",
+                            updatedAtMs = System.currentTimeMillis()
+                        )
+                    }
                     showToast("已存到「${OnlineDownloader.FOLDER_NAME}」")
                     rescanAfterDownload()
                     true
                 }
                 OnlineDownloader.Outcome.Unavailable -> {
+                    updateDownloadTask(key) {
+                        it.copy(status = DownloadTaskStatus.SKIPPED, hint = "暂无可用音源", updatedAtMs = System.currentTimeMillis())
+                    }
                     if (notifyUser) showToast("「${song.title}」暂无可用音源，无法下载")
                     false
                 }
                 OnlineDownloader.Outcome.NoPermission -> {
+                    updateDownloadTask(key) {
+                        it.copy(status = DownloadTaskStatus.FAILED, hint = "缺少存储写入权限", updatedAtMs = System.currentTimeMillis())
+                    }
                     if (notifyUser) showToast("没有写入存储权限，无法保存「${song.title}」")
                     false
                 }
                 OnlineDownloader.Outcome.Failed -> {
+                    updateDownloadTask(key) {
+                        it.copy(status = DownloadTaskStatus.FAILED, hint = "下载保存失败", updatedAtMs = System.currentTimeMillis())
+                    }
                     showToast("「${song.title}」保存失败")
                     false
                 }
-                OnlineDownloader.Outcome.Skipped -> false
+                OnlineDownloader.Outcome.Skipped -> {
+                    updateDownloadTask(key) {
+                        it.copy(status = DownloadTaskStatus.SKIPPED, hint = "已跳过", updatedAtMs = System.currentTimeMillis())
+                    }
+                    false
+                }
             }
         } finally {
             downloadingSongIds = downloadingSongIds - song.id
@@ -7604,18 +7764,43 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
             playlistDownloadActive = true
             // 记下"这轮属于哪个歌单 / 搜索列表"。取的是发起时的 owner，切页不会串台
             playlistDownloadOwner = ownerKey
+            // 先把整批待下载曲目登记为 QUEUED，方便在下载详情页一览队列与实时进度
+            for (t in targets.asReversed()) {
+                val tk = OnlineDownloader.downloadKeyOf(src.id, t.remoteId) ?: "${src.id}:${t.remoteId}"
+                if (tk !in prefs.downloadedKeys()) {
+                    upsertDownloadTask(
+                        DownloadTaskItem(
+                            key = tk,
+                            title = t.title,
+                            artist = t.artist,
+                            album = t.album,
+                            coverUrl = t.coverUrl,
+                            format = src.downloadStreamFormat(t.remoteId) ?: src.streamFormat(t.remoteId) ?: "mp3",
+                            status = DownloadTaskStatus.QUEUED,
+                            hint = "等待下载"
+                        )
+                    )
+                }
+            }
             try {
                 for (track in targets) {
                     if (!isActive) break
                     val key = OnlineDownloader.downloadKeyOf(src.id, track.remoteId)
+                    val taskKey = key ?: "${src.id}:${track.remoteId}"
                     if (key != null && key in prefs.downloadedKeys()) {
                         playlistDownloadSkipped++
                         playlistDownloadDone++
                         continue
                     }
+                    updateDownloadTask(taskKey) {
+                        it.copy(status = DownloadTaskStatus.DOWNLOADING, hint = "正在解析音频流…")
+                    }
                     // 逐首按当前音质取正式下载流；取不到就计入"跳过"，不打断整批
                     val url = src.resolveDownloadStream(track.remoteId, track.durationMs)
                     if (url == null) {
+                        updateDownloadTask(taskKey) {
+                            it.copy(status = DownloadTaskStatus.SKIPPED, hint = "暂无可用音源", updatedAtMs = System.currentTimeMillis())
+                        }
                         playlistDownloadSkipped++
                         playlistDownloadDone++
                         continue
@@ -7623,6 +7808,7 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
                     val dlCover = prefs.downloadWithCover
                     val dlLyrics = prefs.downloadWithLyrics
                     val dlMeta = prefs.downloadWithMetadata
+                    val realFmt = src.downloadStreamFormat(track.remoteId) ?: src.streamFormat(track.remoteId) ?: "mp3"
                     val outcome = OnlineDownloader.download(
                         context = app,
                         source = src.id,
@@ -7632,26 +7818,75 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
                         album = track.album,
                         streamUrl = url,
                         coverBytes = if (dlCover) coverBytesForTag(track.title, track.artist, track.coverUrl) else null,
-                        format = src.downloadStreamFormat(track.remoteId) ?: src.streamFormat(track.remoteId) ?: "mp3",
+                        format = realFmt,
                         includeCover = dlCover,
                         lyricsText = if (dlLyrics) lyricsTextForDownload(src, track.remoteId, track.title, track.artist, track.album, track.durationMs) else null,
-                        includeMetadata = dlMeta
+                        includeMetadata = dlMeta,
+                        onProgress = { dlBytes, totalBytes ->
+                            viewModelScope.launch {
+                                updateDownloadTask(taskKey) {
+                                    it.copy(
+                                        format = realFmt,
+                                        status = DownloadTaskStatus.DOWNLOADING,
+                                        downloadedBytes = dlBytes,
+                                        totalBytes = totalBytes,
+                                        hint = ""
+                                    )
+                                }
+                            }
+                        }
                     )
                     when (outcome) {
                         is OnlineDownloader.Outcome.Saved -> {
                             key?.let { markKeyDownloaded(it, track.title, track.artist, track.durationMs) }
+                            updateDownloadTask(taskKey) {
+                                val doneBytes = if (it.totalBytes > 0L) it.totalBytes else it.downloadedBytes
+                                it.copy(
+                                    status = DownloadTaskStatus.COMPLETED,
+                                    downloadedBytes = doneBytes,
+                                    hint = "已保存到本地",
+                                    updatedAtMs = System.currentTimeMillis()
+                                )
+                            }
                             playlistDownloadSaved++
                         }
-                        OnlineDownloader.Outcome.Unavailable -> playlistDownloadSkipped++
-                        OnlineDownloader.Outcome.NoPermission -> playlistDownloadSkipped++
-                        OnlineDownloader.Outcome.Failed -> playlistDownloadFailed++
-                        OnlineDownloader.Outcome.Skipped -> playlistDownloadSkipped++
+                        OnlineDownloader.Outcome.Unavailable -> {
+                            updateDownloadTask(taskKey) {
+                                it.copy(status = DownloadTaskStatus.SKIPPED, hint = "暂无可用音源", updatedAtMs = System.currentTimeMillis())
+                            }
+                            playlistDownloadSkipped++
+                        }
+                        OnlineDownloader.Outcome.NoPermission -> {
+                            updateDownloadTask(taskKey) {
+                                it.copy(status = DownloadTaskStatus.FAILED, hint = "缺少写入权限", updatedAtMs = System.currentTimeMillis())
+                            }
+                            playlistDownloadSkipped++
+                        }
+                        OnlineDownloader.Outcome.Failed -> {
+                            updateDownloadTask(taskKey) {
+                                it.copy(status = DownloadTaskStatus.FAILED, hint = "下载失败", updatedAtMs = System.currentTimeMillis())
+                            }
+                            playlistDownloadFailed++
+                        }
+                        OnlineDownloader.Outcome.Skipped -> {
+                            updateDownloadTask(taskKey) {
+                                it.copy(status = DownloadTaskStatus.SKIPPED, hint = "已跳过", updatedAtMs = System.currentTimeMillis())
+                            }
+                            playlistDownloadSkipped++
+                        }
                     }
                     playlistDownloadDone++
                 }
             } finally {
                 playlistDownloadActive = false
                 playlistDownloadOwner = null
+                if (!isActive) {
+                    downloadTasks = downloadTasks.map { item ->
+                        if (item.status == DownloadTaskStatus.QUEUED || item.status == DownloadTaskStatus.DOWNLOADING) {
+                            item.copy(status = DownloadTaskStatus.FAILED, hint = "已取消", updatedAtMs = System.currentTimeMillis())
+                        } else item
+                    }
+                }
                 // 有东西落盘才重扫 —— 全跳过时扫一次纯属浪费
                 if (playlistDownloadSaved > 0) rescanAfterDownload()
                 if (singleLabel != null) {
@@ -7886,6 +8121,9 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
         pushEq()
         // 卡拉OK 与播放速度：进程重建后同样要和播放器/音频链路重新对齐
         KaraokeBus.enabled = prefs.karaokeEnabled
+        KaraokeBus.strength = prefs.karaokeStrength
+        KaraokeBus.pitchSemitones = prefs.karaokePitch
+        if (prefs.karaokePitch != 0) player.setPitchSemitones(prefs.karaokePitch)
         player.setSpeed(prefs.playSpeed)
     }
 
@@ -8093,15 +8331,15 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
         eqFromSoundPreset = true
         eqEnabled = soundFxEnabled
 
-        prefs.eqEnabled = eqEnabled
-        prefs.eqPreset = SoundPresets.eqStoreName(preset)
-        prefs.eqCustomBands = ""
-        prefs.soundPresetId = preset.id
-        prefs.soundFxParams = SoundFxParams.toStore(soundFxParams)
-        prefs.soundFxEnabled = soundFxEnabled
-        if (saveToRoute && autoPresetByOutputEnabled) {
-            prefs.setPresetIdForRoute(currentOutputRoute.id, preset.id)
-        }
+        prefs.saveSoundPresetBatch(
+            eqEnabled = eqEnabled,
+            eqPresetName = SoundPresets.eqStoreName(preset),
+            eqCustomBands = "",
+            soundPresetId = preset.id,
+            soundFxParams = SoundFxParams.toStore(soundFxParams),
+            soundFxEnabled = soundFxEnabled,
+            routeId = if (saveToRoute && autoPresetByOutputEnabled) currentOutputRoute.id else null
+        )
         val autoDisabledSystemFx = if (soundFxEnabled) disableSystemAudioEffectForBuiltIn() else false
         pushEq()
         pushSoundFx()
@@ -8229,13 +8467,40 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
     var karaokeEnabled by mutableStateOf(prefs.karaokeEnabled)
         private set
 
+    var karaokeStrength by mutableFloatStateOf(prefs.karaokeStrength)
+        private set
+
+    var karaokePitch by mutableIntStateOf(prefs.karaokePitch)
+        private set
+
     fun toggleKaraoke() = setKaraoke(!karaokeEnabled)
 
     fun setKaraoke(value: Boolean) {
         karaokeEnabled = value
         prefs.karaokeEnabled = value
         KaraokeBus.enabled = value
-        showToast(if (value) "伴奏模式（人声消除，效果因歌而异）" else "已切回原唱")
+        showToast(if (value) "伴奏模式已开启 · LR4 自适应消除" else "已切回原唱")
+    }
+
+    fun changeKaraokeStrength(value: Float) {
+        val clamped = value.coerceIn(0f, 1f)
+        karaokeStrength = clamped
+        prefs.karaokeStrength = clamped
+        KaraokeBus.strength = clamped
+    }
+
+    fun changeKaraokePitch(semitones: Int) {
+        val clamped = semitones.coerceIn(-6, 6)
+        karaokePitch = clamped
+        prefs.karaokePitch = clamped
+        KaraokeBus.pitchSemitones = clamped
+        player.setPitchSemitones(clamped)
+    }
+
+    fun resetKaraoke() {
+        changeKaraokeStrength(0.88f)
+        changeKaraokePitch(0)
+        setKaraoke(false)
     }
 
     // ===== 播放速度 =====
@@ -9609,6 +9874,9 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
                     if (!isRemoteSongId(id) && !isExternalSongId(id)) {
                         prefs.pushRecentLocal(id)
                         prefs.bumpPlayCount(id)
+                        if (showListPlayCount || songPlayCounts.isNotEmpty()) {
+                            songPlayCounts = songPlayCounts + (id to prefs.playCount(id))
+                        }
                         recentIds = prefs.recentIds()
                         prefs.lastSongId = id
                         prefs.lastPlayedOnline = false
@@ -9811,3 +10079,25 @@ internal fun filterDownloadableUserPlaylistSongs(
     val key = OnlineDownloader.downloadKeyOf(song.source, song.remoteId) ?: return@filter false
     key !in downloadedKeys
 }
+
+enum class DownloadTaskStatus {
+    QUEUED,
+    DOWNLOADING,
+    COMPLETED,
+    FAILED,
+    SKIPPED
+}
+
+data class DownloadTaskItem(
+    val key: String,
+    val title: String,
+    val artist: String,
+    val album: String = "",
+    val coverUrl: String? = null,
+    val format: String = "mp3",
+    val status: DownloadTaskStatus = DownloadTaskStatus.QUEUED,
+    val downloadedBytes: Long = 0L,
+    val totalBytes: Long = -1L,
+    val hint: String = "",
+    val updatedAtMs: Long = System.currentTimeMillis()
+)

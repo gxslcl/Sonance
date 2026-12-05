@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import com.sonance.player.data.Prefs
+import com.sonance.player.playback.uac.UsbDacController
 
 /**
  * USB 独占输出（bit-perfect 直通），参考海贝音乐的实现思路。
@@ -29,6 +30,18 @@ import com.sonance.player.data.Prefs
  * 注意：应用内的 EQ / 音效仍作用在 PCM 上（那是解码后、送 DAC 前的处理）；
  * 要完全原汁原味，把均衡器与音效关掉即可。
  */
+enum class UsbExclusiveMode {
+    NONE,
+    /** 用户态 UAC 1.0 / 2.0 硬件独占直驱（海贝/UAPP 同款，彻底绕过安卓系统混音器与 ALSA） */
+    UAC_DIRECT,
+    /** 系统原生 bit-perfect 独占（绕过系统混音器，Pixel / Sony / AOSP 等 HAL 开放该能力时命中） */
+    BIT_PERFECT,
+    /** 系统 Hi-Res 直通协商（ColorOS / HyperOS / OriginOS 等未开放 bit-perfect 时，走 hifi_playback 协商原生采样率与位深 + 锁定 USB 路由 + 独占焦点） */
+    HIRES_DIRECT,
+    /** USB 硬件路由锁定 + 独占音频焦点保护（系统混音器接口全部拒绝时的稳健兜底） */
+    USB_LOCKED
+}
+
 object UsbExclusive {
 
     private val lock = Any()
@@ -40,6 +53,11 @@ object UsbExclusive {
     private var appliedSampleRate = 0
     private var appliedEncoding = AudioFormat.ENCODING_INVALID
     private var appliedChannels = 0
+
+    /** 当前实际生效的独占层级，供 UI 与提示精准反馈。 */
+    @Volatile
+    var activeMode: UsbExclusiveMode = UsbExclusiveMode.NONE
+        private set
 
     @Volatile
     var onStateChanged: ((Boolean) -> Unit)? = null
@@ -53,7 +71,11 @@ object UsbExclusive {
     @Volatile
     var onExclusiveRuntimeChanged: ((active: Boolean, device: AudioDeviceInfo?, forceRebuildTrack: Boolean) -> Unit)? = null
 
-    fun isActive(): Boolean = synchronized(lock) { appliedDeviceId != -1 }
+    /** USB DAC 物理拔出时的回调（先暂停播放再切回默认音频管线，防止拔线瞬间手机外放爆音）。 */
+    @Volatile
+    var onUnexpectedUnplug: (() -> Unit)? = null
+
+    fun isActive(): Boolean = synchronized(lock) { appliedDeviceId != -1 || UsbDacController.isAttached }
 
     fun activeDevice(context: Context): AudioDeviceInfo? = synchronized(lock) {
         if (appliedDeviceId == -1) return@synchronized null
@@ -105,6 +127,96 @@ object UsbExclusive {
 
     internal fun scoreUsbDevice(isUsbDevice: Boolean, hasBitPerfect: Boolean): Int =
         (if (hasBitPerfect) 100 else 0) + (if (isUsbDevice) 10 else 0)
+
+    /**
+     * 优先尝试用户态 UAC 1.0/2.0 硬件独占直驱（海贝/UAPP 同款，无需 Root/Shizuku，彻底绕过 ColorOS 等系统限制）；
+     * 若未检测到 UAC 设备或用户拒绝 USB 授权，则自动回落至系统三阶独占（Bit-Perfect / Hi-Res 直通 / 路由锁定）。
+     */
+    fun toggleWithUacDirect(
+        context: Context,
+        on: Boolean,
+        onComplete: (enabled: Boolean, message: String) -> Unit
+    ) {
+        val app = context.applicationContext
+        if (!on) {
+            UsbDacController.detach(app)
+            val err = setEnabled(app, false)
+            onComplete(false, err ?: "USB 独占已关闭")
+            return
+        }
+
+        val uacDevice = UsbDacController.findUacDevice(app)
+        if (uacDevice != null) {
+            UsbDacController.onFormatChanged = { label ->
+                mainHandler.post {
+                    if (UsbDacController.isAttached) {
+                        outputFormatLabel = label
+                        onFormatChanged?.invoke(label)
+                    }
+                }
+            }
+            UsbDacController.onDetachedUnexpectedly = {
+                mainHandler.post {
+                    synchronized(lock) {
+                        if (activeMode == UsbExclusiveMode.UAC_DIRECT || Prefs(app).usbExclusiveEnabled) {
+                            activeMode = UsbExclusiveMode.NONE
+                            Prefs(app).usbExclusiveEnabled = false
+                            outputFormatLabel = null
+                            notifyStateChanged(false)
+                            onFormatChanged?.invoke(null)
+                            onUnexpectedUnplug?.invoke()
+                            notifyRuntimeChanged(active = false, device = null, forceRebuildTrack = true)
+                        }
+                    }
+                }
+            }
+            UsbDacController.attachOrRequestPermission(app) { attached, _ ->
+                mainHandler.post {
+                    if (attached) {
+                        synchronized(lock) {
+                            clearLocked(app)
+                            activeMode = UsbExclusiveMode.UAC_DIRECT
+                            Prefs(app).usbExclusiveEnabled = true
+                            val devName = UsbDacController.deviceProductName ?: "USB DAC"
+                            outputFormatLabel = UsbDacController.activeFormatLabel ?: "UAC 硬件独占 ($devName)"
+                            onFormatChanged?.invoke(outputFormatLabel)
+                            notifyStateChanged(true)
+                            notifyRuntimeChanged(active = true, device = null, forceRebuildTrack = true)
+                            onComplete(true, "USB 硬件独占已开启 · UAC 直驱 ($devName)")
+                        }
+                    } else {
+                        // 用户拒绝 USB 授权或该设备不兼容 UAC，平滑回落到系统三阶独占
+                        val err = setEnabled(app, true)
+                        if (err != null) {
+                            onComplete(false, err)
+                        } else {
+                            val modeDesc = when (activeMode) {
+                                UsbExclusiveMode.BIT_PERFECT -> "USB 独占已开启 · Bit-Perfect 直通"
+                                UsbExclusiveMode.HIRES_DIRECT -> "USB 独占已开启 · Hi-Res 直通"
+                                UsbExclusiveMode.USB_LOCKED -> "USB 独占已开启 · 硬件路由与焦点锁定"
+                                else -> "USB 独占已开启"
+                            }
+                            onComplete(true, modeDesc)
+                        }
+                    }
+                }
+            }
+            return
+        }
+
+        val err = setEnabled(app, true)
+        if (err != null) {
+            onComplete(false, err)
+        } else {
+            val modeDesc = when (activeMode) {
+                UsbExclusiveMode.BIT_PERFECT -> "USB 独占已开启 · Bit-Perfect 直通"
+                UsbExclusiveMode.HIRES_DIRECT -> "USB 独占已开启 · Hi-Res 直通"
+                UsbExclusiveMode.USB_LOCKED -> "USB 独占已开启 · 硬件路由与焦点锁定"
+                else -> "USB 独占已开启"
+            }
+            onComplete(true, modeDesc)
+        }
+    }
 
     /**
      * 设置开关入口。成功返回 null；失败返回原因（UI 拿去 toast），
@@ -256,22 +368,14 @@ object UsbExclusive {
                 AudioFormat.CHANNEL_OUT_STEREO
             }
 
-            val supportedBitPerfect = runCatching {
+            val allSupported = runCatching {
                 am.getSupportedMixerAttributes(device)
-                    .filter { it.mixerBehavior == AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT }
             }.getOrDefault(emptyList())
 
-            val rankedSupported = supportedBitPerfect.sortedByDescending { attr ->
-                val f = attr.format
-                scoreBitPerfectCandidate(
-                    sampleRate = f.sampleRate,
-                    desiredRate = desiredRate,
-                    followSource = followSource,
-                    encodingMatchesDesired = f.encoding == desiredEnc,
-                    encodingRank = encodingRank(f.encoding),
-                    channelMatchesDesired = f.channelMask == desiredChannelMask
-                )
-            }
+            val supportedBitPerfect = allSupported
+                .filter { it.mixerBehavior == AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT }
+            val supportedDefault = allSupported
+                .filter { it.mixerBehavior == AudioMixerAttributes.MIXER_BEHAVIOR_DEFAULT }
 
             if (appliedDeviceId != -1 && appliedDeviceId != device.id) {
                 runCatching {
@@ -281,21 +385,44 @@ object UsbExclusive {
                 }
             }
 
-            if (rankedSupported.isNotEmpty()) {
-                val top = rankedSupported.first()
+            fun rankCandidates(list: List<AudioMixerAttributes>): List<AudioMixerAttributes> =
+                list.sortedByDescending { attr ->
+                    val f = attr.format
+                    scoreBitPerfectCandidate(
+                        sampleRate = f.sampleRate,
+                        desiredRate = desiredRate,
+                        followSource = followSource,
+                        encodingMatchesDesired = f.encoding == desiredEnc,
+                        encodingRank = encodingRank(f.encoding),
+                        channelMatchesDesired = f.channelMask == desiredChannelMask
+                    )
+                }
+
+            fun tryApplyCandidates(
+                candidates: List<AudioMixerAttributes>,
+                behavior: Int,
+                targetMode: UsbExclusiveMode
+            ): Pair<AudioFormat, Boolean>? {
+                if (candidates.isEmpty()) return null
+                val ranked = rankCandidates(candidates)
+                val top = ranked.first()
                 val topFormat = top.format
                 val topRate = if (topFormat.sampleRate == AudioFormat.SAMPLE_RATE_UNSPECIFIED) desiredRate else topFormat.sampleRate
                 val topEnc = if (topFormat.encoding == AudioFormat.ENCODING_INVALID) desiredEnc else topFormat.encoding
                 if (device.id == appliedDeviceId &&
                     topRate == appliedSampleRate &&
                     topEnc == appliedEncoding &&
-                    lastTrackChannels == appliedChannels
+                    lastTrackChannels == appliedChannels &&
+                    activeMode == targetMode
                 ) {
-                    return@runCatching
+                    val unchangedFormat = AudioFormat.Builder()
+                        .setEncoding(topEnc)
+                        .setSampleRate(topRate)
+                        .setChannelMask(desiredChannelMask)
+                        .build()
+                    return unchangedFormat to true
                 }
-
-                var appliedFormat: AudioFormat? = null
-                for (candidate in rankedSupported.take(3)) {
+                for (candidate in ranked.take(4)) {
                     val f = candidate.format
                     val hasCompleteFormat =
                         f.sampleRate != AudioFormat.SAMPLE_RATE_UNSPECIFIED &&
@@ -310,35 +437,28 @@ object UsbExclusive {
                             .setChannelMask(if (f.channelMask == AudioFormat.CHANNEL_INVALID) desiredChannelMask else f.channelMask)
                             .build()
                     }
-                    // 参数完整时直接复用系统白名单返回的 AudioMixerAttributes，避免二次构建失配
                     val mixer = if (hasCompleteFormat) {
                         candidate
                     } else {
                         AudioMixerAttributes.Builder(targetFormat)
-                            .setMixerBehavior(AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT)
+                            .setMixerBehavior(behavior)
                             .build()
                     }
-                    if (am.setPreferredMixerAttributes(streamAttributes(), device, mixer)) {
-                        appliedFormat = targetFormat
-                        break
+                    if (runCatching { am.setPreferredMixerAttributes(streamAttributes(), device, mixer) }.getOrDefault(false)) {
+                        return targetFormat to false
                     }
                 }
+                return null
+            }
 
-                val finalFormat = appliedFormat
-                    ?: throw IllegalStateException("系统混音器拒绝了 bit-perfect 请求（${topRate}Hz），请暂停其他音频应用或重插 USB 设备重试")
-
-                appliedDeviceId = device.id
-                appliedSampleRate = finalFormat.sampleRate
-                appliedEncoding = finalFormat.encoding
-                appliedChannels = lastTrackChannels
-                updateOutputLabelLocked()
-            } else {
+            fun pickDeviceBestFormat(): AudioFormat {
                 val rates = runCatching { device.sampleRates }.getOrDefault(intArrayOf())
                 val rate = when {
                     rates.contains(desiredRate) -> desiredRate
+                    !followSource && rates.contains(desiredRate * 2) -> desiredRate * 2
                     rates.contains(48000) -> 48000
                     rates.contains(44100) -> 44100
-                    rates.isNotEmpty() -> rates[0]
+                    rates.isNotEmpty() -> rates.maxOrNull() ?: desiredRate
                     else -> desiredRate
                 }
                 val encodings = runCatching { device.encodings }.getOrDefault(intArrayOf())
@@ -346,33 +466,97 @@ object UsbExclusive {
                     encodings.contains(desiredEnc) -> desiredEnc
                     encodings.contains(AudioFormat.ENCODING_PCM_24BIT_PACKED) -> AudioFormat.ENCODING_PCM_24BIT_PACKED
                     encodings.contains(AudioFormat.ENCODING_PCM_32BIT) -> AudioFormat.ENCODING_PCM_32BIT
+                    encodings.contains(AudioFormat.ENCODING_PCM_FLOAT) -> AudioFormat.ENCODING_PCM_FLOAT
                     else -> AudioFormat.ENCODING_PCM_16BIT
                 }
-                if (device.id == appliedDeviceId &&
-                    rate == appliedSampleRate &&
-                    enc == appliedEncoding &&
-                    lastTrackChannels == appliedChannels
-                ) {
-                    return@runCatching
-                }
-                val chosenFormat = AudioFormat.Builder()
+                return AudioFormat.Builder()
                     .setEncoding(enc)
                     .setSampleRate(rate)
                     .setChannelMask(desiredChannelMask)
                     .build()
-                val mixer = AudioMixerAttributes.Builder(chosenFormat)
+            }
+
+            // 1. 优先尝试系统原生 BIT_PERFECT 独占（Pixel / Sony / 开放该能力的 HAL）
+            val bpResult = tryApplyCandidates(
+                supportedBitPerfect,
+                AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT,
+                UsbExclusiveMode.BIT_PERFECT
+            )
+            if (bpResult != null) {
+                val (fmt, unchanged) = bpResult
+                if (unchanged) return@runCatching
+                appliedDeviceId = device.id
+                appliedSampleRate = fmt.sampleRate
+                appliedEncoding = fmt.encoding
+                appliedChannels = lastTrackChannels
+                activeMode = UsbExclusiveMode.BIT_PERFECT
+                updateOutputLabelLocked()
+                return@runCatching
+            }
+
+            val bestManualFormat = pickDeviceBestFormat()
+            if (supportedBitPerfect.isEmpty()) {
+                val manualBp = AudioMixerAttributes.Builder(bestManualFormat)
                     .setMixerBehavior(AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT)
                     .build()
-                val accepted = am.setPreferredMixerAttributes(streamAttributes(), device, mixer)
-                if (!accepted) {
-                    throw IllegalStateException("当前手机系统或该 USB 设备未开放 bit-perfect 直通支持")
+                if (runCatching { am.setPreferredMixerAttributes(streamAttributes(), device, manualBp) }.getOrDefault(false)) {
+                    appliedDeviceId = device.id
+                    appliedSampleRate = bestManualFormat.sampleRate
+                    appliedEncoding = bestManualFormat.encoding
+                    appliedChannels = lastTrackChannels
+                    activeMode = UsbExclusiveMode.BIT_PERFECT
+                    updateOutputLabelLocked()
+                    return@runCatching
                 }
-                appliedDeviceId = device.id
-                appliedSampleRate = chosenFormat.sampleRate
-                appliedEncoding = chosenFormat.encoding
-                appliedChannels = lastTrackChannels
-                updateOutputLabelLocked()
             }
+
+            // 2. 系统 HAL 未开放 bit-perfect（如 ColorOS / HyperOS / OriginOS 的 hifi_playback mixerBehaviors=0）：
+            //    自动降级到系统 Hi-Res 直通协商（MIXER_BEHAVIOR_DEFAULT + 原生采样率/位深）
+            val hiResResult = tryApplyCandidates(
+                supportedDefault,
+                AudioMixerAttributes.MIXER_BEHAVIOR_DEFAULT,
+                UsbExclusiveMode.HIRES_DIRECT
+            )
+            if (hiResResult != null) {
+                val (fmt, unchanged) = hiResResult
+                if (unchanged) return@runCatching
+                appliedDeviceId = device.id
+                appliedSampleRate = fmt.sampleRate
+                appliedEncoding = fmt.encoding
+                appliedChannels = lastTrackChannels
+                activeMode = UsbExclusiveMode.HIRES_DIRECT
+                updateOutputLabelLocked()
+                return@runCatching
+            }
+
+            val manualDefault = AudioMixerAttributes.Builder(bestManualFormat)
+                .setMixerBehavior(AudioMixerAttributes.MIXER_BEHAVIOR_DEFAULT)
+                .build()
+            if (runCatching { am.setPreferredMixerAttributes(streamAttributes(), device, manualDefault) }.getOrDefault(false)) {
+                appliedDeviceId = device.id
+                appliedSampleRate = bestManualFormat.sampleRate
+                appliedEncoding = bestManualFormat.encoding
+                appliedChannels = lastTrackChannels
+                activeMode = UsbExclusiveMode.HIRES_DIRECT
+                updateOutputLabelLocked()
+                return@runCatching
+            }
+
+            // 3. 若 ROM 混音器接口完全锁定，仍保留 USB 硬件路由锁定 + 独占焦点保护 + 禁用硬件 Offload
+            if (device.id == appliedDeviceId &&
+                bestManualFormat.sampleRate == appliedSampleRate &&
+                bestManualFormat.encoding == appliedEncoding &&
+                lastTrackChannels == appliedChannels &&
+                activeMode == UsbExclusiveMode.USB_LOCKED
+            ) {
+                return@runCatching
+            }
+            appliedDeviceId = device.id
+            appliedSampleRate = bestManualFormat.sampleRate
+            appliedEncoding = bestManualFormat.encoding
+            appliedChannels = lastTrackChannels
+            activeMode = UsbExclusiveMode.USB_LOCKED
+            updateOutputLabelLocked()
         }.exceptionOrNull()?.let { "USB 独占开启失败：${it.message ?: "设备不支持"}" }
     }
 
@@ -388,6 +572,7 @@ object UsbExclusive {
         appliedSampleRate = 0
         appliedEncoding = AudioFormat.ENCODING_INVALID
         appliedChannels = 0
+        activeMode = UsbExclusiveMode.NONE
         updateOutputLabelLocked()
     }
 
@@ -427,6 +612,7 @@ object UsbExclusive {
                         appliedSampleRate = 0
                         appliedEncoding = AudioFormat.ENCODING_INVALID
                         appliedChannels = 0
+                        activeMode = UsbExclusiveMode.NONE
                         updateOutputLabelLocked()
                     }
                     pendingUnplugCheck?.let { mainHandler.removeCallbacks(it) }
@@ -443,7 +629,8 @@ object UsbExclusive {
                             } else {
                                 Prefs(app).usbExclusiveEnabled = false
                                 notifyStateChanged(false)
-                                notifyRuntimeChanged(active = false, device = null, forceRebuildTrack = false)
+                                onUnexpectedUnplug?.invoke()
+                                notifyRuntimeChanged(active = false, device = null, forceRebuildTrack = true)
                             }
                         }
                     }
@@ -480,23 +667,31 @@ object UsbExclusive {
         }
     }
 
-    private fun updateOutputLabelLocked() {
-        val label = if (appliedDeviceId == -1 || appliedSampleRate <= 0) {
-            null
+    internal fun formatOutputLabel(sampleRate: Int, encoding: Int, mode: UsbExclusiveMode): String? {
+        if (sampleRate <= 0 || mode == UsbExclusiveMode.NONE) return null
+        val rate = if (sampleRate % 1000 == 0) {
+            "${sampleRate / 1000}kHz"
         } else {
-            val rate = if (appliedSampleRate % 1000 == 0) {
-                "${appliedSampleRate / 1000}kHz"
-            } else {
-                String.format(java.util.Locale.US, "%.1fkHz", appliedSampleRate / 1000f)
-            }
-            val bits = when (appliedEncoding) {
-                AudioFormat.ENCODING_PCM_24BIT_PACKED -> "24bit"
-                AudioFormat.ENCODING_PCM_32BIT -> "32bit"
-                AudioFormat.ENCODING_PCM_FLOAT -> "32bit float"
-                else -> "16bit"
-            }
-            "$rate / $bits"
+            String.format(java.util.Locale.US, "%.1fkHz", sampleRate / 1000f)
         }
+        val bits = when (encoding) {
+            AudioFormat.ENCODING_PCM_24BIT_PACKED -> "24bit"
+            AudioFormat.ENCODING_PCM_32BIT -> "32bit"
+            AudioFormat.ENCODING_PCM_FLOAT -> "32bit float"
+            else -> "16bit"
+        }
+        val suffix = when (mode) {
+            UsbExclusiveMode.UAC_DIRECT -> "UAC 硬件独占"
+            UsbExclusiveMode.BIT_PERFECT -> "Bit-Perfect 直通"
+            UsbExclusiveMode.HIRES_DIRECT -> "Hi-Res 直通"
+            UsbExclusiveMode.USB_LOCKED -> "USB 路由锁定"
+            UsbExclusiveMode.NONE -> return null
+        }
+        return "$rate / $bits · $suffix"
+    }
+
+    private fun updateOutputLabelLocked() {
+        val label = if (appliedDeviceId == -1) null else formatOutputLabel(appliedSampleRate, appliedEncoding, activeMode)
         if (label != outputFormatLabel) {
             outputFormatLabel = label
             val listener = onFormatChanged

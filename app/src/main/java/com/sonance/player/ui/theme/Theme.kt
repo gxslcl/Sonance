@@ -94,7 +94,11 @@ private val SonanceTypography = Typography(
 )
 
 @Composable
-fun SonanceTheme(skin: Skin, content: @Composable () -> Unit) {
+fun SonanceTheme(
+    skin: Skin,
+    fontScaleMultiplier: Float = 1f,
+    content: @Composable () -> Unit
+) {
     val view = LocalView.current
     if (!view.isInEditMode) {
         SideEffect {
@@ -114,7 +118,21 @@ fun SonanceTheme(skin: Skin, content: @Composable () -> Unit) {
             }
         }
     }
-    CompositionLocalProvider(LocalSkin provides skin) {
+    val baseDensity = androidx.compose.ui.platform.LocalDensity.current
+    val effectiveDensity = androidx.compose.runtime.remember(baseDensity, fontScaleMultiplier) {
+        if (fontScaleMultiplier == 1f) {
+            baseDensity
+        } else {
+            androidx.compose.ui.unit.Density(
+                density = baseDensity.density,
+                fontScale = (baseDensity.fontScale * fontScaleMultiplier).coerceIn(0.75f, 1.65f)
+            )
+        }
+    }
+    CompositionLocalProvider(
+        LocalSkin provides skin,
+        androidx.compose.ui.platform.LocalDensity provides effectiveDensity
+    ) {
         MaterialTheme(
             colorScheme = skin.toColorScheme(),
             typography = SonanceTypography,

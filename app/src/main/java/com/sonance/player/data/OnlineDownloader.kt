@@ -151,7 +151,8 @@ object OnlineDownloader {
         format: String = "mp3",
         includeCover: Boolean = true,
         lyricsText: String? = null,
-        includeMetadata: Boolean = true
+        includeMetadata: Boolean = true,
+        onProgress: ((downloadedBytes: Long, totalBytes: Long) -> Unit)? = null
     ): Outcome = withContext(Dispatchers.IO) {
         val isFlac = format.equals("flac", true) || format.equals("flac24bit", true)
         val fileName = fileNameFor(title, artist, extensionFor(format))
@@ -175,6 +176,8 @@ object OnlineDownloader {
                 }
                 val expected = conn.contentLengthLong
                 var written = 0L
+                var lastReportMs = 0L
+                onProgress?.invoke(0L, expected)
                 conn.inputStream.use { input ->
                     FileOutputStream(temp).use { out ->
                         val buf = ByteArray(64 * 1024)
@@ -183,9 +186,17 @@ object OnlineDownloader {
                             if (n < 0) break
                             out.write(buf, 0, n)
                             written += n
+                            if (onProgress != null) {
+                                val now = android.os.SystemClock.elapsedRealtime()
+                                if (now - lastReportMs >= 120L) {
+                                    lastReportMs = now
+                                    onProgress.invoke(written, expected)
+                                }
+                            }
                         }
                     }
                 }
+                onProgress?.invoke(written, expected)
                 if (expected > 0 && written != expected) {
                     Log.w(TAG, "下载不完整：$written / $expected 字节")
                     return@withContext Outcome.Failed

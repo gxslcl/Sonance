@@ -380,7 +380,8 @@ internal fun CoverWallPlayerPage(
                 }
             }
         } else {
-            // 与 NativeWallFocusLayout 竖屏规格对齐：heroSize = min(W*0.60, H*0.35)，上方为唱片留足呼吸与投影余量
+            // 100% 保留原版精致封套尺寸与左右留白，仅通过上下弹性留白把「封套 + 紧凑歌词」
+            // 收拢为一个平衡的居中视觉整体，消除原先“封套贴顶 + 中间大片死黑”的割裂感。
             val coverSide = minOf(boxMaxW * 0.60f, boxMaxH * 0.35f, 268.dp).coerceAtLeast(148.dp)
             Column(
                 modifier = Modifier
@@ -388,10 +389,11 @@ internal fun CoverWallPlayerPage(
                     .padding(horizontal = 24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
+                Spacer(Modifier.weight(0.55f))
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(coverSide + 34.dp)
+                        .height(coverSide + 26.dp)
                         .onGloballyPositioned { onCoverBounds(it.boundsInRoot()) },
                     contentAlignment = Alignment.Center
                 ) {
@@ -410,10 +412,11 @@ internal fun CoverWallPlayerPage(
                         prefs = prefs
                     )
                 }
+                Spacer(Modifier.height(18.dp))
                 Box(
                     modifier = Modifier
-                        .weight(1f)
                         .fillMaxWidth()
+                        .height(88.dp)
                         .nestedScroll(lyricsScrollGuard)
                 ) {
                     InlineLyrics(
@@ -429,7 +432,7 @@ internal fun CoverWallPlayerPage(
                             .padding(horizontal = 4.dp)
                     )
                 }
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.weight(0.65f))
                 WallPlayerControlCluster(
                     song = song,
                     streamQuality = streamQuality,
@@ -663,20 +666,31 @@ private fun WallSwitchCoverSlot(
             }
         }
 
-        if (hiResBadgeEnabled) {
-            val badgeVisible = HiResQuality.peekLocalBadge(song) == true
-            if (badgeVisible) {
-                HiResGoldBadge(
-                    badgeSize = hiResBadgeSize,
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(end = 6.dp, bottom = 4.dp)
-                )
-            } else if (song.isLocal) {
-                LaunchedEffect(song.id) {
-                    withContext(Dispatchers.IO) {
-                        HiResQuality.probeLocalBadge(context, song)
-                    }
+        val usbBadgeWall = LocalUsbExclusiveBadge.current
+        val badgeVisible = if (hiResBadgeEnabled) HiResQuality.peekLocalBadge(song) == true else false
+        if (hiResBadgeEnabled && !badgeVisible && song.isLocal) {
+            LaunchedEffect(song.id) {
+                withContext(Dispatchers.IO) {
+                    HiResQuality.probeLocalBadge(context, song)
+                }
+            }
+        }
+        if (badgeVisible || usbBadgeWall.active) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 6.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                if (usbBadgeWall.active) {
+                    UsbExclusiveDacBadge(
+                        badgeSize = hiResBadgeSize,
+                        onClick = usbBadgeWall.onClick
+                    )
+                }
+                if (badgeVisible) {
+                    HiResGoldBadge(badgeSize = hiResBadgeSize)
                 }
             }
         }

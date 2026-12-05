@@ -95,3 +95,53 @@ enum class HiResBadgeSize(val label: String, val badgeDp: Int) {
             entries.getOrElse(ordinal) { MEDIUM }
     }
 }
+
+/**
+ * 全局应用字体大小档位：默认 [MEDIUM]（1.00×，即当前标准字号）。
+ */
+enum class AppFontSize(val id: String, val label: String, val scale: Float) {
+    SMALL("small", "小", 0.92f),
+    MEDIUM("medium", "中", 1.00f),
+    LARGE("large", "大", 1.12f),
+    ;
+
+    companion object {
+        fun fromId(id: String?): AppFontSize =
+            entries.firstOrNull { it.id == id } ?: MEDIUM
+    }
+}
+
+/**
+ * 音效工作室界面样式（3 套旗舰动态视觉，可在设置 → 均衡器与系统音效中随时切换）。
+ */
+enum class EqStudioStyle(
+    val id: String,
+    val shortLabel: String,
+    val label: String,
+    val description: String
+) {
+    MASTER_GALLERY(
+        id = "master_gallery",
+        shortLabel = "大师廊",
+        label = "旗舰声光大师廊",
+        description = "大师海报轮播 · 3D 丝绸声浪 · 三列微动效艺术卡"
+    ),
+    AURORA_SOUNDSTAGE(
+        id = "aurora_soundstage",
+        shortLabel = "极光舱",
+        label = "赛博流体极光舱",
+        description = "全息动态极光 Hero · 双列大画幅 · 底部悬浮玻璃 Dock"
+    ),
+    ORIENTAL_OBSIDIAN(
+        id = "oriental_obsidian",
+        shortLabel = "曜金阁",
+        label = "东方曜金音画阁",
+        description = "黑曜曜金青绿朱砂 · 东方流光海报 · 雅致三列卡"
+    ),
+    ;
+
+    companion object {
+        fun fromId(id: String?): EqStudioStyle =
+            entries.firstOrNull { it.id == id } ?: MASTER_GALLERY
+    }
+}

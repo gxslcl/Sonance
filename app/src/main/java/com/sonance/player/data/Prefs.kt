@@ -291,6 +291,23 @@ class Prefs(context: Context) {
         get() = sp.getBoolean(KEY_SKIN_FOLLOW_SYSTEM, false)
         set(v) = sp.edit().putBoolean(KEY_SKIN_FOLLOW_SYSTEM, v).apply()
 
+    /** 全局应用字体大小（small / medium / large），默认 medium（当前标准字号） */
+    var karaokeStrength: Float
+        get() = sp.getFloat(KEY_KARAOKE_STRENGTH, 0.88f).coerceIn(0f, 1f)
+        set(v) = sp.edit().putFloat(KEY_KARAOKE_STRENGTH, v.coerceIn(0f, 1f)).apply()
+
+    var karaokePitch: Int
+        get() = sp.getInt(KEY_KARAOKE_PITCH, 0).coerceIn(-6, 6)
+        set(v) = sp.edit().putInt(KEY_KARAOKE_PITCH, v.coerceIn(-6, 6)).apply()
+
+    var appFontSize: String
+        get() = sp.getString(KEY_APP_FONT_SIZE, null) ?: "medium"
+        set(v) = sp.edit().putString(KEY_APP_FONT_SIZE, v).apply()
+
+    var eqStudioStyle: String
+        get() = sp.getString(KEY_EQ_STUDIO_STYLE, null) ?: "master_gallery"
+        set(v) = sp.edit().putString(KEY_EQ_STUDIO_STYLE, v).apply()
+
     /** 跟随系统时，系统浅色模式用的皮肤 id。 */
     var skinLightId: String
         get() = sp.getString(KEY_SKIN_LIGHT, null) ?: "xuan_paper"
@@ -1064,6 +1081,11 @@ class Prefs(context: Context) {
         get() = sp.getBoolean(KEY_HIDE_LIST_DURATION, false)
         set(v) = sp.edit().putBoolean(KEY_HIDE_LIST_DURATION, v).apply()
 
+    /** 在列表每首歌第三行显示播放次数。默认关闭 */
+    var showListPlayCount: Boolean
+        get() = sp.getBoolean(KEY_SHOW_LIST_PLAY_COUNT, false)
+        set(v) = sp.edit().putBoolean(KEY_SHOW_LIST_PLAY_COUNT, v).apply()
+
     // ===== 播放页 Hi-Res 小金标 =====
 
     /** 是否在播放主界面高音质/无损歌曲的封面外右下角显示「Hi·Res AUDIO」小金标 */
@@ -1513,6 +1535,29 @@ class Prefs(context: Context) {
 
     fun setPresetIdForRoute(routeId: String, presetId: String) =
         sp.edit().putString(KEY_SOUND_ROUTE_PREFIX + routeId, presetId).apply()
+
+    /** 单事务批量提交音效预设与 EQ 配置，避免切换预设时在主线程触发 7 次独立 SharedPreferences.apply() 卡帧 */
+    fun saveSoundPresetBatch(
+        eqEnabled: Boolean,
+        eqPresetName: String,
+        eqCustomBands: String,
+        soundPresetId: String,
+        soundFxParams: String,
+        soundFxEnabled: Boolean,
+        routeId: String? = null
+    ) {
+        sp.edit().apply {
+            putBoolean(KEY_EQ_ENABLED, eqEnabled)
+            putString(KEY_EQ_PRESET, eqPresetName)
+            putString(KEY_EQ_BANDS, eqCustomBands)
+            putString(KEY_SOUND_PRESET, soundPresetId)
+            putString(KEY_SOUND_FX_PARAMS, soundFxParams)
+            putBoolean(KEY_SOUND_FX_ENABLED, soundFxEnabled)
+            if (routeId != null) {
+                putString(KEY_SOUND_ROUTE_PREFIX + routeId, soundPresetId)
+            }
+        }.apply()
+    }
 
     /** 是否将播放器音频会话开放给手机/平板系统音效（杜比全景声 / 厂商音效等）。默认关闭。 */
     var systemAudioEffectEnabled: Boolean
@@ -1988,6 +2033,10 @@ class Prefs(context: Context) {
         private const val KEY_PLAY_BTN_ICON_SCALE = "play_btn_icon_scale"
         private const val KEY_SKIN = "skin_id"
         private const val KEY_SKIN_FOLLOW_SYSTEM = "skin_follow_system"
+        private const val KEY_KARAOKE_STRENGTH = "karaoke_strength"
+        private const val KEY_KARAOKE_PITCH = "karaoke_pitch"
+        private const val KEY_APP_FONT_SIZE = "app_font_size"
+        private const val KEY_EQ_STUDIO_STYLE = "eq_studio_style"
         private const val KEY_SKIN_LIGHT = "skin_light_id"
         private const val KEY_SKIN_DARK = "skin_dark_id"
         private const val KEY_SORT = "sort_field"
@@ -2147,6 +2196,7 @@ class Prefs(context: Context) {
         private const val KEY_LIST_COVER_SCALE = "list_cover_scale"
         private const val KEY_HIDE_LIST_INDEX = "hide_list_index"
         private const val KEY_HIDE_LIST_DURATION = "hide_list_duration"
+        private const val KEY_SHOW_LIST_PLAY_COUNT = "show_list_play_count"
         private const val KEY_HIRES_BADGE_ENABLED = "hires_badge_enabled"
         private const val KEY_HIRES_BADGE_SIZE = "hires_badge_size"
         private const val KEY_TOP_BAR_LOGO = "top_bar_logo_id"

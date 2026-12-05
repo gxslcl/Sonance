@@ -233,16 +233,23 @@ class PlaybackAudioFocusManagerTest {
     }
 
     @Test
-    fun `usb exclusive mode ignores external audio focus loss and ducking`() {
+    fun `usb exclusive mode is independent from system audio focus and ignores focus loss`() {
         val harness = FakeFocusHost()
         val gateway = FakeAudioFocusGateway(grantNext = true)
         val scheduler = FakeScheduler()
         val mgr = PlaybackAudioFocusManager(harness, gateway, scheduler, initialAllowMixWithOthers = false)
 
-        mgr.setUsbExclusiveActive(true)
+        // 普通播放先拿到系统焦点
         harness.playWhenReady = true
         harness.playbackState = Player.STATE_READY
         mgr.onPlayWhenReadyChanged(true, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
+        assertEquals(1, gateway.requestCalls)
+
+        // 开启 USB 独占：立刻归还系统焦点，且后续播放不再申请系统焦点（与抖音等外放应用完全独立）
+        mgr.setUsbExclusiveActive(true)
+        assertEquals(1, gateway.abandonCalls)
+        mgr.onPlayWhenReadyChanged(true, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
+        assertEquals(1, gateway.requestCalls)
 
         // 外部应用（视频/短视频/浏览器）抢占焦点：既不暂停也不压低音量
         mgr.handleAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS)
@@ -254,8 +261,9 @@ class PlaybackAudioFocusManagerTest {
         mgr.handleAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK)
         assertTrue(harness.duckMultipliers.isEmpty())
 
-        // 关闭 USB 独占后恢复正常焦点响应
+        // 关闭 USB 独占后恢复正常焦点申请与响应
         mgr.setUsbExclusiveActive(false)
+        assertEquals(2, gateway.requestCalls)
         mgr.handleAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS)
         assertFalse(harness.playWhenReady)
     }

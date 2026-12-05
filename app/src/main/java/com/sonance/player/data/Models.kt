@@ -137,12 +137,17 @@ enum class LyricStyle(val id: String, val label: String) {
     CLASSIC("classic", "经典"),
     VERTICAL("vertical", "竖屏歌词"),
     INK_SCROLL("ink_scroll", "宣纸诗笺"),
-    FLUID("fluid", "流体声波景深"),
     VINYL("vinyl", "黑胶环形声轨"),
-    SPATIAL("spatial", "3D 双向深空星廊");
+    POSTER_WAVE("poster_wave", "动态海报声纹"),
+    CRYSTAL_VINYL("crystal_vinyl", "透明彩胶唱机"),
+    MIRROR_LAKE("mirror_lake", "镜湖水波空间");
 
     companion object {
-        fun fromId(id: String?): LyricStyle = entries.firstOrNull { it.id == id } ?: CLASSIC
+        fun fromId(id: String?): LyricStyle = when (id) {
+            "fluid" -> POSTER_WAVE
+            "spatial" -> MIRROR_LAKE
+            else -> entries.firstOrNull { it.id == id } ?: CLASSIC
+        }
     }
 }
 

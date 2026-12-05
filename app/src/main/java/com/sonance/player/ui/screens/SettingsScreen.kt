@@ -49,6 +49,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
@@ -162,12 +163,11 @@ private enum class SettingsCategory(
     val subtitle: String,
     val icon: ImageVector
 ) {
-    APPEARANCE("主题外观", "外观", "皮肤色板、主界面背景、流体动效、列表与顶栏", SonanceIcons.Palette),
-    PLAYER_UI("播放界面", "播放页", "全屏播放视觉、黑胶唱盘、播放按钮与迷你播放条", SonanceIcons.Album),
-    AUDIO_PLAYBACK("音频与播控", "音频", "均衡器、USB 独占、无缝淡化、定时手势与投屏", SonanceIcons.Equalizer),
-    LYRICS_COVER("歌词与封面", "歌词", "歌词样式、桌面锁屏歌词、在线歌词与封面补全", SonanceIcons.Lyrics),
-    LIBRARY_ONLINE("曲库与在线", "曲库", "本地扫描、去重清理、在线音源与格式检查", SonanceIcons.Folder),
-    SYSTEM_ABOUT("系统与关于", "系统", "通知灵动岛、桌面图标小组件、备份与关于", SonanceIcons.Info)
+    APPEARANCE("外观与界面", "外观", "皮肤主题、播放页与迷你条、桌面小组件、列表与图标", SonanceIcons.Palette),
+    LIBRARY_ONLINE("曲库与音源", "曲库", "本地扫描与排除文件夹、去重清理、在线音源与格式检查", SonanceIcons.Folder),
+    AUDIO_PLAYBACK("音频与播控", "音频", "均衡器音效、USB 独占、无缝淡化、定时手势与投屏", SonanceIcons.Equalizer),
+    LYRICS_COVER("歌词与封面", "歌词", "应用内歌词、锁屏/流体云/桌面/车载歌词与封面补全", SonanceIcons.Lyrics),
+    SYSTEM_ABOUT("系统与关于", "系统", "备份恢复、检查更新、关于与支持", SonanceIcons.Info)
 }
 
 /**
@@ -218,63 +218,44 @@ private data class SettingsModule(
 }
 
 private val SETTINGS_MODULES = listOf(
-    // ---- 一、主题外观 ----
+    // ---- 一、外观与界面（所有看得见的视觉设置统一归口） ----
     SettingsModule("skin", SettingsCategory.APPEARANCE, "外观皮肤",
         "皮肤 主题 换肤 色板 跟随系统 深浅色 深色模式 浅色模式 亮色 暗色 自动切换 系统浅色 系统深色 " +
-            "沉浸 沉浸式 封面铺底 透出 宣纸玻璃 浅色沉浸 玻璃主题 " +
+            "字体 字体大小 字号 小中大 " +
+            "沉浸 沉浸式 封面铺底 透出 宣纸玻璃 宣纸国风 浅色沉浸 玻璃主题 " +
             Skins.all.joinToString(" ") { it.name }),
     SettingsModule("shellBg", SettingsCategory.APPEARANCE, "主界面背景与过渡",
         "主界面背景 切歌背景过渡 背景过渡 滑动切换 渐变切换 渐变过渡时长 过渡时长 主界面封面玻璃 " +
             "封面玻璃 玻璃样式 液态玻璃 毛玻璃 磨砂 模糊 模糊度 可见度 不透明度 透出浓度 沉浸式背景 封面 晕染 关闭玻璃"),
-    SettingsModule("motion", SettingsCategory.APPEARANCE, "流体动效与手感",
-        "流体 动效 动画 流畅 手感 灵动 极速 舒缓 播放页展开 景深浮层 焦点缩放 页面切换 过渡 封面圆角 圆角 触控微弹 迷你条上滑 Poweramp"),
+    SettingsModule("visual", SettingsCategory.APPEARANCE, "播放页视觉与黑胶",
+        "播放页视觉 播放页样式 封面墙样式 经典样式 真实封面 替代封面 艺术封面 封面颜色晕染 晕染 晕染强度 浓度 方向 换歌晕染过渡 渐变时长 黑碟播放器 黑胶模式 黑胶机械音效 " +
+            "机械音效 炒豆 音效音量 Hi-Res 小金标 金标 金标大小 隐藏音量条 音量条 视觉"),
+    SettingsModule("control", SettingsCategory.APPEARANCE, "播放按钮与触感",
+        "播放按钮 形状 水滴 水滴按钮 普通按钮 播放主界面 悬浮卡片 迷你播放条 颜色 图标样式 图标大小 光晕 震动反馈 触感 随机 续播 队列 单曲循环 列表循环 播放模式"),
+    SettingsModule("mini", SettingsCategory.APPEARANCE, "底部迷你播放条",
+        "底部播放条 迷你播放条 播放条 悬浮 贴底 液态玻璃 纯色 极简 进度 圆环进度 长条进度 环形 数字时间进度 " +
+            "显示时间 高度 封面大小 离底部 圆角 顶部圆角 底部圆角 封面圆角 左右边距 独立圆角 左滑 右滑 滑动切歌 整卡滑动 槽内滑动 不透明度 音量"),
+    SettingsModule("widget", SettingsCategory.APPEARANCE, "桌面小组件",
+        "桌面小组件 小组件 组件 尺寸 固定配色 液态玻璃 封面 歌曲信息 两排"),
+    SettingsModule("appIcon", SettingsCategory.APPEARANCE, "桌面应用图标",
+        "桌面应用图标 桌面图标 启动器 图标款式 更换图标"),
     SettingsModule("list", SettingsCategory.APPEARANCE, "列表外观与索引",
-        "列表外观 行样式 封面尺寸 显示序号 显示时长 最近页听歌概览卡 听歌概览 概览卡 字母索引 右侧索引 " +
+        "列表外观 行样式 封面尺寸 显示序号 显示时长 显示播放次数 播放次数 最近页听歌概览卡 听歌概览 概览卡 字母索引 右侧索引 " +
             "滚动条震动 紧凑 卡片 列表"),
     SettingsModule("topBar", SettingsCategory.APPEARANCE, "顶栏与导航",
         "顶栏 左上角 右上角 应用名称 改名 名称 logo 图标 图标大小 顶栏图标大小 小中大 无 隐藏名称 隐藏图标 三个图标 三点菜单 竖向三点 " +
             "视图图标 在线图标 设置图标 随机播放图标 封面墙"),
     SettingsModule("iconSet", SettingsCategory.APPEARANCE, "应用内图标风格",
         "应用内图标 图标风格 图标 圆润 线性 填充 双色 图标家族"),
+    SettingsModule("motion", SettingsCategory.APPEARANCE, "流体动效与手感",
+        "流体 动效 动画 流畅 手感 灵动 极速 舒缓 播放页展开 景深浮层 焦点缩放 页面切换 过渡 封面圆角 圆角 触控微弹 迷你条上滑 Poweramp"),
 
-    // ---- 二、播放界面 ----
-    SettingsModule("visual", SettingsCategory.PLAYER_UI, "播放页视觉与黑胶",
-        "播放页视觉 播放页样式 封面墙样式 经典样式 真实封面 替代封面 艺术封面 封面颜色晕染 晕染 晕染强度 浓度 方向 换歌晕染过渡 渐变时长 黑碟播放器 黑胶模式 黑胶机械音效 " +
-            "机械音效 炒豆 音效音量 Hi-Res 小金标 金标 金标大小 隐藏音量条 音量条 视觉"),
-    SettingsModule("control", SettingsCategory.PLAYER_UI, "播放按钮与触感",
-        "播放按钮 形状 水滴 水滴按钮 普通按钮 播放主界面 悬浮卡片 迷你播放条 颜色 图标样式 图标大小 光晕 震动反馈 触感 随机 续播 队列 单曲循环 列表循环 播放模式"),
-    SettingsModule("mini", SettingsCategory.PLAYER_UI, "底部迷你播放条",
-        "底部播放条 迷你播放条 播放条 悬浮 贴底 液态玻璃 纯色 极简 进度 圆环进度 长条进度 环形 数字时间进度 " +
-            "显示时间 高度 封面大小 离底部 圆角 顶部圆角 底部圆角 封面圆角 左右边距 独立圆角 左滑 右滑 滑动切歌 整卡滑动 槽内滑动 不透明度 音量"),
-
-    // ---- 三、音频与播控 ----
-    SettingsModule("eq", SettingsCategory.AUDIO_PLAYBACK, "均衡器与系统音效",
-        "均衡器 EQ 音效工作室 音效 杜比 系统音效接入 系统音效控制面板 本机音效"),
-    SettingsModule("output", SettingsCategory.AUDIO_PLAYBACK, "音频输出与衔接",
-        "USB独占 USB 独占输出 bit-perfect DAC 采样率 输出格式 实时输出 无缝播放 淡入淡出 淡化时长 播放提示 同时播放 混音 音频焦点 不暂停 视频"),
-    SettingsModule("behavior", SettingsCategory.AUDIO_PLAYBACK, "启动、定时与手势",
-        "启动 打开应用 直接进入播放 播放界面 冷启动 默认播放页 自动播放 打开后自动播放 启动自动播放 蓝牙自动播放 连接蓝牙 断开蓝牙 蓝牙暂停 常亮 屏幕常亮 不锁屏 息屏 保持点亮 睡眠定时 定时器 播完当前 定时停止 " +
-            "摇一摇切歌 摇一摇 息屏摇一摇 防口袋误触"),
-    SettingsModule("dlna", SettingsCategory.AUDIO_PLAYBACK, "D-LAN 无线投屏与共享",
-        "DLNA D-LAN 无线投屏 投屏 共享 蓝牙 NAS 局域网 音箱 电视"),
-
-    // ---- 四、歌词与封面 ----
-    SettingsModule("lyric", SettingsCategory.LYRICS_COVER, "歌词显示与桌面/锁屏",
-        "歌词 歌词字号 字号 字体 字体大小 歌词颜色 玻璃 逐字 卡拉OK 繁体转简体 锁屏歌词 蓝牙车载歌词 原子岛 ColorOS 16 兼容模式 车载 " +
-            "状态栏歌词扩展 HyperLyric LyricGetter 歌词获取器 桌面歌词 悬浮歌词 桌面歌词背景 桌面歌词字号 " +
-            "歌词页播放器 播放器样式 律动柱 律动柱页播放控制 律动柱播放控制 上一曲 下一曲 歌词适配背景 背景玻璃 文字可读性 对比度 歌词页背景玻璃"),
-    SettingsModule("lyOnline", SettingsCategory.LYRICS_COVER, "在线歌词与缓存",
-        "在线歌词 LrcAPI 歌词服务地址 自动获取 清除歌词缓存 源 优先级"),
-    SettingsModule("cover", SettingsCategory.LYRICS_COVER, "封面补全与缓存",
-        "封面 在线补全封面 自动补全 iTunes 手动搜索封面 清除封面缓存"),
-
-    // ---- 五、曲库与在线 ----
-    SettingsModule("scan", SettingsCategory.LIBRARY_ONLINE, "本地扫描与过滤规则",
-        "本地扫描 扫描 重新扫描本地音乐 重新扫描 扫描范围 启动时自动刷新曲库 自动扫描 忽略短音频 排除加密文件 " +
-            "排除系统不支持的格式 排除录音与系统提示音 排除录音 提示音 过滤规则 过滤"),
+    // ---- 二、曲库与音源 ----
+    SettingsModule("scan", SettingsCategory.LIBRARY_ONLINE, "本地扫描与文件夹管理",
+        "本地扫描 扫描 重新扫描本地音乐 重新扫描 扫描范围 文件夹 已排除的文件夹 排除文件夹 屏蔽文件夹 恢复文件夹 " +
+            "启动时自动刷新曲库 自动扫描 忽略短音频 排除加密文件 排除系统不支持的格式 排除录音与系统提示音 排除录音 提示音 过滤规则 过滤"),
     SettingsModule("cleanup", SettingsCategory.LIBRARY_ONLINE, "曲库清理与去重",
-        "曲库清理 隐藏 恢复被隐藏的曲目 恢复 检测重复与同名 重复 同名 清理重复文件 清理同名歌曲 清理 去重 " +
-            "已排除的文件夹 排除文件夹"),
+        "曲库清理 隐藏 恢复被隐藏的曲目 恢复 检测重复与同名 重复 同名 清理重复文件 清理同名歌曲 清理 去重"),
     SettingsModule("online", SettingsCategory.LIBRARY_ONLINE, "在线音乐与音源",
         "在线音乐 在线搜索与播放 内置在线 洛雪 洛雪音源 音源 音源脚本 脚本 用网易云补全本地歌 网易云补全 " +
             "播放并下载 边听边存 只在Wi-Fi下下载 Wi-Fi下载 音质 登录 黑胶VIP 缓存 无感多音源兜底 无感 多音源 兜底 " +
@@ -284,13 +265,30 @@ private val SETTINGS_MODULES = listOf(
     SettingsModule("overview", SettingsCategory.LIBRARY_ONLINE, "曲库统计概览",
         "曲库统计 统计 概览 歌曲数 专辑 艺术家 收藏 总时长 占用空间"),
 
-    // ---- 六、系统与关于 ----
-    SettingsModule("system", SettingsCategory.SYSTEM_ABOUT, "通知、播控与灵动岛",
+    // ---- 三、音频与播控 ----
+    SettingsModule("eq", SettingsCategory.AUDIO_PLAYBACK, "均衡器与系统音效",
+        "均衡器 EQ 音效工作室 音效 样式 大师廊 极光舱 曜金阁 杜比 系统音效接入 系统音效控制面板 本机音效"),
+    SettingsModule("output", SettingsCategory.AUDIO_PLAYBACK, "音频输出与衔接",
+        "USB独占 USB 独占输出 bit-perfect DAC 采样率 输出格式 实时输出 无缝播放 淡入淡出 淡化时长 播放提示 同时播放 混音 音频焦点 不暂停 视频"),
+    SettingsModule("behavior", SettingsCategory.AUDIO_PLAYBACK, "启动、定时与手势",
+        "启动 打开应用 直接进入播放 播放界面 冷启动 默认播放页 自动播放 打开后自动播放 启动自动播放 蓝牙自动播放 连接蓝牙 断开蓝牙 蓝牙暂停 常亮 屏幕常亮 不锁屏 息屏 保持点亮 睡眠定时 定时器 播完当前 定时停止 " +
+            "摇一摇切歌 摇一摇 息屏摇一摇 防口袋误触"),
+    SettingsModule("dlna", SettingsCategory.AUDIO_PLAYBACK, "D-LAN 无线投屏与共享",
+        "DLNA D-LAN 无线投屏 投屏 共享 蓝牙 NAS 局域网 音箱 电视"),
+
+    // ---- 四、歌词与封面（应用内 + 系统锁屏/灵动岛/流体云/桌面歌词统一归口） ----
+    SettingsModule("lyric", SettingsCategory.LYRICS_COVER, "歌词显示与桌面/锁屏",
+        "歌词 歌词字号 字号 字体 字体大小 歌词颜色 玻璃 逐字 卡拉OK 繁体转简体 锁屏歌词 蓝牙车载歌词 原子岛 ColorOS 16 ColorOS 17 流体云 兼容模式 车载 " +
+            "状态栏歌词扩展 HyperLyric LyricGetter 歌词获取器 桌面歌词 悬浮歌词 桌面歌词背景 桌面歌词字号 " +
+            "歌词页播放器 播放器样式 律动柱 律动柱页播放控制 律动柱播放控制 上一曲 下一曲 歌词适配背景 背景玻璃 文字可读性 对比度 歌词页背景玻璃"),
+    SettingsModule("system", SettingsCategory.LYRICS_COVER, "通知、播控与灵动岛",
         "通知 锁屏 灵动岛 胶囊 歌词上岛 小米 超级岛 vivo 原子岛 OPPO 流体云 荣耀 通知设置 媒体通知 播控"),
-    SettingsModule("appIcon", SettingsCategory.SYSTEM_ABOUT, "桌面应用图标",
-        "桌面应用图标 桌面图标 启动器 图标款式 更换图标"),
-    SettingsModule("widget", SettingsCategory.SYSTEM_ABOUT, "桌面小组件",
-        "桌面小组件 小组件 组件 尺寸 固定配色 封面 歌曲信息 两排"),
+    SettingsModule("lyOnline", SettingsCategory.LYRICS_COVER, "在线歌词与缓存",
+        "在线歌词 LrcAPI 歌词服务地址 自动获取 清除歌词缓存 源 优先级"),
+    SettingsModule("cover", SettingsCategory.LYRICS_COVER, "封面补全与缓存",
+        "封面 在线补全封面 自动补全 iTunes 手动搜索封面 清除封面缓存"),
+
+    // ---- 五、系统与关于 ----
     SettingsModule("about", SettingsCategory.SYSTEM_ABOUT, "关于应用",
         "关于 版本 更新 检查更新 设置基线 基线 导出 备份 署名 作者 官网 网站 主页 链接 ssyinyue"),
     SettingsModule("donate", SettingsCategory.SYSTEM_ABOUT, "支持作者",
@@ -342,8 +340,43 @@ fun SettingsScreen(
         SettingsSearchBar(
             query = query,
             onQueryChange = { query = it },
-            modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 10.dp)
+            modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 6.dp)
         )
+        // 常找热词直达条：解决“不知道某个功能藏在哪个左侧分类里”的找寻成本
+        if (trimmedQuery.isEmpty()) {
+            val hotChips = remember { listOf("排除文件夹", "锁屏歌词", "桌面小组件", "均衡器") }
+            val skin = LocalSkin.current
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(start = 12.dp, end = 12.dp, bottom = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "常找",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = skin.textMuted
+                )
+                hotChips.forEach { chip ->
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(skin.surface2)
+                            .border(0.6.dp, skin.border, RoundedCornerShape(999.dp))
+                            .clickable { query = chip }
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = chip,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = skin.text
+                        )
+                    }
+                }
+            }
+        }
         Row(
             modifier = Modifier
                 .weight(1f)
@@ -492,7 +525,13 @@ private fun SettingsModuleContent(
                 checked = vm.skinFollowSystem,
                 onCheckedChange = { vm.changeSkinFollowSystem(it) }
             )
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(12.dp))
+            // 全局字体大小（小 / 中 / 大，默认中 = 当前标准字号）
+            AppFontSizeSettingBlock(
+                current = vm.appFontSize,
+                onSelect = { vm.changeAppFontSize(it) }
+            )
+            Spacer(Modifier.height(14.dp))
             if (vm.skinFollowSystem) {
                 FollowSkinPicker(
                     label = "系统浅色模式",
@@ -510,7 +549,10 @@ private fun SettingsModuleContent(
                     onSelect = { vm.setFollowDarkSkin(it) }
                 )
             } else {
-                SkinGrid(skins = Skins.all, currentId = vm.skin.id, onSelect = { vm.changeSkin(it) })
+                CategorizedSkinBrowser(
+                    currentSkin = vm.skin,
+                    onSelect = { vm.changeSkin(it) }
+                )
             }
         }
 
@@ -584,7 +626,7 @@ private fun SettingsModuleContent(
 
         "cleanup" -> SettingsSectionCard(
             title = "曲库清理与去重",
-            summary = "扫描排除 ${vm.lastScanOutcome?.excludedTotal ?: 0} 项 · 已隐藏 ${vm.hiddenCount} 首 · 排除目录 ${vm.excludedDirs.size} 个",
+            summary = "扫描排除 ${vm.lastScanOutcome?.excludedTotal ?: 0} 项 · 已隐藏 ${vm.hiddenCount} 首",
             icon = SonanceIcons.Refresh
         ) {
             SettingsGroupLabel("曲库清理")
@@ -2039,12 +2081,13 @@ private fun IconSetSettingsSection(vm: SonanceViewModel) {
 @Composable
 private fun ListAppearanceSection(vm: SonanceViewModel) {
     val skin = LocalSkin.current
-    val infoSummary = when {
+    val baseInfo = when {
         vm.hideListIndex && vm.hideListDuration -> "无序号·无时长"
         vm.hideListIndex -> "无序号"
         vm.hideListDuration -> "无时长"
         else -> "序号·时长"
     }
+    val infoSummary = if (vm.showListPlayCount) "$baseInfo·播放次数" else baseInfo
     val summary = "${vm.listRowStyle.label} · 封面${vm.listCoverScale.label} · $infoSummary · " +
         if (vm.rightRailLetters) "A–Z 字母索引" else "右侧滑块"
 
@@ -2143,6 +2186,13 @@ private fun ListAppearanceSection(vm: SonanceViewModel) {
             subtitle = "关闭后列表行尾不再显示每首歌的时长，歌名可用宽度相应变宽",
             checked = !vm.hideListDuration,
             onCheckedChange = { vm.changeHideListDuration(!it) }
+        )
+        Spacer(Modifier.height(8.dp))
+        SettingsSwitchRow(
+            title = "显示播放次数",
+            subtitle = "在每首歌列表第三行显示历史播放次数（默认关闭）",
+            checked = vm.showListPlayCount,
+            onCheckedChange = vm::changeShowListPlayCount
         )
         Spacer(Modifier.height(8.dp))
         SettingsSwitchRow(
@@ -2328,18 +2378,62 @@ private fun PlaybackSettingsSection(vm: SonanceViewModel, onOpenEqualizer: () ->
     ) {
         // ---- 均衡器 ----
         SettingsActionRow(
-            title = "均衡器",
+            title = "音效工作室",
             subtitle = if (vm.eqEnabled) {
                 "已开启 · ${vm.eqPreset.label}" +
                     (if (vm.eqCustom) "（手动微调）" else "") +
-                    " · ${vm.eqCenterFreqs.size} 段"
+                    " · ${vm.eqStudioStyle.label}"
             } else {
-                "10 段软件均衡器 · 全机型可用，不影响原始文件"
+                "10 段浮点均衡器与 64-bit 胆机/蝰蛇音效 · ${vm.eqStudioStyle.label}"
             },
             onClick = onOpenEqualizer,
-            actionLabel = "调节"
+            actionLabel = "打开"
         )
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(10.dp))
+        // ---- 音效工作室界面样式（3 套旗舰动态风格） ----
+        val eqSkin = LocalSkin.current
+        Text(
+            text = "音效工作室样式",
+            style = MaterialTheme.typography.labelMedium,
+            color = eqSkin.textMuted,
+            modifier = Modifier.padding(bottom = 6.dp)
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            com.sonance.player.ui.theme.EqStudioStyle.entries.forEach { style ->
+                val selected = vm.eqStudioStyle == style
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (selected) eqSkin.accentGlow else eqSkin.surface2)
+                        .border(
+                            1.dp,
+                            if (selected) eqSkin.accent else Color.Transparent,
+                            RoundedCornerShape(10.dp)
+                        )
+                        .clickable { vm.changeEqStudioStyle(style) }
+                        .padding(vertical = 8.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = style.shortLabel,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (selected) eqSkin.accent else eqSkin.textDim,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+        Text(
+            text = "${vm.eqStudioStyle.label}：${vm.eqStudioStyle.description}",
+            style = MaterialTheme.typography.labelSmall,
+            color = eqSkin.textMuted,
+            modifier = Modifier.padding(top = 5.dp, bottom = 6.dp)
+        )
+        Spacer(Modifier.height(4.dp))
         SettingsSwitchRow(
             title = "系统音效接入（杜比 / 本机音效）",
             subtitle = when {
@@ -2390,7 +2484,7 @@ private fun AudioOutputSettingsSection(vm: SonanceViewModel) {
     ) {
         SettingsSwitchRow(
             title = "USB 独占输出",
-            subtitle = "bit-perfect 直通 USB DAC / 耳机，绕过系统混音器（需 Android 14+，参考海贝音乐）",
+            subtitle = "直通 USB DAC / 耳机并独占音频焦点；优先 Bit-Perfect，系统未开放时自动切换 Hi-Res 直通",
             checked = vm.usbExclusiveEnabled,
             onCheckedChange = { vm.changeUsbExclusive(it) }
         )
@@ -2443,7 +2537,7 @@ private fun AudioOutputSettingsSection(vm: SonanceViewModel) {
                 modifier = Modifier.padding(top = 6.dp)
             )
             Text(
-                vm.usbOutputLabel?.let { "当前输出：$it · bit-perfect 直通中" }
+                vm.usbOutputLabel?.let { "当前输出：$it" }
                     ?: "等待播放以协商输出格式…",
                 style = MaterialTheme.typography.labelSmall,
                 color = if (vm.usbOutputLabel != null) skin.accent else skin.textMuted,
@@ -3933,18 +4027,21 @@ private fun MediaLibraryScanSection(
     onOpenScanScope: () -> Unit
 ) {
     val context = LocalContext.current
+    val skin = LocalSkin.current
+    var excludedDirsOpen by remember { mutableStateOf(false) }
     val scopeText = if (vm.scanScopeSelection.isNotEmpty()) {
         "指定 ${vm.scanScopeSelection.size} 个目录"
     } else {
         "全部文件夹"
     }
+    val excludedText = if (vm.excludedDirs.isEmpty()) "" else " · 已排除 ${vm.excludedDirs.size} 个"
     SettingsSectionCard(
-        title = "本地扫描与过滤规则",
-        summary = "共 ${vm.songs.size} 首 · $scopeText",
+        title = "本地扫描与文件夹管理",
+        summary = "共 ${vm.songs.size} 首 · $scopeText$excludedText",
         icon = SonanceIcons.Folder
     ) {
         SettingsActionRow(
-            title = "重新扫描本地音乐",
+            title = "重新扫描 / 指定扫描目录",
             subtitle = buildLastScanSubtitle(
                 context = context,
                 songCount = vm.songs.size,
@@ -3952,6 +4049,16 @@ private fun MediaLibraryScanSection(
             ),
             onClick = onOpenScanScope,
             actionLabel = if (vm.scanState == com.sonance.player.ScanState.SCANNING) "扫描中…" else "扫描"
+        )
+        SettingsActionRow(
+            title = "已排除的文件夹",
+            subtitle = if (vm.excludedDirs.isEmpty()) {
+                "当前未排除任何文件夹（可在曲库「文件夹」页随时排除）"
+            } else {
+                "已排除 ${vm.excludedDirs.size} 个文件夹，点此查看与一键恢复"
+            },
+            onClick = { excludedDirsOpen = true },
+            actionLabel = "管理"
         )
         SettingsSwitchRow(
             title = "启动时自动刷新曲库",
@@ -3984,6 +4091,44 @@ private fun MediaLibraryScanSection(
             subtitle = "铃声、通知音、录音等不是歌曲的音频",
             checked = vm.scanExcludeNonSongFolders,
             onCheckedChange = { vm.changeScanExcludeNonSongFolders(it) }
+        )
+    }
+
+    if (excludedDirsOpen) {
+        AlertDialog(
+            onDismissRequest = { excludedDirsOpen = false },
+            title = { Text("已排除的文件夹") },
+            text = {
+                if (vm.excludedDirs.isEmpty()) {
+                    Text("当前没有排除任何文件夹")
+                } else {
+                    Column(
+                        Modifier
+                            .heightIn(max = 360.dp)
+                            .verticalScroll(rememberScrollState())
+                    ) {
+                        vm.excludedDirs.sorted().forEach { path ->
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    path,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = skin.text,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(onClick = { vm.restoreExcludedFolder(path) }) {
+                                    Text("恢复")
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { excludedDirsOpen = false }) { Text("关闭") }
+            }
         )
     }
 }
@@ -4685,7 +4830,6 @@ private fun DuplicateCleanupContent(vm: SonanceViewModel) {
     val skin = LocalSkin.current
     val report = vm.duplicateReport
     var cleanDialog by remember { mutableStateOf<Boolean?>(null) }
-    var excludedDirsOpen by remember { mutableStateOf(false) }
 
     Column(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(vertical = 4.dp)) {
@@ -4744,17 +4888,6 @@ private fun DuplicateCleanupContent(vm: SonanceViewModel) {
                 onClick = { vm.restoreHiddenSongs() },
                 actionLabel = "恢复"
             )
-
-            SettingsActionRow(
-                title = "已排除的文件夹",
-                subtitle = if (vm.excludedDirs.isEmpty()) {
-                    "没有排除任何文件夹（排除入口在文件夹详情页 ⁝ 菜单）"
-                } else {
-                    "${vm.excludedDirs.size} 个文件夹，点此查看与恢复"
-                },
-                onClick = { excludedDirsOpen = true },
-                actionLabel = "管理"
-            )
         }
     }
 
@@ -4782,44 +4915,6 @@ private fun DuplicateCleanupContent(vm: SonanceViewModel) {
                     cleanDialog = null
                     vm.cleanDuplicates(includeSameName = includeSameName)
                 }) { Text("仅隐藏") }
-            }
-        )
-    }
-
-    if (excludedDirsOpen) {
-        AlertDialog(
-            onDismissRequest = { excludedDirsOpen = false },
-            title = { Text("已排除的文件夹") },
-            text = {
-                if (vm.excludedDirs.isEmpty()) {
-                    Text("当前没有排除任何文件夹")
-                } else {
-                    Column(
-                        Modifier
-                            .heightIn(max = 360.dp)
-                            .verticalScroll(rememberScrollState())
-                    ) {
-                        vm.excludedDirs.sorted().forEach { path ->
-                            Row(
-                                Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    path,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = skin.text,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                TextButton(onClick = { vm.restoreExcludedFolder(path) }) {
-                                    Text("恢复")
-                                }
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { excludedDirsOpen = false }) { Text("关闭") }
             }
         )
     }
@@ -5030,6 +5125,331 @@ internal fun AppIconCard(
  * 皮肤网格
  * ============================================================ */
 
+private enum class SkinCategoryTab(val label: String, val desc: String) {
+    PLAIN("纯色主题", "简洁纯粹的无封面铺底主题，清晰耐看、省电轻盈"),
+    COVER_BG("封面铺底", "主界面随当前歌曲封面变色弥散，自带液态玻璃层次"),
+    XUAN_PAPER("宣纸国风", "全套宣纸 / 洒金材质底纹，联动宣纸诗画播放页与水墨律动")
+}
+
+private fun skinCategoryOf(skin: Skin): SkinCategoryTab = when {
+    skin.inkTheme -> SkinCategoryTab.XUAN_PAPER
+    skin.immersive -> SkinCategoryTab.COVER_BG
+    else -> SkinCategoryTab.PLAIN
+}
+
+@Composable
+private fun AppFontSizeSettingBlock(
+    current: com.sonance.player.ui.theme.AppFontSize,
+    onSelect: (com.sonance.player.ui.theme.AppFontSize) -> Unit
+) {
+    val skin = LocalSkin.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(skin.surface2.copy(alpha = 0.52f))
+            .border(0.7.dp, skin.border.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
+            .padding(horizontal = 14.dp, vertical = 12.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = "字体大小",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = skin.text
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = "调整全局界面文字比例（默认：中）",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = skin.textMuted
+                )
+            }
+            Spacer(Modifier.width(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                com.sonance.player.ui.theme.AppFontSize.entries.forEach { option ->
+                    val selected = option == current
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(if (selected) skin.accentGlow else skin.surface)
+                            .border(
+                                1.dp,
+                                if (selected) skin.accent else skin.border.copy(alpha = 0.6f),
+                                RoundedCornerShape(999.dp)
+                            )
+                            .clickable { onSelect(option) }
+                            .padding(horizontal = 14.dp, vertical = 6.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = option.label,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                            color = if (selected) skin.accent else skin.textDim
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 三分法主题浏览器：
+ * 1) 纯色主题（无封面铺底，内分浅色系 / 深色系）
+ * 2) 封面铺底（沉浸变色，内分深色液态玻璃 / 浅色宣纸玻璃，缩略图自带光晕弥散预览）
+ * 3) 宣纸国风（生宣素笺 / 磁青洒金双旗舰大卡并排主推）
+ */
+@Composable
+private fun CategorizedSkinBrowser(
+    currentSkin: Skin,
+    onSelect: (Skin) -> Unit
+) {
+    val active = LocalSkin.current
+    var selectedTab by remember(currentSkin.id) { mutableStateOf(skinCategoryOf(currentSkin)) }
+
+    val plainSkins = remember { Skins.all.filter { !it.immersive && !it.inkTheme } }
+    val coverBgSkins = remember { Skins.all.filter { it.immersive } }
+    val xuanSkins = remember { Skins.all.filter { it.inkTheme } }
+
+    Column(Modifier.fillMaxWidth()) {
+        // 顶部三分类均分分段条
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(active.surface2.copy(alpha = 0.72f))
+                .border(0.7.dp, active.border.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+                .padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            SkinCategoryTab.entries.forEach { tab ->
+                val count = when (tab) {
+                    SkinCategoryTab.PLAIN -> plainSkins.size
+                    SkinCategoryTab.COVER_BG -> coverBgSkins.size
+                    SkinCategoryTab.XUAN_PAPER -> xuanSkins.size
+                }
+                val selected = tab == selectedTab
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(if (selected) active.surface else Color.Transparent)
+                        .border(
+                            0.8.dp,
+                            if (selected) active.accent.copy(alpha = 0.65f) else Color.Transparent,
+                            RoundedCornerShape(9.dp)
+                        )
+                        .clickable { selectedTab = tab }
+                        .padding(vertical = 8.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "${tab.label} ($count)",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                        color = if (selected) active.accent else active.textDim,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = selectedTab.desc,
+            style = MaterialTheme.typography.labelSmall,
+            color = active.textMuted,
+            modifier = Modifier.padding(horizontal = 2.dp)
+        )
+        Spacer(Modifier.height(12.dp))
+
+        when (selectedTab) {
+            SkinCategoryTab.PLAIN -> {
+                val lightPlain = remember(plainSkins) { plainSkins.filter { it.isLight } }
+                val darkPlain = remember(plainSkins) { plainSkins.filter { !it.isLight } }
+                if (lightPlain.isNotEmpty()) {
+                    SkinSubGroupLabel("浅色系", "${lightPlain.size} 套")
+                    Spacer(Modifier.height(8.dp))
+                    SkinGrid(skins = lightPlain, currentId = currentSkin.id, onSelect = onSelect)
+                    Spacer(Modifier.height(14.dp))
+                }
+                if (darkPlain.isNotEmpty()) {
+                    SkinSubGroupLabel("深色系", "${darkPlain.size} 套")
+                    Spacer(Modifier.height(8.dp))
+                    SkinGrid(skins = darkPlain, currentId = currentSkin.id, onSelect = onSelect)
+                }
+            }
+            SkinCategoryTab.COVER_BG -> {
+                val darkGlass = remember(coverBgSkins) { coverBgSkins.filter { !it.isLight } }
+                val lightGlass = remember(coverBgSkins) { coverBgSkins.filter { it.isLight } }
+                if (darkGlass.isNotEmpty()) {
+                    SkinSubGroupLabel("深色液态玻璃", "${darkGlass.size} 套")
+                    Spacer(Modifier.height(8.dp))
+                    SkinGrid(skins = darkGlass, currentId = currentSkin.id, onSelect = onSelect)
+                    Spacer(Modifier.height(14.dp))
+                }
+                if (lightGlass.isNotEmpty()) {
+                    SkinSubGroupLabel("浅色宣纸玻璃", "${lightGlass.size} 套")
+                    Spacer(Modifier.height(8.dp))
+                    SkinGrid(skins = lightGlass, currentId = currentSkin.id, onSelect = onSelect)
+                }
+            }
+            SkinCategoryTab.XUAN_PAPER -> {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    xuanSkins.forEach { s ->
+                        XuanFlagshipSkinCard(
+                            skin = s,
+                            selected = s.id == currentSkin.id,
+                            onClick = { onSelect(s) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SkinSubGroupLabel(title: String, countText: String) {
+    val active = LocalSkin.current
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = active.textDim
+        )
+        Text(
+            text = countText,
+            style = MaterialTheme.typography.labelSmall,
+            color = active.textMuted
+        )
+    }
+}
+
+/** 宣纸国风双旗舰大卡：突出全套材质与播放页/歌词页/律动柱联动特色 */
+@Composable
+private fun XuanFlagshipSkinCard(
+    skin: Skin,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val active = LocalSkin.current
+    val cardBg = if (selected) active.accentGlow else active.surface2.copy(alpha = 0.65f)
+    val cardBorder = if (selected) active.accent else active.border.copy(alpha = 0.65f)
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(18.dp))
+            .background(cardBg)
+            .border(if (selected) 1.6.dp else 0.8.dp, cardBorder, RoundedCornerShape(18.dp))
+            .clickable(onClick = onClick)
+            .padding(12.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(92.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(
+                    Brush.linearGradient(
+                        listOf(skin.bg, skin.surface, skin.accent.copy(alpha = 0.16f))
+                    )
+                )
+                .border(0.6.dp, skin.border.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
+        ) {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Box(
+                    Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(skin.accent.copy(alpha = 0.18f))
+                        .padding(horizontal = 7.dp, vertical = 2.dp)
+                ) {
+                    Text(
+                        text = if (skin.isLight) "日间素宣" else "夜间洒金",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = skin.accent,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+                Box(
+                    Modifier
+                        .width(64.dp)
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(skin.text.copy(alpha = 0.65f))
+                )
+                Box(
+                    Modifier
+                        .width(42.dp)
+                        .height(5.dp)
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(skin.textMuted.copy(alpha = 0.5f))
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(10.dp)
+                    .size(26.dp)
+                    .clip(CircleShape)
+                    .background(skin.accent.copy(alpha = 0.22f))
+                    .border(1.dp, skin.accent, CircleShape)
+            )
+        }
+        Spacer(Modifier.height(10.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = skin.name,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = if (selected) active.accent else active.text,
+                maxLines = 1
+            )
+            if (selected) {
+                Text(
+                    text = "使用中",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = active.accent,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
+        Spacer(Modifier.height(2.dp))
+        Text(
+            text = "纸纹底色 · 全套播放页联动",
+            style = MaterialTheme.typography.labelSmall,
+            color = active.textMuted,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
 @Composable
 private fun SkinGrid(skins: List<Skin>, currentId: String, onSelect: (Skin) -> Unit) {
     BoxWithConstraints(Modifier.fillMaxWidth()) {
@@ -5119,13 +5539,24 @@ private fun SkinCard(
             .clickable(onClick = onClick)
             .padding(9.dp)
     ) {
-        // 迷你界面预览
+        // 迷你界面预览（封面铺底皮肤自动呈现径向光晕弥散质感，一眼区分于纯色）
         Box(
             Modifier
                 .fillMaxWidth()
                 .height(66.dp)
                 .clip(RoundedCornerShape(10.dp))
-                .background(skin.bg)
+                .background(
+                    if (skin.immersive) {
+                        Brush.radialGradient(
+                            colors = listOf(
+                                skin.accent.copy(alpha = if (skin.isLight) 0.34f else 0.48f),
+                                skin.bg
+                            )
+                        )
+                    } else {
+                        Brush.linearGradient(listOf(skin.bg, skin.bg))
+                    }
+                )
         ) {
             Box(
                 Modifier

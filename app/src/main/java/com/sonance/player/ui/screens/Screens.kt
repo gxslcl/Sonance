@@ -184,7 +184,9 @@ fun SongList(
      * 只有**当前显示在 Pager 里的列表页**才传 true：Pager 会预组合相邻页，
      * 多页同时上报会互相覆盖。
      */
-    reportCurrentVisibility: Boolean = false
+    reportCurrentVisibility: Boolean = false,
+    /** 可选顶部内容（如歌单详情 Hero 头部），随列表一起顺滑滚动不占固定可视空间 */
+    headerContent: (@Composable () -> Unit)? = null
 ) {
     val context = LocalContext.current
     val dense = LocalDenseLayout.current
@@ -365,17 +367,25 @@ fun SongList(
             contentPadding = padding,
             verticalArrangement = Arrangement.spacedBy(rowGap)
         ) {
+            if (headerContent != null) {
+                item(key = "song_list_header", contentType = "song_list_header") {
+                    headerContent()
+                }
+            }
             itemsIndexed(
                 items = songs,
                 key = { _, s -> s.id },
                 contentType = { _, _ -> "song_row" }
             ) { index, song ->
                 Column {
+                    val showPlayCount = vm.showListPlayCount
+                    val playCountMap = if (showPlayCount) vm.songPlayCounts else emptyMap()
                     SongRow(
                         song = song,
                         index = index,
                         showIndex = showIndex && !vm.hideListIndex,
                         showDuration = !vm.hideListDuration,
+                        playCount = if (showPlayCount) (playCountMap[song.id] ?: 0) else null,
                         onShowInfo = { showInfoFor(song) },
                         isCurrent = currentId == song.id,
                         isPlaying = isPlaying,

@@ -59,10 +59,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
+import com.sonance.player.ui.components.LocalDenseLayout
+import com.sonance.player.ui.theme.LocalMotionConfig
+import com.sonance.player.ui.theme.pressSpring
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -399,12 +404,209 @@ private fun UserPlaylistDetailScreen(
         }
     }
 
+    val dense = LocalDenseLayout.current
+    val motion = LocalMotionConfig.current
+
+    // 居中高定 Hero 头部（对齐艺术家详情美学：大封面投影 + 居中标题元数据 + 双大气胶囊 + 轻量次级动作）
+    val playlistHeroHeader: @Composable () -> Unit = {
+        val coverSize = if (dense) 124.dp else 156.dp
+        val coverRadius = if (dense) 16.dp else 20.dp
+        val coverShape = RoundedCornerShape(coverRadius)
+        val secondaryBg = if (skin.immersive) Color.White.copy(alpha = 0.12f) else skin.surface2
+        val secondaryBorder = if (skin.immersive) Color.White.copy(alpha = 0.18f) else skin.border
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(
+                    horizontal = 8.dp,
+                    vertical = if (dense) 8.dp else 14.dp
+                ),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            PlaylistCollage(
+                songs = songs,
+                seed = playlist.name,
+                modifier = Modifier
+                    .size(coverSize)
+                    .shadow(
+                        elevation = 16.dp,
+                        shape = coverShape,
+                        ambientColor = Color.Black.copy(alpha = 0.25f),
+                        spotColor = Color.Black.copy(alpha = 0.35f)
+                    )
+                    .clip(coverShape)
+                    .border(0.6.dp, Color.White.copy(alpha = 0.14f), coverShape)
+            )
+
+            Spacer(Modifier.height(if (dense) 12.dp else 16.dp))
+
+            Text(
+                text = playlist.name,
+                style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+                color = skin.text,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+
+            Spacer(Modifier.height(4.dp))
+
+            Text(
+                text = "${songs.size} 首 · ${formatDuration(songs.sumOf { it.durationMs })}",
+                style = MaterialTheme.typography.bodySmall,
+                color = skin.textDim,
+                textAlign = TextAlign.Center,
+                maxLines = 1
+            )
+
+            if (playlist.desc.isNotBlank()) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = playlist.desc,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = skin.textMuted,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 12.dp)
+                )
+            }
+
+            Spacer(Modifier.height(if (dense) 14.dp else 18.dp))
+
+            // 核心双胶囊：播放全部 + 随机播放（与艺术家详情保持统一的高级感与视觉重心）
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(44.dp)
+                        .alpha(if (songs.isNotEmpty()) 1f else 0.45f)
+                        .pressSpring(enabled = motion.touchSpringFeedback && songs.isNotEmpty(), pressedScale = 0.96f)
+                        .clip(CircleShape)
+                        .background(skin.accent)
+                        .clickable(enabled = songs.isNotEmpty()) { vm.playAll(songs) },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp)
+                    ) {
+                        Icon(
+                            imageVector = SonanceIcons.Play,
+                            contentDescription = null,
+                            tint = skin.onAccent,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "播放全部",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = skin.onAccent,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(44.dp)
+                        .alpha(if (songs.isNotEmpty()) 1f else 0.45f)
+                        .pressSpring(enabled = motion.touchSpringFeedback && songs.isNotEmpty(), pressedScale = 0.96f)
+                        .clip(CircleShape)
+                        .background(secondaryBg)
+                        .border(0.8.dp, secondaryBorder, CircleShape)
+                        .clickable(enabled = songs.isNotEmpty()) { vm.playAll(songs, shuffled = true) },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp)
+                    ) {
+                        Icon(
+                            imageVector = SonanceIcons.Shuffle,
+                            contentDescription = null,
+                            tint = skin.text,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "随机播放",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = skin.text,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+
+            // 轻量次级动作行：只保留高频「添加歌曲」与按需出现的「批量下载」，导出/重命名/删除收归右上角 ⋮
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(secondaryBg.copy(alpha = 0.72f))
+                        .border(0.7.dp, secondaryBorder.copy(alpha = 0.75f), CircleShape)
+                        .clickable { showAddSongs = true }
+                        .padding(horizontal = 14.dp, vertical = 6.dp)
+                ) {
+                    Text(
+                        text = "＋ 添加歌曲",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = skin.textDim,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+                if (hasRemoteSongs) {
+                    val activeDownload = downloadSelectMode
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(if (activeDownload) skin.accentGlow else secondaryBg.copy(alpha = 0.72f))
+                            .border(
+                                0.7.dp,
+                                if (activeDownload) skin.accent else secondaryBorder.copy(alpha = 0.75f),
+                                CircleShape
+                            )
+                            .clickable {
+                                if (downloadSelectMode) {
+                                    exitDownloadSelect()
+                                } else {
+                                    selectedDownloadIds = downloadableRemoteSongs.mapTo(HashSet()) { it.id }
+                                    downloadSelectMode = true
+                                }
+                            }
+                            .padding(horizontal = 14.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            text = if (activeDownload) "退出下载" else "↓ 批量下载",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (activeDownload) skin.accent else skin.textDim,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(6.dp))
+        }
+    }
+
     Column(modifier.fillMaxSize()) {
-        // 顶部显式返回「全部歌单」+ 多歌单快捷切换胶囊
+        // 顶部精简栏：返回「全部歌单」 + 多歌单快捷切换胶囊 + 右侧「⋮」歌单管理
         Row(
             Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 6.dp),
+                .padding(start = 16.dp, end = 8.dp, top = 6.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
@@ -461,46 +663,8 @@ private fun UserPlaylistDetailScreen(
                         }
                     }
                 }
-            }
-        }
-
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            PlaylistCollage(
-                songs = songs,
-                seed = playlist.name,
-                modifier = Modifier.size(86.dp).clip(RoundedCornerShape(10.dp))
-            )
-            Column(Modifier.weight(1f)) {
-                Text(
-                    text = playlist.name,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = skin.text,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Spacer(Modifier.height(3.dp))
-                Text(
-                    text = "${songs.size} 首 · ${formatDuration(songs.sumOf { it.durationMs })}",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = skin.textMuted
-                )
-                if (playlist.desc.isNotBlank()) {
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        text = playlist.desc,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = skin.textMuted,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
+            } else {
+                Spacer(Modifier.weight(1f))
             }
             IconAction(
                 icon = SonanceIcons.MoreVertical,
@@ -510,42 +674,7 @@ private fun UserPlaylistDetailScreen(
                 tint = skin.textDim
             )
         }
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            PillButton(
-                label = "▶ 全部播放",
-                onClick = { vm.playAll(songs) },
-                compact = true,
-                enabled = songs.isNotEmpty()
-            )
-            PillButton(label = "＋ 加歌", onClick = { showAddSongs = true }, filled = false, compact = true)
-            if (hasRemoteSongs) {
-                PillButton(
-                    label = if (downloadSelectMode) "退出下载" else "↓ 下载",
-                    onClick = {
-                        if (downloadSelectMode) {
-                            exitDownloadSelect()
-                        } else {
-                            selectedDownloadIds = downloadableRemoteSongs.mapTo(HashSet()) { it.id }
-                            downloadSelectMode = true
-                        }
-                    },
-                    filled = false,
-                    compact = true
-                )
-            }
-            PillButton(
-                label = "导出",
-                onClick = { exportText = vm.exportUserPlaylistText(playlist) },
-                filled = false,
-                compact = true,
-                enabled = songs.isNotEmpty()
-            )
-        }
+
         if (vm.playlistDownloadActive && vm.playlistDownloadOwner == playlist.id) {
             OnlineDownloadProgressBanner(
                 done = vm.playlistDownloadDone,
@@ -553,7 +682,8 @@ private fun UserPlaylistDetailScreen(
                 saved = vm.playlistDownloadSaved,
                 skipped = vm.playlistDownloadSkipped,
                 failed = vm.playlistDownloadFailed,
-                onCancel = { vm.cancelPlaylistDownload() }
+                onCancel = { vm.cancelPlaylistDownload() },
+                onOpenDetail = { vm.openDownloadManager() }
             )
         }
         if (downloadSelectMode && songs.isNotEmpty()) {
@@ -597,13 +727,13 @@ private fun UserPlaylistDetailScreen(
                 }
             }
         }
-        Spacer(Modifier.height(4.dp))
         if (songs.isEmpty()) {
+            Box(Modifier.padding(horizontal = 16.dp)) { playlistHeroHeader() }
             EmptyState(
                 icon = SonanceIcons.Music,
                 title = "歌单还是空的",
-                subtitle = "点「＋ 加歌」从曲库里挑，或在歌曲列表长按「加入歌单」",
-                actionLabel = "＋ 加歌",
+                subtitle = "点「＋ 添加歌曲」从曲库里挑，或在歌曲列表长按「加入歌单」",
+                actionLabel = "＋ 添加歌曲",
                 onAction = { showAddSongs = true }
             )
         } else if (downloadSelectMode) {
@@ -692,7 +822,8 @@ private fun UserPlaylistDetailScreen(
                 vm = vm,
                 playerState = playerState,
                 showIndex = true,
-                onRemoveFromLibrary = { song -> vm.removeUserPlaylistSongs(playlist.id, listOf(song.id)) }
+                onRemoveFromLibrary = { song -> vm.removeUserPlaylistSongs(playlist.id, listOf(song.id)) },
+                headerContent = playlistHeroHeader
             )
         }
     }
@@ -706,13 +837,17 @@ private fun UserPlaylistDetailScreen(
     }
 
     if (showMenu) {
+        val menuActions = buildList {
+            if (songs.isNotEmpty()) {
+                add(RowSheetAction("导出歌单 (.m3u8)") { exportText = vm.exportUserPlaylistText(playlist) })
+            }
+            add(RowSheetAction("重命名…") { showRename = true })
+            add(RowSheetAction("删除歌单", destructive = true) { showDelete = true })
+        }
         RowActionSheet(
             title = playlist.name,
-            subtitle = null,
-            actions = listOf(
-                RowSheetAction("重命名…") { showRename = true },
-                RowSheetAction("删除歌单", destructive = true) { showDelete = true }
-            ),
+            subtitle = "${songs.size} 首 · ${formatDuration(songs.sumOf { it.durationMs })}",
+            actions = menuActions,
             onDismiss = { showMenu = false }
         )
     }

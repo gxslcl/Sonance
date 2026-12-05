@@ -625,6 +625,37 @@ fun VisualizerOverlay(
                     glassVisibility = it
                     prefs.vizGlassVisibility = it
                 },
+                onResetDefaults = {
+                    // 黄金调校默认配置：水墨山峦 + 48 柱 + 82% 丝滑物理阻尼 + 琥珀金 + 液态玻璃
+                    style = VizStyle.INK_MOUNTAIN
+                    prefs.vizStyle = VizStyle.INK_MOUNTAIN.ordinal
+                    barCount = 48
+                    prefs.vizBarCount = 48
+                    sensitivity = 0.82f
+                    prefs.vizSensitivity = 0.82f
+                    barWidth = 0.65f
+                    prefs.vizBarWidth = 0.65f
+                    colorIndex = VizColor.AMBER.ordinal
+                    prefs.vizColorIndex = VizColor.AMBER.ordinal
+                    attack = 0.28f
+                    prefs.vizAttack = 0.28f
+                    decayDamping = 5.8f
+                    prefs.vizDecayDamping = 5.8f
+                    gravity = 3.2f
+                    prefs.vizGravity = 3.2f
+                    peakHoldTicks = 36
+                    prefs.vizPeakHoldTicks = 36
+                    showPeak = true
+                    prefs.vizShowPeak = true
+                    emaAlpha = 0.56f
+                    prefs.vizEmaAlpha = 0.56f
+                    applyGlass(GlassStyle.LIQUID)
+                    glassBlur = 48
+                    prefs.vizGlassBlurDp = 48
+                    glassVisibility = 90
+                    prefs.vizGlassVisibility = 90
+                    android.widget.Toast.makeText(context, "已恢复律动柱推荐默认配置", android.widget.Toast.LENGTH_SHORT).show()
+                },
                 onDismiss = { settingsOpen = false }
             )
             }
@@ -892,14 +923,10 @@ private fun VisualizerCanvas(
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             var lastNanos = 0L
             var settledTicks = 0
-            // 封顶 60fps（15.5ms 最小间隔）：在 120Hz 高刷屏上隔帧推进，RenderThread/hwuiTask 负载减半，
-            // 同时高于 25~40Hz 的真实 FFT 采样率，肉眼观感完全丝滑。
-            val minFrameIntervalNs = 15_500_000L
+            // 解除人为 15.5ms 锁帧：跟随屏幕原生 VSync（60/90/120Hz 全速丝滑渲染），
+            // 暂停且柱子落回静止态后依然自动退出循环（0fps 休眠），兼顾极致流畅与低功耗。
             while (true) {
                 withFrameNanos { nanos ->
-                    if (lastNanos != 0L && nanos - lastNanos < minFrameIntervalNs) {
-                        return@withFrameNanos
-                    }
                     val dt = if (lastNanos == 0L) {
                         1f / 60f
                     } else {
@@ -993,8 +1020,8 @@ private fun VisualizerCanvas(
                         lastLive = nowLive
                         withContext(Dispatchers.Main) { onLiveChange(nowLive) }
                     }
-                    // 16ms ≈ 62.5Hz 轮询（仍高于 25~50Hz 真实音频缓冲率），比 4ms 减少 75% 唤醒；暂停时放宽至 120ms
-                    delay(if (isPlaying) 16L else 120L)
+                    // 播放时 8ms（125Hz）低延迟轮询以匹配 120Hz 屏幕（poll 内置新数据门控，无新数据 <1μs 即返回）；暂停时 120ms
+                    delay(if (isPlaying) 8L else 120L)
                 }
             }
         }
@@ -1507,44 +1534,140 @@ private fun VizSettingsPanel(
     // ---- 本页的沉浸偏好（和全屏歌词页各存一份）----
     hideStatusBar: Boolean,
     onHideStatusBar: (Boolean) -> Unit,
+    onResetDefaults: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val skin = LocalSkin.current
-    Box(
-        Modifier
-            .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.35f))
-            .clickable { onDismiss() },
-        contentAlignment = Alignment.TopCenter
+    var expandPhysics by remember { mutableStateOf(false) }
+    val previewClock = com.sonance.player.ui.sheets.rememberEqStudioClock(enabled = true)
+
+    UnifiedPlayerBottomSheet(
+        title = "律动柱设置",
+        onDismiss = onDismiss,
+        horizontalPadding = 20.dp,
+        headerAction = {
+            Box(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(skin.accentGlow)
+                    .border(0.8.dp, skin.accent.copy(alpha = 0.65f), CircleShape)
+                    .clickable(onClick = onResetDefaults)
+                    .padding(horizontal = 12.dp, vertical = 5.dp)
+            ) {
+                Text(
+                    text = "恢复默认",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = skin.accent
+                )
+            }
+        }
     ) {
         Column(
-            Modifier
-                .padding(top = 92.dp, start = 12.dp, end = 12.dp, bottom = 12.dp)
-                .fillMaxWidth()
-                .heightIn(max = 520.dp)
-                    .shadow(8.dp, RoundedCornerShape(16.dp))
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(skin.surface2.solidSurface())
-                    .border(1.dp, skin.border2, RoundedCornerShape(16.dp))
-                    .clickable { /* 吃掉点击，避免穿透关闭 */ }
-                    .verticalScroll(rememberScrollState())
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+            Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            // 实时 60fps 律动柱微预览视窗（完全跟随当前主题皮肤，浅色宣纸与深色主题皆清晰协调）
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(
+                        Brush.horizontalGradient(
+                            listOf(
+                                skin.accentGlow.copy(alpha = if (skin.isLight) 0.45f else 0.55f),
+                                skin.surface2
+                            )
+                        )
+                    )
+                    .border(0.8.dp, skin.border, RoundedCornerShape(18.dp))
+                    .padding(horizontal = 14.dp, vertical = 12.dp)
             ) {
+                val previewColor = VizColor.entries.getOrNull(colorIndex)?.let {
+                    if (it.isSkin) skin.accent else Color(it.main)
+                } ?: skin.accent
+                val previewBlend = if (skin.isLight) androidx.compose.ui.graphics.BlendMode.SrcOver else androidx.compose.ui.graphics.BlendMode.Plus
+                val previewPath = remember { Path() }
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(78.dp)
+                ) {
+                    val t = previewClock.value
+                    val w = size.width
+                    val h = size.height
+                    if (style == VizStyle.BARS || style == VizStyle.MIRROR) {
+                        val n = barCount.coerceIn(16, 48)
+                        val gap = w / n
+                        val bw = (gap * barWidth.coerceIn(0.35f, 0.9f)).coerceAtLeast(2.dp.toPx())
+                        for (i in 0 until n) {
+                            val u = i.toFloat() / (n - 1)
+                            val env = kotlin.math.sin(u * kotlin.math.PI.toFloat()).coerceAtLeast(0f)
+                            val amp = (0.25f + 0.75f * (0.5f + 0.5f * kotlin.math.sin(t * 2.8f + i * 0.45f) * kotlin.math.cos(t * 1.4f - i * 0.22f))) * env * sensitivity
+                            val bh = (amp * h * 0.85f).coerceAtLeast(3.dp.toPx())
+                            val x = i * gap + (gap - bw) * 0.5f
+                            val topY = if (style == VizStyle.MIRROR) (h - bh) * 0.5f else h - bh
+                            drawRoundRect(
+                                color = previewColor.copy(alpha = 0.55f + 0.42f * amp.coerceIn(0f, 1f)),
+                                topLeft = Offset(x, topY),
+                                size = Size(bw, bh),
+                                cornerRadius = androidx.compose.ui.geometry.CornerRadius(bw / 2f, bw / 2f),
+                                blendMode = previewBlend
+                            )
+                        }
+                    } else {
+                        val layers = if (style == VizStyle.INK_GUQIN) 8 else 5
+                        val steps = 36
+                        for (l in 0 until layers) {
+                            val u = l.toFloat() / (layers - 1).coerceAtLeast(1)
+                            previewPath.reset()
+                            for (s in 0..steps) {
+                                val nx = s.toFloat() / steps
+                                val env = kotlin.math.sin(nx * kotlin.math.PI.toFloat()).coerceAtLeast(0f)
+                                val x = nx * w
+                                val baseLine = if (style == VizStyle.INK_MOUNTAIN) h * 0.72f else h * 0.54f
+                                val y = baseLine -
+                                    kotlin.math.sin(nx * (5.2f + l * 0.75f) - t * (1.5f + l * 0.25f) + l) * h * 0.28f * sensitivity * env -
+                                    kotlin.math.cos(nx * 9.0f + t * 1.1f + l) * h * 0.08f * sensitivity * env
+                                if (s == 0) previewPath.moveTo(x, y) else previewPath.lineTo(x, y)
+                            }
+                            drawPath(
+                                path = previewPath,
+                                color = previewColor.copy(alpha = 0.32f + 0.48f * (1f - u)),
+                                style = Stroke(width = (1.4f + if (l == 0) 0.9f else 0f).dp.toPx(), cap = StrokeCap.Round),
+                                blendMode = previewBlend
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("当前形态：${style.label}", style = MaterialTheme.typography.labelSmall, color = skin.textDim)
+                    Text("$barCount 柱 · 幅度 ${(sensitivity * 100f).roundToInt()}%", style = MaterialTheme.typography.labelSmall, color = skin.accent)
+                }
+            }
+
+            // 分组 1：风格与基础形态
             Text(
-                "律动柱设置",
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold,
-                color = skin.text
+                text = "风格与形态",
+                style = MaterialTheme.typography.labelMedium,
+                color = skin.textMuted
             )
 
-            // ---- 隐藏状态栏：只作用于律动柱这一页 ----
-            // 和歌词页的开关各存一份，封面主界面两个开关都不认。
+            // ---- 沉浸显示：隐藏状态栏（仅作用于律动柱页） ----
+            Text(
+                text = "沉浸显示",
+                style = MaterialTheme.typography.labelMedium,
+                color = skin.textMuted
+            )
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(skin.surface3)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(skin.surface2)
                     .padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -1574,7 +1697,10 @@ private fun VizSettingsPanel(
 
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("样式", style = MaterialTheme.typography.labelMedium, color = skin.textMuted)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     VizStyle.entries.forEach { s ->
                         SmallChip(s.label, s == style) { onStyle(s) }
                     }
@@ -1583,7 +1709,10 @@ private fun VizSettingsPanel(
 
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("柱子数量", style = MaterialTheme.typography.labelMedium, color = skin.textMuted)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     listOf(24, 32, 48, 64, 96).forEach { c ->
                         SmallChip("$c", barCount == c) { onBarCount(c) }
                     }
@@ -1629,44 +1758,59 @@ private fun VizSettingsPanel(
                 modifier = Modifier.fillMaxWidth()
             )
 
-            // ---- 物理手感 ----
-            //
-            // 这几个参数决定"柱子怎么动"：上升多快、下落多黏、有没有重力感、
-            // 峰值悬停多久。全部按 dt 积分，所以 60Hz 和 120Hz 屏上观感一致。
-            Text(
-                "物理手感",
-                style = MaterialTheme.typography.labelMedium,
-                color = skin.accent
-            )
-            PhysSlider(
-                label = "响应（上升快慢）",
-                valueText = "%.2f".format(attack),
-                value = (attack - 0.15f) / 0.8f
-            ) { onAttack(0.15f + it * 0.8f) }
-            PhysSlider(
-                label = "阻尼（下落变黏）",
-                valueText = "%.1f".format(decayDamping),
-                value = (decayDamping - 0.5f) / 7.5f
-            ) { onDecayDamping(0.5f + it * 7.5f) }
-            PhysSlider(
-                label = "重力（下落加速）",
-                valueText = "%.1f".format(gravity),
-                value = (gravity - 1f) / 14f
-            ) { onGravity(1f + it * 14f) }
-            PhysSlider(
-                label = "峰值悬停",
-                valueText = if (peakHoldTicks == 0) {
-                    "关"
-                } else {
-                    "$peakHoldTicks 帧 · %.2fs".format(peakHoldTicks / 60f)
-                },
-                value = peakHoldTicks / 90f
-            ) { onPeakHoldTicks((it * 90f).roundToInt().coerceIn(0, 90)) }
-            PhysSlider(
-                label = "平滑（滤抖动）",
-                valueText = "%.2f".format(emaAlpha),
-                value = (emaAlpha - 0.1f) / 0.9f
-            ) { onEmaAlpha(0.1f + it * 0.9f) }
+            // ---- 物理手感（高级参数默认收起，保持界面清爽） ----
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(skin.surface2)
+                    .clickable { expandPhysics = !expandPhysics }
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    "物理阻尼与手感（高级）",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = skin.accent
+                )
+                Text(
+                    if (expandPhysics) "收起 ▴" else "展开 ▾",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = skin.textMuted
+                )
+            }
+            if (expandPhysics) {
+                PhysSlider(
+                    label = "响应（上升快慢）",
+                    valueText = "%.2f".format(attack),
+                    value = (attack - 0.15f) / 0.8f
+                ) { onAttack(0.15f + it * 0.8f) }
+                PhysSlider(
+                    label = "阻尼（下落变黏）",
+                    valueText = "%.1f".format(decayDamping),
+                    value = (decayDamping - 0.5f) / 7.5f
+                ) { onDecayDamping(0.5f + it * 7.5f) }
+                PhysSlider(
+                    label = "重力（下落加速）",
+                    valueText = "%.1f".format(gravity),
+                    value = (gravity - 1f) / 14f
+                ) { onGravity(1f + it * 14f) }
+                PhysSlider(
+                    label = "峰值悬停",
+                    valueText = if (peakHoldTicks == 0) {
+                        "关"
+                    } else {
+                        "$peakHoldTicks 帧 · %.2fs".format(peakHoldTicks / 60f)
+                    },
+                    value = peakHoldTicks / 90f
+                ) { onPeakHoldTicks((it * 90f).roundToInt().coerceIn(0, 90)) }
+                PhysSlider(
+                    label = "平滑（滤抖动）",
+                    valueText = "%.2f".format(emaAlpha),
+                    value = (emaAlpha - 0.1f) / 0.9f
+                ) { onEmaAlpha(0.1f + it * 0.9f) }
+            }
 
             // 峰值条开关
             Row(

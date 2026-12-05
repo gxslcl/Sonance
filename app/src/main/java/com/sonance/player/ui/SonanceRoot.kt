@@ -351,7 +351,7 @@ fun SonanceRoot(vm: SonanceViewModel) {
         LocalPrefs provides prefsSingleton,
         LocalMotionConfig provides motionConfig
     ) {
-        SonanceTheme(vm.skin) {
+        SonanceTheme(vm.skin, fontScaleMultiplier = vm.appFontSize.scale) {
             val rawPlayerState by vm.player.state.collectAsStateWithLifecycle()
             val playerState = remember(
                 rawPlayerState,
@@ -363,6 +363,12 @@ fun SonanceRoot(vm: SonanceViewModel) {
             }
             PermissionGate(vm) {
                 Shell(vm, playerState)
+                if (vm.showDownloadManager) {
+                    com.sonance.player.ui.sheets.DownloadManagerSheet(
+                        vm = vm,
+                        onDismiss = { vm.closeDownloadManager() }
+                    )
+                }
             }
         }
     }
@@ -1583,6 +1589,7 @@ private fun Shell(vm: SonanceViewModel, playerState: PlayerUiState) {
                 hiResBadgeSize = vm.hiResBadgeSize,
                 usbExclusiveActive = vm.usbExclusiveEnabled,
                 usbOutputLabel = vm.usbOutputLabel,
+                onToggleUsbExclusive = remember(vm) { { on -> vm.changeUsbExclusive(on) } },
                 onClickUsbExclusive = remember(vm) {
                     {
                         val fmt = vm.usbOutputLabel
@@ -1907,7 +1914,29 @@ private fun CompactLayout(
                     }
 
                     val topBarIconDp = vm.topBarIconSize.actionIconDp.dp
+                    val showDownloadEntry = vm.hasActiveDownloads || inOnline
                     if (vm.topBarIconsMode) {
+                        // 下载管理智能入口：仅在有下载任务或处于在线音乐页时出现，平时不占主界面顶栏空间
+                        if (showDownloadEntry) {
+                            Box(contentAlignment = Alignment.TopEnd) {
+                                IconAction(
+                                    icon = SonanceIcons.Download,
+                                    contentDescription = if (vm.hasActiveDownloads) "正在下载 (${vm.activeDownloadCount})" else "下载管理",
+                                    onClick = { vm.openDownloadManager() },
+                                    iconSize = topBarIconDp,
+                                    tint = if (vm.hasActiveDownloads) skin.accent else skin.textDim
+                                )
+                                if (vm.hasActiveDownloads) {
+                                    Box(
+                                        modifier = Modifier
+                                            .padding(top = 7.dp, end = 7.dp)
+                                            .size(7.dp)
+                                            .clip(CircleShape)
+                                            .background(skin.accent)
+                                    )
+                                }
+                            }
+                        }
                         if (detail == null) {
                             // ① 视图切换（设置里可隐藏）
                             if (vm.showViewIcon) {
@@ -1971,6 +2000,12 @@ private fun CompactLayout(
                                         onClick = { menuOpen = false; onOnlineClick() }
                                     )
                                 }
+                                MenuRow(
+                                    icon = SonanceIcons.Download,
+                                    label = if (vm.hasActiveDownloads) "下载管理 (${vm.activeDownloadCount})" else "下载管理",
+                                    selected = vm.hasActiveDownloads,
+                                    onClick = { menuOpen = false; vm.openDownloadManager() }
+                                )
                                 MenuRow(
                                     icon = if (inSettings) SonanceIcons.Close else SonanceIcons.Settings,
                                     label = if (inSettings) "关闭设置" else "皮肤与设置",

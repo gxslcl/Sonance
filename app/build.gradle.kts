@@ -19,7 +19,16 @@ android {
         versionName = "2.6"
         resourceConfigurations += listOf("zh", "en")
         ndk {
-            abiFilters += listOf("arm64-v8a")
+            // 同时支持 64 位与 32 位设备，兼容 Android 7+ 老机型、车机与 Hi-Fi 播放器
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+        }
+    }
+
+    ndkVersion = "28.2.13676358"
+
+    externalNativeBuild {
+        ndkBuild {
+            path = file("src/main/jni/Android.mk")
         }
     }
 
@@ -41,6 +50,11 @@ android {
         }
         fun prop(key: String): String? = props.getProperty(key)?.takeIf { it.isNotBlank() }
 
+        getByName("debug") {
+            enableV1Signing = true
+            enableV2Signing = true
+        }
+
         val storePath = prop("sonance.storeFile")
         if (storePath != null) {
             create("release") {
@@ -48,6 +62,8 @@ android {
                 storePassword = prop("sonance.storePassword")
                 keyAlias = prop("sonance.keyAlias")
                 keyPassword = prop("sonance.keyPassword")
+                enableV1Signing = true
+                enableV2Signing = true
             }
         }
     }

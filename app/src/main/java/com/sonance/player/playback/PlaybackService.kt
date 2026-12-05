@@ -109,6 +109,8 @@ private var liveService: PlaybackService? = null
  */
 class PlaybackService : MediaLibraryService() {
 
+    private var usbDirectSink: com.sonance.player.playback.uac.UsbDirectAudioSink? = null
+    private var volumeBroadcastReceiver: android.content.BroadcastReceiver? = null
     private var exoPlayer: ExoPlayer? = null
     private var sessionPlayer: SonanceSessionPlayer? = null
     private var mediaSession: MediaLibrarySession? = null
@@ -211,11 +213,32 @@ class PlaybackService : MediaLibraryService() {
         //    Media3 1.5.0 在 enableFloatOutput=true 且播放 24/32bit Hi-Res 音轨时会直接跳过整个
         //    audioProcessorChain（导致均衡器、音效、卡拉OK 和频谱全失效）。关闭后 SonanceAudioProcessor 已
         //    通过 PcmCodec 原生解码 16/24/32/Float 并在内部全程 32/64 位处理。
-        val audioSink = DefaultAudioSink.Builder(this)
+        val defaultAudioSink = DefaultAudioSink.Builder(this)
             .setAudioOffloadSupportProvider(DefaultAudioOffloadSupportProvider(this))
             .setEnableFloatOutput(false)
             .setAudioProcessors(arrayOf<AudioProcessor>(audioProcessor))
             .build()
+        val audioSink = com.sonance.player.playback.uac.UsbDirectAudioSink(
+            context = this,
+            delegate = defaultAudioSink,
+            audioProcessor = audioProcessor
+        )
+        usbDirectSink = audioSink
+        val volRx = object : android.content.BroadcastReceiver() {
+            override fun onReceive(context: android.content.Context?, intent: android.content.Intent?) {
+                usbDirectSink?.syncSystemMediaVolume()
+            }
+        }
+        volumeBroadcastReceiver = volRx
+        runCatching {
+            val volFilter = android.content.IntentFilter("android.media.VOLUME_CHANGED_ACTION")
+            if (android.os.Build.VERSION.SDK_INT >= 33) {
+                registerReceiver(volRx, volFilter, android.content.Context.RECEIVER_EXPORTED)
+            } else {
+                @Suppress("UnspecifiedRegisterReceiverFlag")
+                registerReceiver(volRx, volFilter)
+            }
+        }
 
         val defaultExtractors = DefaultExtractorsFactory().setConstantBitrateSeekingEnabled(true)
         val extractorsFactory = ExtractorsFactory {
@@ -307,6 +330,11 @@ class PlaybackService : MediaLibraryService() {
         UsbExclusive.onExclusiveRuntimeChanged = { active, device, forceRebuildTrack ->
             syncUsbExclusiveRuntime(active, device, forceRebuildTrack)
             scheduleAudioOffloadSync(immediate = active)
+        }
+        UsbExclusive.onUnexpectedUnplug = {
+            runOnMain {
+                exoPlayer?.pause()
+            }
         }
         UsbExclusive.syncWithPrefs(this)
         if (UsbExclusive.isActive()) {
@@ -634,6 +662,13 @@ class PlaybackService : MediaLibraryService() {
                 val btConnectedNow = newRoute == AudioOutputRoute.BLUETOOTH || newBtIds.isNotEmpty()
                 val btStateChanged = btConnectedNow != isBluetoothAudioConnected
                 isBluetoothAudioConnected = btConnectedNow
+                if (UsbExclusive.isActive()) {
+                    if (btStateChanged) {
+                        tickLive()
+                        scheduleNextPlaybackTick(mediaSession?.player ?: player)
+                    }
+                    return
+                }
                 player.setPreferredAudioDevice(null)
                 transitions?.ensureActiveVolume()
                 if (btStateChanged) {
@@ -1149,10 +1184,14 @@ class PlaybackService : MediaLibraryService() {
                             mainHandler.removeCallbacks(playbackTicker)
                         }
                         syncShakeListener()
+                        // 熄屏后自动评估切入硬件 Offload 省电
+                        scheduleAudioOffloadSync(immediate = false)
                     }
                     Intent.ACTION_SCREEN_ON -> {
                         isScreenInteractive = true
                         syncShakeListener()
+                        // 亮屏回到前台时平滑退出硬件 Offload，确保切换音效/A-B 试听零重建、零卡顿
+                        scheduleAudioOffloadSync(immediate = SonanceWidgets.appInForeground)
                         val p = mediaSession?.player ?: return
                         if (!SonanceWidgets.appInForeground && SonanceWidgets.hasAnyWidgets(applicationContext)) {
                             widgetExecutor.execute {
@@ -1434,6 +1473,9 @@ class PlaybackService : MediaLibraryService() {
 
     private fun shouldEnableAudioOffload(player: ExoPlayer): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return false
+        // 前台亮屏交互期间不切入硬件 Offload：避免用户在「原声 ↔ 各音效 / A-B 对比」间切换时
+        // 触发 AudioTrack 重建导致明显断音/卡顿；仅在熄屏或后台纯播放时开启硬件 Offload 省电。
+        if (SonanceWidgets.appInForeground && isScreenInteractive) return false
         if (EqBus.enabled) return false
         if (SoundFxBus.enabled && !SoundFxBus.bypass) return false
         if (KaraokeBus.enabled) return false
@@ -1972,6 +2014,8 @@ class PlaybackService : MediaLibraryService() {
             SoundFxBus.update(prefs.soundFxEnabled, fxRestored.params)
 
             KaraokeBus.enabled = prefs.karaokeEnabled
+            KaraokeBus.strength = prefs.karaokeStrength
+            KaraokeBus.pitchSemitones = prefs.karaokePitch
         }
         player.shuffleModeEnabled = false
         val mode = PlayMode.entries.firstOrNull { it.name == prefs.playMode } ?: PlayMode.REPEAT_ALL
@@ -2379,6 +2423,9 @@ class PlaybackService : MediaLibraryService() {
         runOnMain {
             focusManager?.setUsbExclusiveActive(active)
             val p = exoPlayer ?: return@runOnMain
+            // USB 独占开启时关闭系统 BecomingNoisy 自动暂停（避免其他应用切音频路由/断开蓝牙误暂停 USB DAC）；
+            // 物理拔出 USB DAC 由 UsbExclusive.onUnexpectedUnplug 精准触发暂停并自动关闭独占。
+            runCatching { p.setHandleAudioBecomingNoisy(!active) }
             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
                 runCatching { p.setPreferredAudioDevice(if (active) device else null) }
             }
@@ -2433,7 +2480,12 @@ class PlaybackService : MediaLibraryService() {
         screenStateReceiver = null
         pendingBtRecovery?.let { mainHandler.removeCallbacks(it) }
         pendingBtRecovery = null
+        volumeBroadcastReceiver?.let { runCatching { unregisterReceiver(it) } }
+        volumeBroadcastReceiver = null
+        usbDirectSink = null
+        com.sonance.player.playback.uac.UsbDacController.detach(this)
         UsbExclusive.onExclusiveRuntimeChanged = null
+        UsbExclusive.onUnexpectedUnplug = null
         PcmBus.onPipelinePolicyChanged = null
         mainHandler.removeCallbacks(pendingAudioOffloadSync)
         pendingBtPause?.let { mainHandler.removeCallbacks(it) }

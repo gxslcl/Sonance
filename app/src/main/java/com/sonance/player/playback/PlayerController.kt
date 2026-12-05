@@ -186,6 +186,7 @@ class PlayerController(private val context: Context) {
      * [setSpeed] 可能还没连上。先记住，连上后补一次（见 [connect]）。
      */
     private var speedState: Float = 1f
+    private var pitchState: Float = 1f
 
     private var pendingRequest: PlayRequest? = null
     private var controllerFuture: com.google.common.util.concurrent.ListenableFuture<MediaController>? = null
@@ -230,8 +231,8 @@ class PlayerController(private val context: Context) {
             // 若服务仍在后台播着（从桌面小组件/超级岛点回界面重建了 Activity），保留服务端当前状态
             if (!livePlaybackActive) {
                 c.repeatMode = repeatState.toPlayerRepeat()
-                if (speedState != 1f) {
-                    c.playbackParameters = c.playbackParameters.withSpeed(speedState)
+                if (speedState != 1f || pitchState != 1f) {
+                    c.playbackParameters = androidx.media3.common.PlaybackParameters(speedState, pitchState)
                 }
             }
             // 随机始终由 App 自己的队列实现，播放器标志固定关掉
@@ -1140,7 +1141,16 @@ class PlayerController(private val context: Context) {
     fun setSpeed(value: Float) {
         speedState = value.coerceIn(0.5f, 2.5f)
         controller?.let { c ->
-            c.playbackParameters = c.playbackParameters.withSpeed(speedState)
+            c.playbackParameters = androidx.media3.common.PlaybackParameters(speedState, pitchState)
+        }
+    }
+
+    /** 设置卡拉OK升降调（-6 .. +6 半音，保持原速不变）。 */
+    fun setPitchSemitones(semitones: Int) {
+        val clamped = semitones.coerceIn(-6, 6)
+        pitchState = Math.pow(2.0, clamped / 12.0).toFloat()
+        controller?.let { c ->
+            c.playbackParameters = androidx.media3.common.PlaybackParameters(speedState, pitchState)
         }
     }
 

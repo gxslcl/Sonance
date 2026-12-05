@@ -79,6 +79,8 @@ fun SongRow(
     showIndex: Boolean = true,
     /** 行尾时长。设置里「显示时长」关掉时由列表层传 false */
     showDuration: Boolean = true,
+    /** 第三行播放次数；为 null 时不显示（默认关闭，设置中可开启） */
+    playCount: Int? = null,
     /** 查看歌曲信息。**传 null 就不显示这一项**（所有歌曲都支持，由调用方提供详情页） */
     onShowInfo: (() -> Unit)? = null,
     /**
@@ -301,6 +303,16 @@ fun SongRow(
                     text = song.artist,
                     style = baseBodySmall,
                     color = skin.textMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (playCount != null) {
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = if (playCount > 0) "播放 $playCount 次" else "未播放",
+                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                    color = if (isCurrent) skin.accent.copy(alpha = 0.82f) else skin.textMuted.copy(alpha = 0.78f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )

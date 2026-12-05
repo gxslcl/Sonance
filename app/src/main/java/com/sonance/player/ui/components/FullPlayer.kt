@@ -62,6 +62,7 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
@@ -365,6 +366,7 @@ fun FullPlayer(
     /** 是否正在启用 USB 独占输出（启用时在播放主界面顶栏显示「独占」小图标） */
     usbExclusiveActive: Boolean = false,
     usbOutputLabel: String? = null,
+    onToggleUsbExclusive: (Boolean) -> Unit = {},
     onClickUsbExclusive: () -> Unit = {},
     /**
      * 当前这首在线歌**实际**拿到的音质（如 `320k` / `无损`）。本地歌为 null。
@@ -462,20 +464,18 @@ fun FullPlayer(
     val isSwipeGlow = glowTransition == GlowTransition.SWIPE
 
     /**
-     * 位图烘焙用的「带余量」浓度。
-     *
-     * 呼吸要往上加 10%，但位图的浓度已经烘进像素里，每帧重烘是绝对不允许的。
-     * 做法是把峰值先烘进去、平时用 draw alpha 压低：
-     * `bake = strength × 1.10`，绘制时 `alpha = strength × breath / bake`（≤1）。
-     * 这样 1.00 倍时视觉上正好是原浓度，1.10 倍时刚好用满位图的余量。
-     * AROUND 走径向 Brush、不烘位图，直接按强度乘即可，所以保持原值。
+     * 位图烘焙用的基准浓度：
+     * - 所有烘焙模式固定按满浓度 `1.0f` 烘焙一次，真正的浓度调节与呼吸全部在独立底层
+     *   `graphicsLayer.alpha` 中以 GPU 合成实时驱动（零重烘、零缓存抖动、拖动滑杆 120fps 丝滑实时响应）；
+     * - `AROUND` 走径向 Brush 不烘位图，直接跟随平滑过渡后的 [animatedGlowStrength]。
      */
-    val glowBakeStrength = remember(glowStrength, glowMode) {
-        if (glowMode == GlowMode.AROUND) {
-            glowStrength
-        } else {
-            (glowStrength * BREATH_GLOW_MAX).coerceIn(0f, 1f)
-        }
+    val animatedGlowStrength by animateFloatAsState(
+        targetValue = glowStrength.coerceIn(0f, 1f),
+        animationSpec = tween(durationMillis = 110),
+        label = "glowStrengthSmooth"
+    )
+    val glowBakeStrength = remember(glowMode) {
+        if (glowMode == GlowMode.AROUND) 1f else 1f
     }
 
     /**
@@ -1416,7 +1416,19 @@ fun FullPlayer(
         )
     } else null
 
-    androidx.compose.runtime.CompositionLocalProvider(LocalSkin provides playerUiSkin) {
+    val usbBadgeState = remember(usbExclusiveActive, onClickUsbExclusive) {
+        UsbExclusiveBadgeState(
+            active = usbExclusiveActive,
+            onClick = {
+                hapticTick(context)
+                onClickUsbExclusive()
+            }
+        )
+    }
+    androidx.compose.runtime.CompositionLocalProvider(
+        LocalSkin provides playerUiSkin,
+        LocalUsbExclusiveBadge provides usbBadgeState
+    ) {
     Box(
         modifier
             .fillMaxSize()
@@ -1441,12 +1453,7 @@ fun FullPlayer(
                     .matchParentSize()
                     .graphicsLayer {
                         if (layerBreathAlpha) {
-                            val effective = (glowStrength * glowBreath.floatValue).coerceIn(0f, 1f)
-                            alpha = if (glowBakeStrength > 0f) {
-                                (effective / glowBakeStrength).coerceIn(0f, 1f)
-                            } else {
-                                0f
-                            }
+                            alpha = (animatedGlowStrength * glowBreath.floatValue).coerceIn(0f, 1f)
                         }
                     }
                     .drawBehind {
@@ -1545,9 +1552,9 @@ fun FullPlayer(
                     // 非 AROUND 模式已由外层 graphicsLayer.alpha 承载呼吸（0 Canvas 重绘）；
                     // AROUND 走径向 Brush 动态半径，保留在绘制期读取 glowBreath。
                     val strengthArg = if (glowMode == GlowMode.AROUND) {
-                        (glowStrength * glowBreath.floatValue).coerceIn(0f, 1f)
+                        (animatedGlowStrength * glowBreath.floatValue).coerceIn(0f, 1f)
                     } else {
-                        glowStrength
+                        glowBakeStrength
                     }
                     val alphaScale = 1f
 
@@ -1854,100 +1861,6 @@ fun FullPlayer(
                         )
                     }
                     Spacer(Modifier.weight(1f))
-                    // USB 独占直通小图标徽标（仅在启用 USB 独占时显示，适配经典 / 封面墙 / 宣纸诗画）
-                    AnimatedVisibility(
-                        visible = usbExclusiveActive,
-                        enter = fadeIn(tween(220)),
-                        exit = fadeOut(tween(180))
-                    ) {
-                        val usbAccent = if (isInkScrollLayout) {
-                            if (!playerUiSkin.isLight) Color(0xFFE7C27E) else Color(0xFF3E6B5C)
-                        } else {
-                            skin.accent
-                        }
-                        Row(
-                            modifier = Modifier
-                                .padding(end = 8.dp)
-                                .height((topBarIconSize.playerBarHeightDp - 4).coerceAtLeast(28).dp)
-                                .clip(RoundedCornerShape(50))
-                                .background(pillBg)
-                                .border(1.dp, usbAccent.copy(alpha = 0.55f), RoundedCornerShape(50))
-                                .clickable {
-                                    hapticTick(context)
-                                    onClickUsbExclusive()
-                                }
-                                .padding(horizontal = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            androidx.compose.foundation.Canvas(
-                                modifier = Modifier.size(12.dp)
-                            ) {
-                                val w = size.width
-                                val h = size.height
-                                val sw = 1.35.dp.toPx()
-                                drawLine(
-                                    color = usbAccent,
-                                    start = Offset(w * 0.5f, h * 0.90f),
-                                    end = Offset(w * 0.5f, h * 0.14f),
-                                    strokeWidth = sw,
-                                    cap = StrokeCap.Round
-                                )
-                                drawLine(
-                                    color = usbAccent,
-                                    start = Offset(w * 0.5f, h * 0.12f),
-                                    end = Offset(w * 0.34f, h * 0.30f),
-                                    strokeWidth = sw,
-                                    cap = StrokeCap.Round
-                                )
-                                drawLine(
-                                    color = usbAccent,
-                                    start = Offset(w * 0.5f, h * 0.12f),
-                                    end = Offset(w * 0.66f, h * 0.30f),
-                                    strokeWidth = sw,
-                                    cap = StrokeCap.Round
-                                )
-                                drawLine(
-                                    color = usbAccent,
-                                    start = Offset(w * 0.5f, h * 0.68f),
-                                    end = Offset(w * 0.22f, h * 0.48f),
-                                    strokeWidth = sw * 0.9f,
-                                    cap = StrokeCap.Round
-                                )
-                                drawCircle(
-                                    color = usbAccent,
-                                    radius = 1.4.dp.toPx(),
-                                    center = Offset(w * 0.20f, h * 0.44f)
-                                )
-                                drawLine(
-                                    color = usbAccent,
-                                    start = Offset(w * 0.5f, h * 0.58f),
-                                    end = Offset(w * 0.78f, h * 0.40f),
-                                    strokeWidth = sw * 0.9f,
-                                    cap = StrokeCap.Round
-                                )
-                                drawCircle(
-                                    color = usbAccent,
-                                    radius = 1.4.dp.toPx(),
-                                    center = Offset(w * 0.80f, h * 0.36f)
-                                )
-                                drawCircle(
-                                    color = usbAccent,
-                                    radius = 1.6.dp.toPx(),
-                                    center = Offset(w * 0.5f, h * 0.88f)
-                                )
-                            }
-                            Text(
-                                text = "独占",
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontSize = 10.5.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                ),
-                                color = usbAccent,
-                                maxLines = 1
-                            )
-                        }
-                    }
                     // 右侧双联微磨砂胶囊：黑胶模式 | 更多面板（睡眠定时器 + DLNA 无线投屏）
                     Row(
                         modifier = Modifier
@@ -2428,9 +2341,22 @@ fun FullPlayer(
     }
 
     if (showTopMoreSheet) {
+        val activeSongForMenu = queue.getOrNull(state.queueIndex)
         PlayerMoreActionsSheet(
+            song = activeSongForMenu,
             sleepTimerActive = sleepTimerActive,
             dlnaActive = dlnaActive,
+            usbExclusiveActive = usbExclusiveActive,
+            usbOutputLabel = usbOutputLabel,
+            onToggleUsbExclusive = onToggleUsbExclusive,
+            playbackSpeed = playbackSpeed,
+            onSetSpeed = onSetSpeed,
+            glowMode = glowMode,
+            onGlowModeChange = onGlowModeChange,
+            glowStrength = glowStrength,
+            onGlowStrengthChange = onGlowStrengthChange,
+            vinylMode = vinylMode,
+            onVinylModeChange = onVinylModeChange,
             switchMotion = switchMotion,
             onSwitchMotionChange = onSwitchMotionChange,
             inkSwitchMotion = inkSwitchMotion,
@@ -2439,7 +2365,7 @@ fun FullPlayer(
             onLayoutStyleChange = onLayoutStyleChange,
             coverWallUseRealCover = coverWallUseRealCover,
             onCoverWallUseRealCoverChange = onCoverWallUseRealCoverChange,
-            showEqualizerEntry = prefs.playerHideVolumeBar || layoutStyle == PlayerLayoutStyle.COVER_WALL || layoutStyle == PlayerLayoutStyle.INK_SCROLL,
+            showEqualizerEntry = true,
             onOpenEqualizer = {
                 showTopMoreSheet = false
                 onOpenEqualizer()
@@ -2455,6 +2381,22 @@ fun FullPlayer(
             onOpenGlow = {
                 showTopMoreSheet = false
                 showGlowSheet = true
+            },
+            onOpenCover = {
+                showTopMoreSheet = false
+                onOpenCover()
+            },
+            onOpenVinyl = {
+                showTopMoreSheet = false
+                onOpenVinyl()
+            },
+            onOpenArtist = onOpenArtist?.let { cb ->
+                activeSongForMenu?.artist?.takeIf { it.isNotBlank() }?.let { artistName ->
+                    {
+                        showTopMoreSheet = false
+                        cb(artistName)
+                    }
+                }
             },
             onAddToPlaylist = onAddToPlaylist?.let { cb ->
                 {
@@ -3394,14 +3336,28 @@ private fun GlowSheet(
 }
 
 /**
- * 右上角「更多功能」半屏面板（睡眠定时 + DLNA 无线投屏）。
- * 遵循系统内一致的 ModalBottomSheet 底板规范。
+ * 右上角「更多功能」面板（方案 C · 流体状态磁贴舱）：
+ * - 严格零重复：移除主界面已有的倍速与沉浸黑胶，每个功能仅保留唯一归属；
+ * - 去硬描边化：采用柔和面底色块 + 无框分段条 + 纤细主题色滑杆（彻底告别默认紫色大粗轨道）；
+ * - 布局秩序：顶栏曲目上下文 → 2×2 宽体实时状态磁贴 → 外观与背景氛围模块舱 → 底部 2 列等宽快捷键。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun PlayerMoreActionsSheet(
+    song: Song?,
     sleepTimerActive: Boolean,
     dlnaActive: Boolean,
+    usbExclusiveActive: Boolean = false,
+    usbOutputLabel: String? = null,
+    onToggleUsbExclusive: (Boolean) -> Unit = {},
+    playbackSpeed: Float,
+    onSetSpeed: (Float) -> Unit,
+    glowMode: GlowMode,
+    onGlowModeChange: (GlowMode) -> Unit,
+    glowStrength: Float,
+    onGlowStrengthChange: (Float) -> Unit,
+    vinylMode: Boolean,
+    onVinylModeChange: (Boolean) -> Unit,
     switchMotion: PlayerSwitchMotion,
     onSwitchMotionChange: (PlayerSwitchMotion) -> Unit,
     inkSwitchMotion: InkSwitchMotion,
@@ -3410,17 +3366,36 @@ private fun PlayerMoreActionsSheet(
     onLayoutStyleChange: (PlayerLayoutStyle) -> Unit,
     coverWallUseRealCover: Boolean,
     onCoverWallUseRealCoverChange: (Boolean) -> Unit,
-    showEqualizerEntry: Boolean = false,
+    showEqualizerEntry: Boolean = true,
     onOpenEqualizer: () -> Unit = {},
     onOpenSleepTimer: () -> Unit,
     onOpenDlna: () -> Unit,
     onOpenGlow: () -> Unit,
+    onOpenCover: () -> Unit = {},
+    onOpenVinyl: () -> Unit = {},
+    onOpenArtist: (() -> Unit)? = null,
     onAddToPlaylist: (() -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val skin = LocalSkin.current
     val context = LocalContext.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val prefs = remember { com.sonance.player.data.Prefs(context) }
+    var desktopLyricsOn by remember { mutableStateOf(prefs.desktopLyricsEnabled) }
+    var expandMotionAndDir by remember { mutableStateOf(false) }
+
+    val eqActive = com.sonance.player.playback.EqBus.enabled ||
+        (com.sonance.player.playback.SoundFxBus.enabled && !com.sonance.player.playback.SoundFxBus.bypass)
+    val activePresetLabel = remember(eqActive, prefs.soundPresetId) {
+        if (!eqActive) {
+            "原声"
+        } else {
+            val preset = com.sonance.player.playback.SoundPresets.fromId(prefs.soundPresetId)
+            if (preset.id == com.sonance.player.playback.SoundPresets.OFF.id) "已自定义" else preset.name
+        }
+    }
+    val tileBg = skin.surface2
+    val activeTileBg = skin.accentGlow
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -3435,10 +3410,10 @@ private fun PlayerMoreActionsSheet(
             ) {
                 Box(
                     Modifier
-                        .width(38.dp)
+                        .width(36.dp)
                         .height(4.dp)
                         .clip(RoundedCornerShape(2.dp))
-                        .background(skin.textMuted.copy(alpha = 0.45f))
+                        .background(skin.textMuted.copy(alpha = 0.36f))
                 )
             }
         }
@@ -3448,255 +3423,140 @@ private fun PlayerMoreActionsSheet(
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
                 .navigationBarsPadding()
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 24.dp)
+                .padding(horizontal = 18.dp)
+                .padding(bottom = 22.dp)
         ) {
-            Text(
-                text = "更多功能",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                color = skin.text
-            )
-            Spacer(Modifier.height(14.dp))
-
-            // 睡眠定时卡片
+            // 1) 顶部当前曲目上下文 + 柔底「+ 歌单」
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(if (sleepTimerActive) skin.accentGlow else skin.surface2)
-                    .border(
-                        1.dp,
-                        if (sleepTimerActive) skin.accent else Color.Transparent,
-                        RoundedCornerShape(14.dp)
-                    )
-                    .clickable {
-                        hapticTick(context)
-                        onOpenSleepTimer()
-                    }
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(CircleShape)
-                        .background(if (sleepTimerActive) skin.accentDim else skin.surface3),
-                    contentAlignment = Alignment.Center
-                ) {
-                    androidx.compose.material3.Icon(
-                        imageVector = SonanceIcons.Timer,
-                        contentDescription = null,
-                        tint = if (sleepTimerActive) skin.accent else skin.text,
-                        modifier = Modifier.size(20.dp)
+                if (song != null) {
+                    CoverArt(
+                        albumId = song.albumId,
+                        seed = song.title + song.artist,
+                        modifier = Modifier.size(42.dp),
+                        cornerRadius = 10.dp,
+                        sizePx = 128,
+                        sourceUri = song.uri,
+                        songId = song.id,
+                        coverKey = OnlineCover.keyOf(song.title, song.artist)
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = song.title,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = skin.text,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = song.artist,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = skin.textMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                } else {
+                    Text(
+                        text = "更多功能",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = skin.text,
+                        modifier = Modifier.weight(1f)
                     )
                 }
-                Spacer(Modifier.width(14.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        text = "睡眠定时",
-                        style = MaterialTheme.typography.bodyLarge,
-                        fontWeight = FontWeight.Medium,
-                        color = skin.text
-                    )
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        text = if (sleepTimerActive) "计时中 · 到点暂停并关闭应用" else "未开启 · 到点暂停并关闭应用",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (sleepTimerActive) skin.accent else skin.textMuted
-                    )
-                }
-                if (sleepTimerActive) {
+                if (onAddToPlaylist != null) {
+                    Spacer(Modifier.width(10.dp))
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(skin.accentDim)
-                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                            .clip(CircleShape)
+                            .background(tileBg)
+                            .clickable {
+                                hapticTick(context)
+                                onAddToPlaylist()
+                            }
+                            .padding(horizontal = 13.dp, vertical = 7.dp)
                     ) {
                         Text(
-                            text = "运行中",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = skin.accent
+                            text = "+ 歌单",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Medium,
+                            color = skin.text
                         )
                     }
                 }
             }
 
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(16.dp))
 
-            // 音效工作室卡片：底部音量条被设置隐藏时，音效入口收进这里
-            if (showEqualizerEntry) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(skin.surface2)
-                        .clickable {
+            // 2) 2×2 宽体流体状态磁贴（严格两列栅格，一眼看清实时音效名与各功能状态）
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (showEqualizerEntry) {
+                    FluidStatusTile(
+                        title = "音效工作室",
+                        status = activePresetLabel,
+                        icon = SonanceIcons.Equalizer,
+                        active = eqActive,
+                        bg = tileBg,
+                        activeBg = activeTileBg,
+                        modifier = Modifier.weight(1f),
+                        onClick = {
                             hapticTick(context)
                             onOpenEqualizer()
                         }
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(38.dp)
-                            .clip(CircleShape)
-                            .background(skin.surface3),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        androidx.compose.material3.Icon(
-                            imageVector = SonanceIcons.Equalizer,
-                            contentDescription = null,
-                            tint = skin.accent,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                    Spacer(Modifier.width(14.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            text = "音效工作室",
-                            style = MaterialTheme.typography.bodyLarge,
-                            fontWeight = FontWeight.Medium,
-                            color = skin.text
-                        )
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = "均衡器 · 预设音色 · DSP 音效",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = skin.textMuted
-                        )
-                    }
-                }
-                Spacer(Modifier.height(10.dp))
-            }
-
-            // 加入歌单卡片（调用方没提供回调时不显示）
-            if (onAddToPlaylist != null) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(skin.surface2)
-                        .clickable {
-                            hapticTick(context)
-                            onAddToPlaylist()
-                        }
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(38.dp)
-                            .clip(CircleShape)
-                            .background(skin.surface3),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        androidx.compose.material3.Icon(
-                            imageVector = SonanceIcons.Queue,
-                            contentDescription = null,
-                            tint = skin.text,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                    Spacer(Modifier.width(14.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            text = "添加到歌单",
-                            style = MaterialTheme.typography.bodyLarge,
-                            fontWeight = FontWeight.Medium,
-                            color = skin.text
-                        )
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = "把正在播放的歌收进自建歌单",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = skin.textMuted
-                        )
-                    }
-                }
-                Spacer(Modifier.height(10.dp))
-            }
-
-            // 无线投屏卡片
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(if (dlnaActive) skin.accentGlow else skin.surface2)
-                    .border(
-                        1.dp,
-                        if (dlnaActive) skin.accent else Color.Transparent,
-                        RoundedCornerShape(14.dp)
                     )
-                    .clickable {
+                }
+                FluidStatusTile(
+                    title = "睡眠定时",
+                    status = if (sleepTimerActive) "定时中" else "未开启",
+                    icon = SonanceIcons.Timer,
+                    active = sleepTimerActive,
+                    bg = tileBg,
+                    activeBg = activeTileBg,
+                    modifier = Modifier.weight(1f),
+                    onClick = {
                         hapticTick(context)
-                        onOpenDlna()
+                        onOpenSleepTimer()
                     }
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(CircleShape)
-                        .background(if (dlnaActive) skin.accentDim else skin.surface3),
-                    contentAlignment = Alignment.Center
-                ) {
-                    androidx.compose.material3.Icon(
-                        imageVector = SonanceIcons.Cast,
-                        contentDescription = null,
-                        tint = if (dlnaActive) skin.accent else skin.text,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-                Spacer(Modifier.width(14.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        text = "无线投屏",
-                        style = MaterialTheme.typography.bodyLarge,
-                        fontWeight = FontWeight.Medium,
-                        color = skin.text
-                    )
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        text = if (dlnaActive) "已连接 · DLNA 投屏中" else "未连接 · 投屏到音箱或电视",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (dlnaActive) skin.accent else skin.textMuted
-                    )
-                }
-                if (dlnaActive) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(skin.accentDim)
-                            .padding(horizontal = 8.dp, vertical = 3.dp)
-                    ) {
-                        Text(
-                            text = "已连接",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = skin.accent
-                        )
-                    }
-                }
+                )
             }
 
             Spacer(Modifier.height(10.dp))
 
-            // 桌面歌词卡片
-            val prefs = remember { com.sonance.player.data.Prefs(context) }
-            var desktopLyricsOn by remember { mutableStateOf(prefs.desktopLyricsEnabled) }
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(if (desktopLyricsOn) skin.accentGlow else skin.surface2)
-                    .border(
-                        1.dp,
-                        if (desktopLyricsOn) skin.accent else Color.Transparent,
-                        RoundedCornerShape(14.dp)
-                    )
-                    .clickable {
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                FluidStatusTile(
+                    title = "无线投屏",
+                    status = if (dlnaActive) "已连接设备" else "本机播放",
+                    icon = SonanceIcons.Cast,
+                    active = dlnaActive,
+                    bg = tileBg,
+                    activeBg = activeTileBg,
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        hapticTick(context)
+                        onOpenDlna()
+                    }
+                )
+                FluidStatusTile(
+                    title = "桌面歌词",
+                    status = if (desktopLyricsOn) "已开启" else "已关闭",
+                    icon = SonanceIcons.Lyrics,
+                    active = desktopLyricsOn,
+                    bg = tileBg,
+                    activeBg = activeTileBg,
+                    modifier = Modifier.weight(1f),
+                    onClick = {
                         hapticTick(context)
                         if (!DesktopLyricsManager.hasOverlayPermission(context)) {
                             Toast.makeText(context, "请授予山水有清音「悬浮窗」权限以开启桌面歌词", Toast.LENGTH_LONG).show()
@@ -3713,384 +3573,421 @@ private fun PlayerMoreActionsSheet(
                             DesktopLyricsManager.setEnabled(context, next)
                         }
                     }
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(CircleShape)
-                        .background(if (desktopLyricsOn) skin.accentDim else skin.surface3),
-                    contentAlignment = Alignment.Center
-                ) {
-                    androidx.compose.material3.Icon(
-                        imageVector = SonanceIcons.Lyrics,
-                        contentDescription = null,
-                        tint = if (desktopLyricsOn) skin.accent else skin.text,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-                Spacer(Modifier.width(14.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        text = "桌面歌词",
-                        style = MaterialTheme.typography.bodyLarge,
-                        fontWeight = FontWeight.Medium,
-                        color = skin.text
-                    )
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        text = if (desktopLyricsOn) "已开启 · 悬浮于多应用之上" else "未开启 · 悬浮逐行显示歌词",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (desktopLyricsOn) skin.accent else skin.textMuted
-                    )
-                }
-                if (desktopLyricsOn) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(skin.accentDim)
-                            .padding(horizontal = 8.dp, vertical = 3.dp)
-                    ) {
-                        Text(
-                            text = "已开启",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = skin.accent
-                        )
-                    }
-                }
+                )
             }
 
             Spacer(Modifier.height(10.dp))
 
-            // 封面晕染与黑胶效果入口（封面单击已改为零延迟切歌词）
+            // 2.5) USB 独占输出独立开关胶囊（与上方磁贴同风格无边框柔色底）
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(skin.surface2)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(if (usbExclusiveActive) activeTileBg else tileBg)
                     .clickable {
                         hapticTick(context)
-                        onOpenGlow()
+                        onToggleUsbExclusive(!usbExclusiveActive)
                     }
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .padding(horizontal = 14.dp, vertical = 11.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Box(
                     modifier = Modifier
-                        .size(38.dp)
+                        .size(34.dp)
                         .clip(CircleShape)
-                        .background(skin.surface3),
+                        .background(
+                            if (usbExclusiveActive) skin.accent.copy(alpha = 0.16f)
+                            else skin.surface3.copy(alpha = 0.72f)
+                        ),
                     contentAlignment = Alignment.Center
                 ) {
-                    androidx.compose.material3.Icon(
-                        imageVector = SonanceIcons.Layers,
-                        contentDescription = null,
-                        tint = skin.text,
-                        modifier = Modifier.size(20.dp)
-                    )
+                    val iconTint = if (usbExclusiveActive) skin.accent else skin.textDim
+                    androidx.compose.foundation.Canvas(modifier = Modifier.size(16.dp)) {
+                        val w = size.width
+                        val h = size.height
+                        val sw = 1.5.dp.toPx()
+                        drawLine(iconTint, Offset(w * 0.5f, h * 0.88f), Offset(w * 0.5f, h * 0.14f), sw, StrokeCap.Round)
+                        drawLine(iconTint, Offset(w * 0.5f, h * 0.12f), Offset(w * 0.34f, h * 0.30f), sw, StrokeCap.Round)
+                        drawLine(iconTint, Offset(w * 0.5f, h * 0.12f), Offset(w * 0.66f, h * 0.30f), sw, StrokeCap.Round)
+                        drawLine(iconTint, Offset(w * 0.5f, h * 0.66f), Offset(w * 0.22f, h * 0.46f), sw * 0.9f, StrokeCap.Round)
+                        drawCircle(iconTint, 1.6.dp.toPx(), Offset(w * 0.20f, h * 0.42f))
+                        drawLine(iconTint, Offset(w * 0.5f, h * 0.56f), Offset(w * 0.78f, h * 0.38f), sw * 0.9f, StrokeCap.Round)
+                        drawCircle(iconTint, 1.6.dp.toPx(), Offset(w * 0.80f, h * 0.34f))
+                        drawCircle(iconTint, 1.8.dp.toPx(), Offset(w * 0.5f, h * 0.86f))
+                    }
                 }
-                Spacer(Modifier.width(14.dp))
-                Column(Modifier.weight(1f)) {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "封面晕染与黑胶",
-                        style = MaterialTheme.typography.bodyLarge,
+                        text = "USB 独占输出",
+                        style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.Medium,
-                        color = skin.text
+                        color = if (usbExclusiveActive) skin.accent else skin.text
                     )
-                    Spacer(Modifier.height(2.dp))
                     Text(
-                        text = "调节背景晕染浓度、过渡方式与黑胶模式",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = skin.textMuted
+                        text = if (usbExclusiveActive) {
+                            usbOutputLabel ?: "已开启 · 直通外置 DAC"
+                        } else {
+                            "外置 DAC / 小尾巴硬件直驱独占"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (usbExclusiveActive) skin.accent.copy(alpha = 0.85f) else skin.textMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
+                Switch(
+                    checked = usbExclusiveActive,
+                    onCheckedChange = { checked ->
+                        hapticTick(context)
+                        onToggleUsbExclusive(checked)
+                    },
+                    colors = androidx.compose.material3.SwitchDefaults.colors(
+                        checkedThumbColor = Color.White,
+                        checkedTrackColor = skin.accent,
+                        uncheckedThumbColor = skin.textMuted,
+                        uncheckedTrackColor = skin.surface3,
+                        uncheckedBorderColor = Color.Transparent
+                    )
+                )
             }
 
-            // 切歌动效切换卡片：仅经典样式使用（封面墙样式自带实体黑胶封套切歌动效）
-            if (layoutStyle == PlayerLayoutStyle.CLASSIC) {
-                Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(12.dp))
 
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(skin.surface2)
-                        .padding(horizontal = 16.dp, vertical = 14.dp)
-                ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        modifier = Modifier
-                            .size(38.dp)
-                            .clip(CircleShape)
-                            .background(skin.surface3),
-                        contentAlignment = Alignment.Center
+            // 3) 界面与背景氛围模块舱（无硬描边、无重复、纤细主题色滑杆）
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(tileBg)
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                // 无框 3 分段：播放页样式
+                FluidSegmentedBar(
+                    options = PlayerLayoutStyle.entries.map { it.label },
+                    selectedIndex = PlayerLayoutStyle.entries.indexOf(layoutStyle),
+                    onSelect = { idx ->
+                        hapticTick(context)
+                        onLayoutStyleChange(PlayerLayoutStyle.entries[idx])
+                    }
+                )
+
+                // 封面墙专属：真实封面 / 艺术封面
+                if (layoutStyle == PlayerLayoutStyle.COVER_WALL) {
+                    FluidSegmentedBar(
+                        options = listOf("替代艺术封面", "歌曲真实封面"),
+                        selectedIndex = if (coverWallUseRealCover) 1 else 0,
+                        onSelect = { idx ->
+                            hapticTick(context)
+                            onCoverWallUseRealCoverChange(idx == 1)
+                        }
+                    )
+                }
+
+                // 背景氛围与纤细实时浓度滑杆（彻底替代 Material3 默认紫色大粗轨道）
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        androidx.compose.material3.Icon(
-                            imageVector = SonanceIcons.Waveform,
-                            contentDescription = null,
-                            tint = skin.accent,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                    Spacer(Modifier.width(14.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            text = "切歌动效",
-                            style = MaterialTheme.typography.bodyLarge,
-                            fontWeight = FontWeight.Medium,
-                            color = skin.text
-                        )
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = switchMotion.hint,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = skin.textMuted,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-                Spacer(Modifier.height(12.dp))
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    PlayerSwitchMotion.entries.chunked(2).forEach { rowItems ->
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            rowItems.forEach { option ->
-                                val selected = option == switchMotion
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(38.dp)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(if (selected) skin.accentGlow else skin.surface3)
-                                        .border(
-                                            width = 1.dp,
-                                            color = if (selected) skin.accent else Color.Transparent,
-                                            shape = RoundedCornerShape(10.dp)
-                                        )
-                                        .clickable {
-                                            hapticTick(context)
-                                            onSwitchMotionChange(option)
-                                        },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = option.label,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                        color = if (selected) skin.accent else skin.textDim,
-                                        maxLines = 1
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            } else if (layoutStyle == PlayerLayoutStyle.INK_SCROLL) {
-                Spacer(Modifier.height(10.dp))
-
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(skin.surface2)
-                        .padding(horizontal = 16.dp, vertical = 14.dp)
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                             modifier = Modifier
-                                .size(38.dp)
-                                .clip(CircleShape)
-                                .background(skin.surface3),
-                            contentAlignment = Alignment.Center
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable {
+                                    hapticTick(context)
+                                    val entries = GlowMode.entries
+                                    val next = entries[(entries.indexOf(glowMode) + 1) % entries.size]
+                                    onGlowModeChange(next)
+                                }
+                                .padding(vertical = 2.dp)
                         ) {
-                            androidx.compose.material3.Icon(
-                                imageVector = SonanceIcons.Waveform,
-                                contentDescription = null,
-                                tint = skin.accent,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                        Spacer(Modifier.width(14.dp))
-                        Column(Modifier.weight(1f)) {
                             Text(
-                                text = "宣纸诗画 · 切歌动效",
-                                style = MaterialTheme.typography.bodyLarge,
+                                text = "背景氛围",
+                                style = MaterialTheme.typography.bodySmall,
                                 fontWeight = FontWeight.Medium,
                                 color = skin.text
                             )
-                            Spacer(Modifier.height(2.dp))
-                            Text(
-                                text = inkSwitchMotion.hint,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = skin.textMuted,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                    Spacer(Modifier.height(12.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        InkSwitchMotion.entries.forEach { option ->
-                            val selected = option == inkSwitchMotion
                             Box(
                                 modifier = Modifier
-                                    .weight(1f)
-                                    .height(38.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(if (selected) skin.accentGlow else skin.surface3)
-                                    .border(
-                                        width = 1.dp,
-                                        color = if (selected) skin.accent else Color.Transparent,
-                                        shape = RoundedCornerShape(10.dp)
-                                    )
-                                    .clickable {
-                                        hapticTick(context)
-                                        onInkSwitchMotionChange(option)
-                                    },
-                                contentAlignment = Alignment.Center
+                                    .clip(CircleShape)
+                                    .background(skin.surface)
+                                    .padding(horizontal = 8.dp, vertical = 2.dp)
                             ) {
                                 Text(
-                                    text = option.label,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                    color = if (selected) skin.accent else skin.textDim,
-                                    maxLines = 1
+                                    text = glowMode.label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = skin.accent,
+                                    fontWeight = FontWeight.Medium
                                 )
                             }
                         }
+                        Text(
+                            text = "${(glowStrength * 100f).roundToInt()}%",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = skin.accent
+                        )
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Slider(
+                        value = glowStrength,
+                        onValueChange = onGlowStrengthChange,
+                        valueRange = Prefs.MIN_GLOW_STRENGTH..Prefs.MAX_GLOW_STRENGTH,
+                        colors = androidx.compose.material3.SliderDefaults.colors(
+                            thumbColor = skin.accent,
+                            activeTrackColor = skin.accent,
+                            inactiveTrackColor = skin.border.copy(alpha = 0.55f),
+                            activeTickColor = Color.Transparent,
+                            inactiveTickColor = Color.Transparent
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(28.dp)
+                    )
+                }
+
+                // 黑胶旋转封面开关
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            hapticTick(context)
+                            onVinylModeChange(!vinylMode)
+                        },
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "黑胶旋转封面",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium,
+                        color = skin.text
+                    )
+                    Switch(
+                        checked = vinylMode,
+                        onCheckedChange = {
+                            hapticTick(context)
+                            onVinylModeChange(it)
+                        },
+                        colors = androidx.compose.material3.SwitchDefaults.colors(
+                            checkedThumbColor = skin.onAccent,
+                            checkedTrackColor = skin.accent,
+                            uncheckedThumbColor = skin.surface,
+                            uncheckedTrackColor = skin.border.copy(alpha = 0.7f),
+                            uncheckedBorderColor = Color.Transparent
+                        )
+                    )
+                }
+
+                // 折叠微调：切歌动效与更多方向（默认收起，保持首屏高度极度克制）
+                if (layoutStyle == PlayerLayoutStyle.CLASSIC || layoutStyle == PlayerLayoutStyle.INK_SCROLL) {
+                    val currentMotionLabel = if (layoutStyle == PlayerLayoutStyle.CLASSIC) {
+                        switchMotion.label
+                    } else {
+                        inkSwitchMotion.label
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable {
+                                hapticTick(context)
+                                expandMotionAndDir = !expandMotionAndDir
+                            }
+                            .padding(vertical = 2.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "切歌动效与氛围方向",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = skin.textMuted
+                        )
+                        Text(
+                            text = if (expandMotionAndDir) "收起" else "$currentMotionLabel · 展开",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = skin.accent,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                    if (expandMotionAndDir) {
+                        if (layoutStyle == PlayerLayoutStyle.CLASSIC) {
+                            FluidSegmentedBar(
+                                options = PlayerSwitchMotion.entries.map { it.label },
+                                selectedIndex = PlayerSwitchMotion.entries.indexOf(switchMotion),
+                                onSelect = { idx ->
+                                    hapticTick(context)
+                                    onSwitchMotionChange(PlayerSwitchMotion.entries[idx])
+                                }
+                            )
+                        } else {
+                            FluidSegmentedBar(
+                                options = InkSwitchMotion.entries.map { it.label },
+                                selectedIndex = InkSwitchMotion.entries.indexOf(inkSwitchMotion),
+                                onSelect = { idx ->
+                                    hapticTick(context)
+                                    onInkSwitchMotionChange(InkSwitchMotion.entries[idx])
+                                }
+                            )
+                        }
+                        FluidSegmentedBar(
+                            options = GlowMode.entries.map { it.label },
+                            selectedIndex = GlowMode.entries.indexOf(glowMode),
+                            onSelect = { idx ->
+                                hapticTick(context)
+                                onGlowModeChange(GlowMode.entries[idx])
+                            }
+                        )
                     }
                 }
             }
 
             Spacer(Modifier.height(10.dp))
 
-            // 播放主界面样式切换卡片：经典样式 vs 封面墙样式（含真实封面切换）
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(skin.surface2)
-                    .padding(horizontal = 16.dp, vertical = 14.dp)
+            // 4) 底部 2 列等宽极简操作键（严格对齐上方 2×2 栅格，零硬描边）
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(tileBg)
+                        .clickable {
+                            hapticTick(context)
+                            onOpenCover()
+                        }
+                        .padding(vertical = 11.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "更换封面",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Medium,
+                        color = skin.textDim
+                    )
+                }
+                if (onOpenArtist != null) {
                     Box(
                         modifier = Modifier
-                            .size(38.dp)
-                            .clip(CircleShape)
-                            .background(skin.surface3),
+                            .weight(1f)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(tileBg)
+                            .clickable {
+                                hapticTick(context)
+                                onOpenArtist()
+                            }
+                            .padding(vertical = 11.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        androidx.compose.material3.Icon(
-                            imageVector = SonanceIcons.Album,
-                            contentDescription = null,
-                            tint = skin.accent,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                    Spacer(Modifier.width(14.dp))
-                    Column(Modifier.weight(1f)) {
                         Text(
-                            text = "播放页样式",
-                            style = MaterialTheme.typography.bodyLarge,
+                            text = "查看歌手",
+                            style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Medium,
-                            color = skin.text
-                        )
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = layoutStyle.hint,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = skin.textMuted,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            color = skin.textDim
                         )
                     }
                 }
-                Spacer(Modifier.height(12.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    PlayerLayoutStyle.entries.forEach { option ->
-                        val selected = option == layoutStyle
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(38.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (selected) skin.accentGlow else skin.surface3)
-                                .border(
-                                    width = 1.dp,
-                                    color = if (selected) skin.accent else Color.Transparent,
-                                    shape = RoundedCornerShape(10.dp)
-                                )
-                                .clickable {
-                                    hapticTick(context)
-                                    onLayoutStyleChange(option)
-                                },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = option.label,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                color = if (selected) skin.accent else skin.textDim,
-                                maxLines = 1
-                            )
-                        }
-                    }
-                }
-                if (layoutStyle == PlayerLayoutStyle.COVER_WALL) {
-                    Spacer(Modifier.height(10.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        val coverOptions = listOf(
-                            false to "替代艺术封面",
-                            true to "歌曲真实封面"
-                        )
-                        coverOptions.forEach { (useReal, label) ->
-                            val selected = coverWallUseRealCover == useReal
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(34.dp)
-                                    .clip(RoundedCornerShape(9.dp))
-                                    .background(if (selected) skin.accentGlow else skin.surface3)
-                                    .border(
-                                        width = 1.dp,
-                                        color = if (selected) skin.accent else Color.Transparent,
-                                        shape = RoundedCornerShape(9.dp)
-                                    )
-                                    .clickable {
-                                        hapticTick(context)
-                                        onCoverWallUseRealCoverChange(useReal)
-                                    },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = label,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                    color = if (selected) skin.accent else skin.textDim,
-                                    maxLines = 1
-                                )
-                            }
-                        }
-                    }
-                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FluidStatusTile(
+    title: String,
+    status: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    active: Boolean,
+    bg: Color,
+    activeBg: Color,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val skin = LocalSkin.current
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(16.dp))
+            .background(if (active) activeBg else bg)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .clip(CircleShape)
+                .background(if (active) skin.accent else skin.surface),
+            contentAlignment = Alignment.Center
+        ) {
+            androidx.compose.material3.Icon(
+                imageVector = icon,
+                contentDescription = title,
+                tint = if (active) skin.onAccent else skin.text,
+                modifier = Modifier.size(17.dp)
+            )
+        }
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = skin.text,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(Modifier.height(1.dp))
+            Text(
+                text = status,
+                style = MaterialTheme.typography.labelSmall,
+                color = if (active) skin.accent else skin.textMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun FluidSegmentedBar(
+    options: List<String>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit
+) {
+    val skin = LocalSkin.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(skin.surface.copy(alpha = 0.65f))
+            .padding(3.dp),
+        horizontalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        options.forEachIndexed { idx, label ->
+            val selected = idx == selectedIndex
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(if (selected) skin.surface else Color.Transparent)
+                    .clickable { onSelect(idx) }
+                    .padding(vertical = 7.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                    color = if (selected) skin.accent else skin.textDim,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     }
@@ -4809,16 +4706,30 @@ private fun PlayerPage(
                                         onOpenCover = onOpenCover,
                                         onCoverTap = { onTabletModeChange(TabletLandscapeDisplayMode.COVER_ONLY) }
                                     )
-                                    if (hiResBadgeAlpha > 0.001f) {
-                                        HiResGoldBadge(
-                                            badgeSize = hiResBadgeSize,
+                                    val usbBadge = LocalUsbExclusiveBadge.current
+                                    if (hiResBadgeAlpha > 0.001f || (usbBadge.active && !lyricsExpanded)) {
+                                        Row(
                                             modifier = Modifier
                                                 .align(Alignment.BottomEnd)
                                                 .graphicsLayer {
-                                                    alpha = hiResBadgeAlpha
                                                     translationX = badgeTotalPx + badgeGapPx
-                                                }
-                                        )
+                                                },
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            if (usbBadge.active && !lyricsExpanded) {
+                                                UsbExclusiveDacBadge(
+                                                    badgeSize = hiResBadgeSize,
+                                                    onClick = usbBadge.onClick
+                                                )
+                                            }
+                                            if (hiResBadgeAlpha > 0.001f) {
+                                                HiResGoldBadge(
+                                                    badgeSize = hiResBadgeSize,
+                                                    modifier = Modifier.graphicsLayer { alpha = hiResBadgeAlpha }
+                                                )
+                                            }
+                                        }
                                     }
                                 }
 
@@ -4972,16 +4883,30 @@ private fun PlayerPage(
                                         onOpenCover = onOpenCover,
                                         onCoverTap = { onTabletModeChange(TabletLandscapeDisplayMode.BOTH) }
                                     )
-                                    if (hiResBadgeAlpha > 0.001f) {
-                                        HiResGoldBadge(
-                                            badgeSize = hiResBadgeSize,
+                                    val usbBadge = LocalUsbExclusiveBadge.current
+                                    if (hiResBadgeAlpha > 0.001f || (usbBadge.active && !lyricsExpanded)) {
+                                        Row(
                                             modifier = Modifier
                                                 .align(Alignment.BottomEnd)
                                                 .graphicsLayer {
-                                                    alpha = hiResBadgeAlpha
                                                     translationX = badgeTotalPx + badgeGapPx
-                                                }
-                                        )
+                                                },
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            if (usbBadge.active && !lyricsExpanded) {
+                                                UsbExclusiveDacBadge(
+                                                    badgeSize = hiResBadgeSize,
+                                                    onClick = usbBadge.onClick
+                                                )
+                                            }
+                                            if (hiResBadgeAlpha > 0.001f) {
+                                                HiResGoldBadge(
+                                                    badgeSize = hiResBadgeSize,
+                                                    modifier = Modifier.graphicsLayer { alpha = hiResBadgeAlpha }
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -5128,6 +5053,13 @@ private fun PlayerPage(
                                         color = skin.textDim,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                val usbBadge = LocalUsbExclusiveBadge.current
+                                if (usbBadge.active) {
+                                    UsbExclusiveDacBadge(
+                                        badgeSize = hiResBadgeSize,
+                                        onClick = usbBadge.onClick
                                     )
                                 }
                                 if (hiResBadgeAlpha > 0.001f) {
@@ -5345,18 +5277,30 @@ private fun PlayerPage(
                         }
                     }
                     // 横屏 / 宽屏模式：放在封面右下角内侧，避免被宽封面或左栏边界裁切遮挡
-                    if (hiResBadgeAlpha > 0.001f) {
+                    val usbBadgeWide = LocalUsbExclusiveBadge.current
+                    if (hiResBadgeAlpha > 0.001f || (usbBadgeWide.active && !lyricsExpanded)) {
                         Box(Modifier.size(landscapeSide)) {
-                            HiResGoldBadge(
-                                badgeSize = hiResBadgeSize,
+                            Row(
                                 modifier = Modifier
                                     .align(Alignment.BottomEnd)
                                     .padding(10.dp)
-                                    .graphicsLayer {
-                                        alpha = hiResBadgeAlpha
-                                        translationY = -COVER_LIFT_PX
-                                    }
-                            )
+                                    .graphicsLayer { translationY = -COVER_LIFT_PX },
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                if (usbBadgeWide.active && !lyricsExpanded) {
+                                    UsbExclusiveDacBadge(
+                                        badgeSize = hiResBadgeSize,
+                                        onClick = usbBadgeWide.onClick
+                                    )
+                                }
+                                if (hiResBadgeAlpha > 0.001f) {
+                                    HiResGoldBadge(
+                                        badgeSize = hiResBadgeSize,
+                                        modifier = Modifier.graphicsLayer { alpha = hiResBadgeAlpha }
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -5567,8 +5511,10 @@ private fun PlayerPage(
                     val portraitDensity = LocalDensity.current
                     val coverSidePx = with(portraitDensity) { portraitSide.toPx() }
                     var inlineLyricsHeightPx by remember { mutableIntStateOf(0) }
-                    // 手机竖屏：放在封面外右下角正下方；平板 / 横向容器且右侧余量充足时：移动到封面右边靠底部
-                    if (hiResBadgeAlpha > 0.001f) {
+                    // 手机竖屏：放在封面外右下角正下方（USB 独占徽标位于小金标左侧）；平板 / 横向容器且右侧余量充足时：移动到封面右边靠底部
+                    val usbBadgePortrait = LocalUsbExclusiveBadge.current
+                    val showUsbPortrait = usbBadgePortrait.active && !lyricsExpanded
+                    if (hiResBadgeAlpha > 0.001f || showUsbPortrait) {
                         val gapPx = with(portraitDensity) { 10.dp.toPx() }
                         val badgeTotalPx = with(portraitDensity) { hiResBadgeTotalDp(hiResBadgeSize).toPx() }
                         val bottomMarginPx = with(portraitDensity) { 2.dp.toPx() }
@@ -5578,15 +5524,13 @@ private fun PlayerPage(
                                 .width(portraitSide)
                                 .fillMaxHeight()
                         ) {
-                            HiResGoldBadge(
-                                badgeSize = hiResBadgeSize,
+                            Row(
                                 modifier = Modifier
                                     .align(Alignment.TopEnd)
                                     .graphicsLayer {
                                         if (portraitAreaHeightPx <= 0) {
                                             alpha = 0f
                                         } else {
-                                            alpha = hiResBadgeAlpha
                                             val h = portraitAreaHeightPx.toFloat()
                                             val w = portraitAreaWidthPx.toFloat()
                                             val side = minOf(coverSidePx, h)
@@ -5603,8 +5547,23 @@ private fun PlayerPage(
                                                 translationY = (coverBottomY + gapPx).coerceIn(0f, maxY)
                                             }
                                         }
-                                    }
-                            )
+                                    },
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                if (showUsbPortrait) {
+                                    UsbExclusiveDacBadge(
+                                        badgeSize = hiResBadgeSize,
+                                        onClick = usbBadgePortrait.onClick
+                                    )
+                                }
+                                if (hiResBadgeAlpha > 0.001f) {
+                                    HiResGoldBadge(
+                                        badgeSize = hiResBadgeSize,
+                                        modifier = Modifier.graphicsLayer { alpha = hiResBadgeAlpha }
+                                    )
+                                }
+                            }
                         }
                     }
                     val pageSkin = LocalSkin.current

@@ -152,8 +152,9 @@ internal class PlaybackAudioFocusManager(
 
     /**
      * USB 真全局独占（海贝模式）：
-     * 开启后持续锁定 USB DAC 独占输出，忽略外部应用抢占音频焦点（AUDIOFOCUS_LOSS / TRANSIENT / CAN_DUCK），
-     * 打开其他应用播放音视频既不暂停当前音乐也不压低音量，由底层 BIT_PERFECT 独占通道锁定 USB DAC。
+     * 外置 USB DAC 物理独立于手机扬声器/系统混音器。
+     * 开启后立即归还且不再申请系统 AUDIOFOCUS_GAIN，并忽略所有外部焦点抢占/闪避事件，
+     * 确保清音在后台持续独占输出 USB DAC，同时抖音/视频/游戏等其他应用在手机外放独立发声，互不暂停。
      */
     fun setUsbExclusiveActive(active: Boolean) {
         if (usbExclusiveActive == active) return
@@ -162,14 +163,7 @@ internal class PlaybackAudioFocusManager(
             resumeOnFocusGain = false
             clearDuck()
             cancelIdleRelease()
-            if (!released &&
-                host.playWhenReady &&
-                host.playbackState != Player.STATE_IDLE &&
-                host.playbackState != Player.STATE_ENDED &&
-                !host.isGapHolding
-            ) {
-                ensureFocusForPlayback()
-            }
+            abandonFocusIfHeld()
         } else {
             if (allowMixWithOthers) {
                 resumeOnFocusGain = false
@@ -191,7 +185,7 @@ internal class PlaybackAudioFocusManager(
         if (playWhenReady) {
             cancelIdleRelease()
             resumeOnFocusGain = false
-            if ((usbExclusiveActive || !allowMixWithOthers) &&
+            if (!usbExclusiveActive && !allowMixWithOthers &&
                 host.playbackState != Player.STATE_IDLE &&
                 host.playbackState != Player.STATE_ENDED
             ) {
@@ -219,7 +213,7 @@ internal class PlaybackAudioFocusManager(
             abandonFocusIfHeld()
             return
         }
-        if (host.playWhenReady && (usbExclusiveActive || !allowMixWithOthers)) {
+        if (host.playWhenReady && !usbExclusiveActive && !allowMixWithOthers) {
             cancelIdleRelease()
             ensureFocusForPlayback()
         } else if (!host.playWhenReady && !resumeOnFocusGain && !host.isGapHolding) {

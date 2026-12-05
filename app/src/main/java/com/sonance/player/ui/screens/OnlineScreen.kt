@@ -450,7 +450,8 @@ private fun SingleSearchBody(
                         saved = vm.playlistDownloadSaved,
                         skipped = vm.playlistDownloadSkipped,
                         failed = vm.playlistDownloadFailed,
-                        onCancel = { vm.cancelPlaylistDownload() }
+                        onCancel = { vm.cancelPlaylistDownload() },
+                        onOpenDetail = { vm.openDownloadManager() }
                     )
                 }
 

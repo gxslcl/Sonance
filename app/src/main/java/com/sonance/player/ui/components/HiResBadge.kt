@@ -3,12 +3,15 @@ package com.sonance.player.ui.components
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -17,6 +20,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -25,10 +29,14 @@ import java.util.Locale
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -317,6 +325,159 @@ fun rememberHiResBadgeVisible(song: Song, streamQuality: String?): Boolean {
         localShow = HiResQuality.peekLocalBadge(song) ?: HiResQuality.probeLocalBadge(context, song)
     }
     return localShow
+}
+
+/** 播放页 USB 独占徽标状态，通过 CompositionLocal 供经典 / 封面墙 / 宣纸诗画三套布局统一放置在小金标左侧。 */
+@Immutable
+data class UsbExclusiveBadgeState(
+    val active: Boolean = false,
+    val onClick: () -> Unit = {}
+)
+
+val LocalUsbExclusiveBadge = compositionLocalOf { UsbExclusiveBadgeState() }
+
+/**
+ * 精致黑曜钛金「USB · DAC」硬件独占印章：
+ * 与 [HiResGoldBadge] 同高（`hiResBadgeTotalDp(badgeSize)`）、同暗色外衬框与香槟金拉丝细边，
+ * 放置在小金标左侧组成对称的发烧友双联徽章。
+ */
+@Composable
+fun UsbExclusiveDacBadge(
+    badgeSize: HiResBadgeSize = HiResBadgeSize.MEDIUM,
+    onClick: (() -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
+    val fontScale = LocalDensity.current.fontScale.coerceAtLeast(0.8f)
+    val scale = badgeSize.badgeDp / 24f
+    val outerShape = RoundedCornerShape((4.5f * scale).dp)
+    val innerShape = RoundedCornerShape((3f * scale).dp)
+    val clickMod = if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier
+
+    Box(
+        modifier = modifier
+            .clip(outerShape)
+            .background(Color(0xFF100B0F).copy(alpha = 0.48f))
+            .then(clickMod)
+            .padding((2f * scale).dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .height((24f * scale).dp)
+                .clip(innerShape)
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(Color(0xFF2B2428), Color(0xFF181316), Color(0xFF120E10))
+                    )
+                )
+                .border(
+                    width = (0.8f * scale).dp,
+                    brush = Brush.linearGradient(
+                        colors = listOf(Color(0xFFFFF1B0), Color(0xFFF0B828), Color(0xFF9C6D14))
+                    ),
+                    shape = innerShape
+                )
+                .padding(horizontal = (4.8f * scale).dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy((3.5f * scale).dp)
+        ) {
+            // 精致香槟金 USB-IF 三叉戟徽记（底部圆点 + 锐角箭头 + 左圆节点 + 右方节点）
+            Canvas(modifier = Modifier.size((11.5f * scale).dp)) {
+                val w = size.width
+                val h = size.height
+                val goldBrush = Brush.verticalGradient(
+                    colors = listOf(Color(0xFFFFF5BC), Color(0xFFF6C030), Color(0xFFD29312))
+                )
+                val sw = (1.1f * scale).dp.toPx()
+
+                // 主轴
+                drawLine(
+                    brush = goldBrush,
+                    start = Offset(w * 0.5f, h * 0.86f),
+                    end = Offset(w * 0.5f, h * 0.16f),
+                    strokeWidth = sw,
+                    cap = StrokeCap.Round
+                )
+                // 顶部实心三角箭头
+                val arrow = Path().apply {
+                    moveTo(w * 0.5f, h * 0.04f)
+                    lineTo(w * 0.34f, h * 0.24f)
+                    lineTo(w * 0.66f, h * 0.24f)
+                    close()
+                }
+                drawPath(arrow, brush = goldBrush)
+
+                // 左弧分支 + 圆节点
+                val leftBranch = Path().apply {
+                    moveTo(w * 0.5f, h * 0.68f)
+                    quadraticTo(w * 0.20f, h * 0.60f, w * 0.20f, h * 0.42f)
+                }
+                drawPath(
+                    path = leftBranch,
+                    brush = goldBrush,
+                    style = Stroke(width = sw * 0.85f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                )
+                drawCircle(
+                    brush = goldBrush,
+                    radius = w * 0.11f,
+                    center = Offset(w * 0.20f, h * 0.39f)
+                )
+
+                // 右弧分支 + 精雕小方节点
+                val rightBranch = Path().apply {
+                    moveTo(w * 0.5f, h * 0.56f)
+                    quadraticTo(w * 0.80f, h * 0.50f, w * 0.80f, h * 0.34f)
+                }
+                drawPath(
+                    path = rightBranch,
+                    brush = goldBrush,
+                    style = Stroke(width = sw * 0.85f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                )
+                val sq = w * 0.19f
+                drawRoundRect(
+                    brush = goldBrush,
+                    topLeft = Offset(w * 0.80f - sq / 2f, h * 0.31f - sq / 2f),
+                    size = Size(sq, sq),
+                    cornerRadius = CornerRadius(sq * 0.22f, sq * 0.22f)
+                )
+
+                // 底部原点
+                drawCircle(
+                    brush = goldBrush,
+                    radius = w * 0.13f,
+                    center = Offset(w * 0.5f, h * 0.86f)
+                )
+            }
+
+            Column(
+                modifier = Modifier.fillMaxHeight(),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.Start
+            ) {
+                Text(
+                    text = "USB",
+                    color = Color(0xFFFFEC9E),
+                    fontSize = (6.4f * scale / fontScale).sp,
+                    lineHeight = (6.8f * scale / fontScale).sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontFamily = FontFamily.SansSerif,
+                    letterSpacing = (0.3f * scale).sp,
+                    maxLines = 1,
+                    softWrap = false
+                )
+                Text(
+                    text = "DAC",
+                    color = Color(0xFFDDA72E),
+                    fontSize = (4.5f * scale / fontScale).sp,
+                    lineHeight = (5.0f * scale / fontScale).sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.SansSerif,
+                    letterSpacing = (0.5f * scale).sp,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+        }
+    }
 }
 
 /** 返回小金标含外底衬框在内的总占高，供播放页精确对齐封面外右下角位置。 */

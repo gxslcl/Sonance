@@ -169,9 +169,11 @@
                     android:layout_height="wrap_content"
                     android:fontFeatureSettings="tnum"
                     android:includeFontPadding="false"
+                    android:maxLines="1"
+                    android:singleLine="true"
                     android:text="@string/widget_time_zero"
                     android:textColor="#ABFFFFFF"
-                    android:textSize="9.5sp" />
+                    android:textSize="9.5dp" />
 
                 <ImageView
                     android:id="@+id/widget_progress"
@@ -189,8 +191,10 @@
                     android:layout_height="wrap_content"
                     android:fontFeatureSettings="tnum"
                     android:includeFontPadding="false"
+                    android:maxLines="1"
+                    android:singleLine="true"
                     android:textColor="#ABFFFFFF"
-                    android:textSize="9.5sp" />
+                    android:textSize="9.5dp" />
             </LinearLayout>
 
             <LinearLayout
@@ -264,14 +268,17 @@
 
                 <TextView
                     android:id="@id/widget_hq_badge"
-                    android:layout_width="22dp"
+                    android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
+                    android:minWidth="22dp"
                     android:fontFamily="sans-serif-medium"
                     android:gravity="center"
                     android:includeFontPadding="false"
+                    android:maxLines="1"
+                    android:singleLine="true"
                     android:text="HQ"
                     android:textColor="#6EFFFFFF"
-                    android:textSize="9sp" />
+                    android:textSize="9dp" />
             </LinearLayout>
         </LinearLayout>
     </LinearLayout>
