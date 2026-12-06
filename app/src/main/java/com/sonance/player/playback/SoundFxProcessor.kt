@@ -155,6 +155,7 @@ internal class SoundChainDsp(private val sampleRate: Int, private val channels: 
     private var lastGains: FloatArray? = null
     private var lastBassShelf = 0f
     private var lastTrebleShelf = 0f
+    private var lastPeqBands: List<PeqBand> = emptyList()
     private var eqBoostDb = 0f
 
     val needsProcessing: Boolean
@@ -167,17 +168,19 @@ internal class SoundChainDsp(private val sampleRate: Int, private val channels: 
         }
         val params = fx.clamp()
         activeMix.setTarget(if (gains.any { it != 0f } || !params.isNeutral) 1f else 0f, rampFrames)
-        eq.setTarget(gains, params.bassBoostDb, params.trebleBoostDb)
-        // 前置增益与 Tone 宽搁架在进入后级效果前已融入前端滤波与电平，避免重复计数。
-        this.fx.setTarget(params.copy(preampDb = 0f, bassBoostDb = 0f, trebleBoostDb = 0f))
+        eq.setTarget(gains, params.bassBoostDb, params.trebleBoostDb, params.peqBands)
+        // 前置增益、Tone 宽搁架与 PEQ 校准层在进入后级效果前已融入前端滤波与电平，避免重复计数。
+        this.fx.setTarget(params.copy(preampDb = 0f, bassBoostDb = 0f, trebleBoostDb = 0f, peqBands = emptyList()))
         if (lastGains?.contentEquals(gains) != true ||
             lastBassShelf != params.bassBoostDb ||
-            lastTrebleShelf != params.trebleBoostDb
+            lastTrebleShelf != params.trebleBoostDb ||
+            lastPeqBands != params.peqBands
         ) {
-            eqBoostDb = EqResponse(gains, sampleRate, params.bassBoostDb, params.trebleBoostDb).maxBoostDb()
+            eqBoostDb = EqResponse(gains, sampleRate, params.bassBoostDb, params.trebleBoostDb, params.peqBands).maxBoostDb()
             lastGains = gains.copyOf()
             lastBassShelf = params.bassBoostDb
             lastTrebleShelf = params.trebleBoostDb
+            lastPeqBands = params.peqBands
         }
         val effectBudget = effectPreampBudgetDb(params, channels)
         val boost = eqBoostDb + effectBudget
@@ -247,6 +250,7 @@ internal class SoundChainDsp(private val sampleRate: Int, private val channels: 
         lastGains = null
         lastBassShelf = 0f
         lastTrebleShelf = 0f
+        lastPeqBands = emptyList()
         eqBoostDb = 0f
     }
 }
@@ -268,19 +272,23 @@ private class SmoothedEqualizer(
     private var incomingTrebleShelf = 0f
     private var desiredBassShelf = 0f
     private var desiredTrebleShelf = 0f
+    private var currentPeq: List<PeqBand> = emptyList()
+    private var incomingPeq: List<PeqBand> = emptyList()
+    private var desiredPeq: List<PeqBand> = emptyList()
     private var currentFlat = true
     private var incomingFlat = true
     private var remaining = 0
 
     init {
-        current.design(EQ_CENTER_FREQS, currentGains, sampleRate, 0f, 0f)
-        incoming.design(EQ_CENTER_FREQS, incomingGains, sampleRate, 0f, 0f)
+        current.design(EQ_CENTER_FREQS, currentGains, sampleRate, 0f, 0f, emptyList())
+        incoming.design(EQ_CENTER_FREQS, incomingGains, sampleRate, 0f, 0f, emptyList())
     }
 
     val isNeutral: Boolean
         get() = remaining == 0 && currentFlat &&
             desiredGains.all { it == 0f } &&
-            desiredBassShelf == 0f && desiredTrebleShelf == 0f
+            desiredBassShelf == 0f && desiredTrebleShelf == 0f &&
+            desiredPeq.none { abs(it.gainDb) >= 1e-3f }
 
     val isSteady: Boolean
         get() = remaining == 0
@@ -289,19 +297,27 @@ private class SmoothedEqualizer(
         if (!currentFlat) current.process(buf, frames)
     }
 
-    fun setTarget(gains: FloatArray, bassShelfDb: Float = 0f, trebleShelfDb: Float = 0f) {
+    fun setTarget(
+        gains: FloatArray,
+        bassShelfDb: Float = 0f,
+        trebleShelfDb: Float = 0f,
+        peqBands: List<PeqBand> = emptyList()
+    ) {
         if (desiredGains.contentEquals(gains) &&
             desiredBassShelf == bassShelfDb &&
-            desiredTrebleShelf == trebleShelfDb
+            desiredTrebleShelf == trebleShelfDb &&
+            desiredPeq == peqBands
         ) return
         desiredGains = gains.copyOf()
         desiredBassShelf = bassShelfDb
         desiredTrebleShelf = trebleShelfDb
+        desiredPeq = peqBands
         // 按住/松开 A-B 时允许正在进行的渐变原路返回，而不是先走到终点再折返。
         if (remaining > 0 &&
             desiredGains.contentEquals(currentGains) &&
             desiredBassShelf == currentBassShelf &&
-            desiredTrebleShelf == currentTrebleShelf
+            desiredTrebleShelf == currentTrebleShelf &&
+            desiredPeq == currentPeq
         ) {
             if (remaining == rampFrames) {
                 remaining = 0
@@ -318,6 +334,9 @@ private class SmoothedEqualizer(
                 val oldTreble = currentTrebleShelf
                 currentTrebleShelf = incomingTrebleShelf
                 incomingTrebleShelf = oldTreble
+                val oldPeq = currentPeq
+                currentPeq = incomingPeq
+                incomingPeq = oldPeq
                 val oldFlat = currentFlat
                 currentFlat = incomingFlat
                 incomingFlat = oldFlat
@@ -330,15 +349,18 @@ private class SmoothedEqualizer(
     private fun startIfNeeded() {
         if (currentGains.contentEquals(desiredGains) &&
             currentBassShelf == desiredBassShelf &&
-            currentTrebleShelf == desiredTrebleShelf
+            currentTrebleShelf == desiredTrebleShelf &&
+            currentPeq == desiredPeq
         ) return
         incomingGains = desiredGains.copyOf()
         incomingBassShelf = desiredBassShelf
         incomingTrebleShelf = desiredTrebleShelf
+        incomingPeq = desiredPeq
         incomingFlat = incomingGains.all { it == 0f } &&
-            incomingBassShelf == 0f && incomingTrebleShelf == 0f
+            incomingBassShelf == 0f && incomingTrebleShelf == 0f &&
+            incomingPeq.none { abs(it.gainDb) >= 1e-3f }
         incoming.reset()
-        incoming.design(EQ_CENTER_FREQS, incomingGains, sampleRate, incomingBassShelf, incomingTrebleShelf)
+        incoming.design(EQ_CENTER_FREQS, incomingGains, sampleRate, incomingBassShelf, incomingTrebleShelf, incomingPeq)
         remaining = rampFrames
     }
 
@@ -364,6 +386,7 @@ private class SmoothedEqualizer(
             currentGains = incomingGains
             currentBassShelf = incomingBassShelf
             currentTrebleShelf = incomingTrebleShelf
+            currentPeq = incomingPeq
             currentFlat = incomingFlat
             startIfNeeded() // 拖动期间只追最新目标，不堆积过期曲线
         }
@@ -381,6 +404,9 @@ private class SmoothedEqualizer(
         incomingTrebleShelf = 0f
         desiredBassShelf = 0f
         desiredTrebleShelf = 0f
+        currentPeq = emptyList()
+        incomingPeq = emptyList()
+        desiredPeq = emptyList()
         currentFlat = true
         incomingFlat = true
         current.design(EQ_CENTER_FREQS, currentGains, sampleRate, 0f, 0f)

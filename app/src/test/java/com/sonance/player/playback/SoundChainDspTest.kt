@@ -24,7 +24,7 @@ class SoundChainDspTest {
         assertTrue(SoundPresets.OFF.fx.isNeutral)
         assertTrue(SoundPresets.OFF.eqDb.all { it == 0f })
         SoundPresets.ALL.filter { it.id != SoundPresets.OFF.id }.forEach { preset ->
-            val response = EqResponse(preset.eqDb, sr, preset.fx.bassBoostDb, preset.fx.trebleBoostDb)
+            val response = EqResponse(preset.eqDb, sr, preset.fx.bassBoostDb, preset.fx.trebleBoostDb, preset.fx.peqBands)
             val auto = eqAutoPreampDb(response.maxBoostDb() + effectPreampBudgetDb(preset.fx, 2))
             // 旧版每个预设都被前置增益整体压低 2~3 dB，用户点下去只听到"变小"。
             fun net(hz: Double) = response.dbAt(hz) + auto
@@ -32,8 +32,8 @@ class SoundChainDspTest {
                 "${preset.id} 中频比原声小了 ${-net(1000.0)} dB，预设不该靠变小声来表达音色",
                 net(1000.0) > -2f
             )
-            val maxSwing = listOf(62.0, 250.0, 1000.0, 3000.0, 8000.0).maxOf { net(it) } -
-                listOf(62.0, 250.0, 1000.0, 3000.0, 8000.0).minOf { net(it) }
+            val maxSwing = listOf(38.0, 62.0, 250.0, 1000.0, 3000.0, 5780.0, 8000.0).maxOf { net(it) } -
+                listOf(38.0, 62.0, 250.0, 1000.0, 3000.0, 5780.0, 8000.0).minOf { net(it) }
             if (preset.category == SoundPresetCategory.SPACE) {
                 // 空间档的性格来自混响与宽度，EQ 本来就该近乎平直
                 assertTrue("${preset.id} 空间档必须真的加混响", preset.fx.reverbWet > 0.05f)
@@ -48,7 +48,7 @@ class SoundChainDspTest {
     @Test
     fun `each preset is voiced in the direction its name promises`() {
         fun net(preset: SoundPreset, hz: Double): Float {
-            val response = EqResponse(preset.eqDb, sr, preset.fx.bassBoostDb, preset.fx.trebleBoostDb)
+            val response = EqResponse(preset.eqDb, sr, preset.fx.bassBoostDb, preset.fx.trebleBoostDb, preset.fx.peqBands)
             return response.dbAt(hz) + eqAutoPreampDb(response.maxBoostDb() + effectPreampBudgetDb(preset.fx, 2))
         }
         // 极致 Hi-Fi 完全保持原始参考调音不动
@@ -73,6 +73,15 @@ class SoundChainDspTest {
         assertTrue("手机外放柔化 2 kHz 毛刺: ${net(SoundPresets.PHONE_SPEAKER, 2000.0)}", net(SoundPresets.PHONE_SPEAKER, 2000.0) < -1f)
         assertTrue(SoundPresets.PHONE_SPEAKER.fx.speakerHpfHz in 45f..70f)
         assertTrue(SoundPresets.TABLET_SPEAKER.fx.speakerHpfHz > 40f)
+        // 开放式大耳参量校准：38 Hz 补潜、5.78 kHz 削峰去刺、10 kHz 留住空气泛音且零混响，序列化往返无损
+        assertTrue(net(SoundPresets.OPEN_BACK, 38.0) > net(SoundPresets.OPEN_BACK, 185.0) + 2f)
+        assertTrue(net(SoundPresets.OPEN_BACK, 5780.0) < net(SoundPresets.OPEN_BACK, 2300.0) - 4f)
+        assertTrue(net(SoundPresets.OPEN_BACK, 10000.0) > net(SoundPresets.OPEN_BACK, 5780.0) + 2.5f)
+        assertEquals(0f, SoundPresets.OPEN_BACK.fx.reverbWet, 0f)
+        assertEquals(
+            SoundPresets.OPEN_BACK.fx.clamp(),
+            SoundFxParams.fromStore(SoundFxParams.toStore(SoundPresets.OPEN_BACK.fx))
+        )
         // 空间档的混响与宽度递增，日常档保持纯净无混响
         assertTrue(SoundPresets.CINEMA.fx.reverbWet > SoundPresets.LIVE.fx.reverbWet)
         listOf(SoundPresets.EXTREME_HIFI, SoundPresets.CLEAR, SoundPresets.VOCAL, SoundPresets.BASS, SoundPresets.NIGHT)

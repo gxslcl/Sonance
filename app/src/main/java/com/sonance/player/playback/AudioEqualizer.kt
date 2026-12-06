@@ -183,13 +183,24 @@ internal class EqCascade(val bandCount: Int, val channels: Int) {
     private val shelfZ1 = Array(channels) { DoubleArray(2) }
     private val shelfZ2 = Array(channels) { DoubleArray(2) }
 
-    /** 按当前采样率把 [gainsDb] 与可选高低音宽搁架设计成系数 */
+    /** 可选 64-bit 参量校准级（最多 MAX_PEQ_BANDS 段，无 PEQ 时 peqActiveCount == 0 零开销旁路） */
+    private val peqB0 = DoubleArray(MAX_PEQ_BANDS)
+    private val peqB1 = DoubleArray(MAX_PEQ_BANDS)
+    private val peqB2 = DoubleArray(MAX_PEQ_BANDS)
+    private val peqA1 = DoubleArray(MAX_PEQ_BANDS)
+    private val peqA2 = DoubleArray(MAX_PEQ_BANDS)
+    private val peqZ1 = Array(channels) { DoubleArray(MAX_PEQ_BANDS) }
+    private val peqZ2 = Array(channels) { DoubleArray(MAX_PEQ_BANDS) }
+    private var peqActiveCount = 0
+
+    /** 按当前采样率把 [gainsDb]、可选高低音宽搁架与可选参量校准段设计成系数 */
     fun design(
         freqs: IntArray,
         gainsDb: FloatArray,
         sampleRate: Int,
         bassShelfDb: Float = 0f,
-        trebleShelfDb: Float = 0f
+        trebleShelfDb: Float = 0f,
+        peqBands: List<PeqBand> = emptyList()
     ) {
         var activeCount = 0
         var b = 0
@@ -217,6 +228,55 @@ internal class EqCascade(val bandCount: Int, val channels: Int) {
         activeBandCount = activeCount
         designShelfStage(0, TONE_BASS_FREQ, bassShelfDb, sampleRate, high = false)
         designShelfStage(1, TONE_TREBLE_FREQ, trebleShelfDb, sampleRate, high = true)
+        designPeqStages(peqBands, sampleRate)
+    }
+
+    private fun designPeqStages(peqBands: List<PeqBand>, sampleRate: Int) {
+        var count = 0
+        if (sampleRate > 0 && peqBands.isNotEmpty()) {
+            for (rawBand in peqBands) {
+                if (count >= MAX_PEQ_BANDS) break
+                val band = rawBand.clamp()
+                if (abs(band.gainDb) < 1e-3f) continue
+                val c = when (band.type) {
+                    PeqType.PEAKING -> BiquadDesign.peaking(
+                        f0 = band.freqHz.toDouble(),
+                        gainDb = band.gainDb.toDouble(),
+                        sampleRate = sampleRate,
+                        q = band.q.toDouble()
+                    )
+                    PeqType.LOW_SHELF -> BiquadDesign.lowShelf(
+                        f0 = band.freqHz.toDouble(),
+                        gainDb = band.gainDb.toDouble(),
+                        sampleRate = sampleRate,
+                        q = band.q.toDouble()
+                    )
+                    PeqType.HIGH_SHELF -> BiquadDesign.highShelf(
+                        f0 = band.freqHz.toDouble(),
+                        gainDb = band.gainDb.toDouble(),
+                        sampleRate = sampleRate,
+                        q = band.q.toDouble()
+                    )
+                }
+                if (c[0] == 1.0 && c[1] == 0.0 && c[2] == 0.0 && c[3] == 0.0 && c[4] == 0.0) continue
+                peqB0[count] = c[0]; peqB1[count] = c[1]; peqB2[count] = c[2]
+                peqA1[count] = c[3]; peqA2[count] = c[4]
+                count++
+            }
+        }
+        if (count < peqActiveCount) {
+            var ch = 0
+            while (ch < channels) {
+                var s = count
+                while (s < peqActiveCount) {
+                    peqZ1[ch][s] = 0.0
+                    peqZ2[ch][s] = 0.0
+                    s++
+                }
+                ch++
+            }
+        }
+        peqActiveCount = count
     }
 
     private fun designShelfStage(
@@ -254,6 +314,8 @@ internal class EqCascade(val bandCount: Int, val channels: Int) {
             z2[ch].fill(0.0)
             shelfZ1[ch].fill(0.0)
             shelfZ2[ch].fill(0.0)
+            peqZ1[ch].fill(0.0)
+            peqZ2[ch].fill(0.0)
             ch++
         }
     }
@@ -263,10 +325,23 @@ internal class EqCascade(val bandCount: Int, val channels: Int) {
         val count = activeBandCount
         val bassOn = shelfActive[0]
         val trebleOn = shelfActive[1]
-        if (count == 0 && !bassOn && !trebleOn) return input
+        val peqCount = peqActiveCount
+        if (count == 0 && !bassOn && !trebleOn && peqCount == 0) return input
         val s1 = z1[channel]
         val s2 = z2[channel]
         var x = input.toDouble()
+        if (peqCount > 0) {
+            val pz1 = peqZ1[channel]
+            val pz2 = peqZ2[channel]
+            var p = 0
+            while (p < peqCount) {
+                val y = peqB0[p] * x + pz1[p]
+                pz1[p] = peqB1[p] * x - peqA1[p] * y + pz2[p]
+                pz2[p] = peqB2[p] * x - peqA2[p] * y
+                x = y
+                p++
+            }
+        }
         var k = 0
         while (k < count) {
             val b = activeBands[k]
@@ -300,15 +375,28 @@ internal class EqCascade(val bandCount: Int, val channels: Int) {
         val count = activeBandCount
         val bassOn = shelfActive[0]
         val trebleOn = shelfActive[1]
-        if (count == 0 && !bassOn && !trebleOn) return
+        val peqCount = peqActiveCount
+        if (count == 0 && !bassOn && !trebleOn && peqCount == 0) return
         var ch = 0
         while (ch < channels) {
             val s1 = z1[ch]
             val s2 = z2[ch]
+            val pz1 = peqZ1[ch]
+            val pz2 = peqZ2[ch]
             var i = 0
             while (i < frames) {
                 val idx = i * channels + ch
                 var x = buf[idx].toDouble()
+                if (peqCount > 0) {
+                    var p = 0
+                    while (p < peqCount) {
+                        val y = peqB0[p] * x + pz1[p]
+                        pz1[p] = peqB1[p] * x - peqA1[p] * y + pz2[p]
+                        pz2[p] = peqB2[p] * x - peqA2[p] * y
+                        x = y
+                        p++
+                    }
+                }
                 var k = 0
                 while (k < count) {
                     val b = activeBands[k]
@@ -491,10 +579,23 @@ internal class EqResponse(
     gainsDb: FloatArray,
     private val sampleRate: Int,
     bassBoostDb: Float = 0f,
-    trebleBoostDb: Float = 0f
+    trebleBoostDb: Float = 0f,
+    peqBands: List<PeqBand> = emptyList()
 ) {
     // 仅保留非 0 dB 的活跃滤波器，避免对单位冲激旁路段重复做复数幅频与 log10 运算
-    private val coefficients = ArrayList<DoubleArray>(EQ_BAND_COUNT + 2).apply {
+    private val coefficients = ArrayList<DoubleArray>(EQ_BAND_COUNT + 2 + peqBands.size).apply {
+        for (rawBand in peqBands.take(MAX_PEQ_BANDS)) {
+            val band = rawBand.clamp()
+            if (abs(band.gainDb) >= 1e-3f) {
+                add(
+                    when (band.type) {
+                        PeqType.PEAKING -> BiquadDesign.peaking(band.freqHz.toDouble(), band.gainDb.toDouble(), sampleRate, band.q.toDouble())
+                        PeqType.LOW_SHELF -> BiquadDesign.lowShelf(band.freqHz.toDouble(), band.gainDb.toDouble(), sampleRate, band.q.toDouble())
+                        PeqType.HIGH_SHELF -> BiquadDesign.highShelf(band.freqHz.toDouble(), band.gainDb.toDouble(), sampleRate, band.q.toDouble())
+                    }
+                )
+            }
+        }
         for (i in 0 until EQ_BAND_COUNT) {
             val gain = gainsDb.getOrElse(i) { 0f }.let { if (it.isFinite()) it else 0f }
             if (abs(gain) >= 1e-3f) {
@@ -567,7 +668,7 @@ fun presetNetCurve(
     intensity: PresetIntensity = PresetIntensity.MEDIUM
 ): FloatArray {
     val (eqDb, fx) = preset.scaled(intensity)
-    val response = EqResponse(eqDb, sampleRate, fx.bassBoostDb, fx.trebleBoostDb)
+    val response = EqResponse(eqDb, sampleRate, fx.bassBoostDb, fx.trebleBoostDb, fx.peqBands)
     val trim = eqAutoPreampDb(response.maxBoostDb() + effectPreampBudgetDb(fx, channels = 2))
     val safePoints = points.coerceAtLeast(2)
     return FloatArray(safePoints) { i ->
@@ -586,7 +687,7 @@ fun presetToneBands(
     intensity: PresetIntensity = PresetIntensity.MEDIUM
 ): FloatArray {
     val (eqDb, fx) = preset.scaled(intensity)
-    val response = EqResponse(eqDb, sampleRate, fx.bassBoostDb, fx.trebleBoostDb)
+    val response = EqResponse(eqDb, sampleRate, fx.bassBoostDb, fx.trebleBoostDb, fx.peqBands)
     val trim = eqAutoPreampDb(response.maxBoostDb() + effectPreampBudgetDb(fx, channels = 2))
     fun avg(vararg hz: Double): Float {
         var sum = 0.0

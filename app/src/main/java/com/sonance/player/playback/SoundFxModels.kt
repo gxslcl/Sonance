@@ -13,6 +13,32 @@ import kotlin.math.log10
  * [SoundFxParams] 是 EQ 之外的效果配方。预设的 EQ 是下面 10 段均衡器的初始曲线，
  * 不是另一条会重复叠加的曲线。前置增益在 EQ 之前应用，给后续处理留余量。
  */
+const val MAX_PEQ_BANDS = 8
+
+enum class PeqType(val code: Int) {
+    PEAKING(0),
+    LOW_SHELF(1),
+    HIGH_SHELF(2);
+
+    companion object {
+        fun fromCode(code: Int): PeqType = entries.firstOrNull { it.code == code } ?: PEAKING
+    }
+}
+
+/** 单个 64-bit 参量均衡（PEQ）校准段：用于耳机精准声学修正，与前台 10 段 EQ 相互独立。 */
+data class PeqBand(
+    val type: PeqType,
+    val freqHz: Float,
+    val q: Float,
+    val gainDb: Float
+) {
+    fun clamp(): PeqBand = copy(
+        freqHz = freqHz.finiteOr(1000f).coerceIn(20f, 20_000f),
+        q = q.finiteOr(1.0f).coerceIn(0.3f, 12f),
+        gainDb = gainDb.finiteOr(0f).coerceIn(-12f, 12f)
+    )
+}
+
 data class SoundFxParams(
     /** 虚拟低音强度 0..1。在超低频高通保护前提取基频，动态合成二/三次谐波 */
     val virtualBass: Float = 0f,
@@ -46,7 +72,9 @@ data class SoundFxParams(
     /** 电子管胆机驱动浓度 0..1（2x 过采样防混叠模拟电子管谐波 + 输出牛铁芯饱和 + 动态 Sag 呼吸感） */
     val tubeDrive: Float = 0f,
     /** 电子管胆机拓扑模式：0 = 300B 单端甲类（偶次甜润醇暖），1 = KT88 经典推挽（高密度大气厅堂） */
-    val tubeMode: Int = 0
+    val tubeMode: Int = 0,
+    /** 内置 64-bit 参量均衡校准段（Calibration Layer，最多 8 段，空列表零开销旁路） */
+    val peqBands: List<PeqBand> = emptyList()
 ) {
     /** 没有实际效果时可以整链旁路，省 CPU */
     val isNeutral: Boolean
@@ -54,7 +82,8 @@ data class SoundFxParams(
             stereoWidth == 1f && preampDb == 0f && !limiter &&
             crossfeed <= 0f && speakerHpfHz <= 0f &&
             bassBoostDb == 0f && trebleBoostDb == 0f &&
-            viperBass <= 0f && clarity <= 0f && tubeDrive <= 0f
+            viperBass <= 0f && clarity <= 0f && tubeDrive <= 0f &&
+            peqBands.none { kotlin.math.abs(it.gainDb) >= 1e-3f }
 
     /** 所有来自 UI / 持久化的数值都过这一关，脏参数不允许进音频线程 */
     fun clamp(): SoundFxParams = copy(
@@ -73,13 +102,32 @@ data class SoundFxParams(
         viperBassMode = viperBassMode.coerceIn(0, 2),
         clarity = clarity.finiteOr(0f).coerceIn(0f, 1f),
         tubeDrive = tubeDrive.finiteOr(0f).coerceIn(0f, 1f),
-        tubeMode = tubeMode.coerceIn(0, 1)
+        tubeMode = tubeMode.coerceIn(0, 1),
+        peqBands = peqBands.take(MAX_PEQ_BANDS).map { it.clamp() }
     )
 
     companion object {
         val NEUTRAL = SoundFxParams()
 
-        /** 持久化用「逗号分隔」，兼容旧版 6~15 段与新版 17 段格式 */
+        private fun parsePeqStore(raw: String?): List<PeqBand> {
+            if (raw.isNullOrBlank()) return emptyList()
+            return raw.split(";").mapNotNull { token ->
+                val parts = token.split(":")
+                if (parts.size != 4) return@mapNotNull null
+                val type = PeqType.fromCode(parts[0].toIntOrNull() ?: return@mapNotNull null)
+                val freq = parts[1].toFloatOrNull() ?: return@mapNotNull null
+                val q = parts[2].toFloatOrNull() ?: return@mapNotNull null
+                val gain = parts[3].toFloatOrNull() ?: return@mapNotNull null
+                PeqBand(type, freq, q, gain).clamp()
+            }.take(MAX_PEQ_BANDS)
+        }
+
+        private fun formatPeqStore(bands: List<PeqBand>): String =
+            bands.take(MAX_PEQ_BANDS).joinToString(";") { b ->
+                "${b.type.code}:${b.freqHz}:${b.q}:${b.gainDb}"
+            }
+
+        /** 持久化用「逗号分隔」，兼容旧版 6~17 段与新版 18 段（含可选 PEQ 校准层）格式 */
         fun fromStore(raw: String?): SoundFxParams {
             if (raw.isNullOrBlank()) return NEUTRAL
             val p = raw.split(",")
@@ -101,17 +149,22 @@ data class SoundFxParams(
                 viperBassMode = p.getOrNull(13)?.toIntOrNull() ?: 0,
                 clarity = p.getOrNull(14)?.toFloatOrNull() ?: 0f,
                 tubeDrive = p.getOrNull(15)?.toFloatOrNull() ?: 0f,
-                tubeMode = p.getOrNull(16)?.toIntOrNull() ?: 0
+                tubeMode = p.getOrNull(16)?.toIntOrNull() ?: 0,
+                peqBands = parsePeqStore(p.getOrNull(17))
             ).clamp()
         }
 
         fun toStore(p: SoundFxParams): String = with(p.clamp()) {
-            listOf(
+            val base = mutableListOf<Any>(
                 virtualBass, reverbWet, reverbDecay, stereoWidth, preampDb,
                 if (limiter) "1" else "0", limiterThresholdDb, crossfeed, speakerHpfHz,
                 bassBoostDb, trebleBoostDb, viperBass, viperBassFreqHz, viperBassMode, clarity,
                 tubeDrive, tubeMode
-            ).joinToString(",")
+            )
+            if (peqBands.isNotEmpty()) {
+                base.add(formatPeqStore(peqBands))
+            }
+            base.joinToString(",")
         }
     }
 }
@@ -193,7 +246,8 @@ data class SoundPreset(
             trebleBoostDb = fx.trebleBoostDb * intensity.eqScale,
             viperBass = fx.viperBass * intensity.fxScale,
             clarity = fx.clarity * intensity.fxScale,
-            tubeDrive = fx.tubeDrive * intensity.fxScale
+            tubeDrive = fx.tubeDrive * intensity.fxScale,
+            peqBands = fx.peqBands.map { it.copy(gainDb = it.gainDb * intensity.eqScale) }
         ).clamp()
         return scaledEq to scaledFx
     }
@@ -335,6 +389,33 @@ object SoundPresets {
         fx = SoundFxParams(
             virtualBass = 0.36f, reverbWet = 0.14f, reverbDecay = 0.38f,
             stereoWidth = 1.32f, crossfeed = 0.20f, bassBoostDb = 2.2f, trebleBoostDb = 2.0f
+        )
+    )
+
+    /**
+     * 开放式头戴大耳专属 64-bit 参量校准（SHP9500 等开放大耳 + 高解析 USB DAC 绝配）：
+     * - 采用「声学校准层（4 段 64-bit PEQ）与前台口味层（10 段 EQ 归零）分离」的双层架构；
+     * - 70% 精准纠偏 + 30% 保留开放大耳清透灵魂：38 Hz 线性补潜不踩失真线、185 Hz 去罩腔微浊、
+     *   2.3 kHz 人声立体化、5.78 kHz 外科手术级削峰去刺并 100% 留住 7.5k–16k 空气泛音；
+     * - 零混响、零压限、零低音味精，仅配极轻 300B 偶次润色与微量 BS2B 消除头中割裂。
+     */
+    val OPEN_BACK = SoundPreset(
+        id = "open_back",
+        name = "开放 · 清逸",
+        category = SoundPresetCategory.HEADPHONE,
+        description = "专为飞利浦 SHP9500 等开放式头戴大耳与高解析 USB DAC 打造的 64-bit 参量校准：38 Hz 线性补潜、5.78 kHz 精准去刺留空气、零混响保自然声场，前台 10 段 EQ 保持平直供自由微调",
+        character = "SHP9500 · 补潜去刺",
+        eqDb = FloatArray(BANDS),
+        fx = SoundFxParams(
+            crossfeed = 0.08f,
+            tubeDrive = 0.14f,
+            tubeMode = 0,
+            peqBands = listOf(
+                PeqBand(PeqType.LOW_SHELF, 38f, 0.71f, 3.4f),
+                PeqBand(PeqType.PEAKING, 185f, 1.8f, -1.6f),
+                PeqBand(PeqType.PEAKING, 2300f, 1.8f, 1.8f),
+                PeqBand(PeqType.PEAKING, 5780f, 2.2f, -4.0f)
+            )
         )
     )
 
@@ -528,7 +609,7 @@ object SoundPresets {
         OFF,
         EXTREME_HIFI, CLEAR, VOCAL, BASS, VIPER_BASS, SUB_CANNON, PUNCH_CLEAR_BASS, NIGHT,
         TUBE_300B, TUBE_KT88,
-        IN_EAR, IEM_MASTER, OVER_EAR,
+        IN_EAR, IEM_MASTER, OVER_EAR, OPEN_BACK,
         PHONE_SPEAKER, TABLET_SPEAKER, CAR_AUDIO,
         LIVE, PANORAMA, CINEMA
     )
