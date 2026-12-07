@@ -18,7 +18,7 @@ import android.os.PowerManager
 import android.util.Log
 import androidx.media3.common.C
 import java.nio.ByteBuffer
-import kotlin.math.log10
+import kotlin.math.pow
 
 /**
  * 用户态 UAC 1.0 / 2.0 硬件独占 USB DAC 控制器（海贝 / UAPP 同款机制）。
@@ -645,6 +645,12 @@ object UsbDacController {
     }
 
     private fun probeFeatureUnitVolume(conn: UsbDeviceConnection, desc: UacDeviceDescriptor) {
+        hwVolSupported = false
+        hwVolMin = 0
+        hwVolMax = 0
+        lastAppliedHwVolQ8 = null
+        if (desc.featureUnitId <= 0) return
+
         val wIndex = (desc.featureUnitId shl 8) or desc.acInterfaceNumber
         // Unmute master channel (ch=0) and L/R (ch=1,2)
         val unmute = byteArrayOf(0)
@@ -653,12 +659,38 @@ object UsbDacController {
         }
         if (desc.isUac2) {
             val buf = ByteArray(16)
-            // UAC2 RANGE (0x02) on FU_VOLUME_CONTROL (0x0200)
-            val n = conn.controlTransfer(0xA1, 0x02, 0x0200, wIndex, buf, buf.size, 250)
-            if (n >= 8) {
-                hwVolMin = ((buf[2].toInt() and 0xFF) or (buf[3].toInt() shl 8))
-                hwVolMax = ((buf[4].toInt() and 0xFF) or (buf[5].toInt() shl 8))
-                if (hwVolMax > hwVolMin) hwVolSupported = true
+            // UAC2 RANGE (0x02) on FU_VOLUME_CONTROL (0x02xx), 依次尝试 ch=0 (Master) 及 ch=1,2 (L/R)
+            for (ch in 0..2) {
+                val n = conn.controlTransfer(0xA1, 0x02, (0x02 shl 8) or ch, wIndex, buf, buf.size, 250)
+                if (n >= 8) {
+                    val min = (buf[2].toInt() and 0xFF) or (buf[3].toInt() shl 8)
+                    val max = (buf[4].toInt() and 0xFF) or (buf[5].toInt() shl 8)
+                    if (max > min) {
+                        hwVolMin = min
+                        hwVolMax = max
+                        hwVolSupported = true
+                        return
+                    }
+                }
+            }
+        } else {
+            val minBuf = ByteArray(2)
+            val maxBuf = ByteArray(2)
+            // UAC1 GET_MIN (0x82) / GET_MAX (0x83) on FU_VOLUME_CONTROL (0x02xx)
+            for (ch in 0..2) {
+                val wValue = (0x02 shl 8) or ch
+                val nMin = conn.controlTransfer(0xA1, 0x82, wValue, wIndex, minBuf, 2, 200)
+                val nMax = conn.controlTransfer(0xA1, 0x83, wValue, wIndex, maxBuf, 2, 200)
+                if (nMin == 2 && nMax == 2) {
+                    val min = (minBuf[0].toInt() and 0xFF) or (minBuf[1].toInt() shl 8)
+                    val max = (maxBuf[0].toInt() and 0xFF) or (maxBuf[1].toInt() shl 8)
+                    if (max > min) {
+                        hwVolMin = min
+                        hwVolMax = max
+                        hwVolSupported = true
+                        return
+                    }
+                }
             }
         }
     }
@@ -667,28 +699,49 @@ object UsbDacController {
         val conn = connection
         val desc = descriptor
         val handle = nativeHandle
+        val clampedVol = vol.coerceIn(0f, 1f)
+        // 采用感知均匀的 dB 步进曲线（满格 0 dB 保持 Bit-exact，每格音量键约 3.6 dB）
+        val db = if (clampedVol >= 0.999f) 0.0 else (-54.0 * (1.0 - clampedVol.toDouble())).coerceIn(-60.0, 0.0)
+
         if (hwVolSupported && conn != null && desc != null && desc.featureUnitId > 0) {
             val wIndex = (desc.featureUnitId shl 8) or desc.acInterfaceNumber
-            // Map linear volume [0..1] to dB curve inside [hwVolMin..hwVolMax]
-            val targetQ8 = if (vol <= 0.001f) {
-                hwVolMin
-            } else {
-                val db = (20.0 * log10(vol.toDouble())).coerceAtLeast(-60.0)
-                val q8 = (hwVolMax + (db * 256.0).toInt()).coerceIn(hwVolMin, hwVolMax)
-                q8
+            val targetQ8 = when {
+                clampedVol <= 0.001f -> hwVolMin
+                clampedVol >= 0.999f -> hwVolMax
+                else -> (hwVolMax + (db * 256.0).toInt()).coerceIn(hwVolMin, hwVolMax)
             }
-            if (lastAppliedHwVolQ8 != targetQ8) {
+            var hwWriteOk = (lastAppliedHwVolQ8 == targetQ8)
+            if (!hwWriteOk) {
                 val buf = byteArrayOf((targetQ8 and 0xFF).toByte(), ((targetQ8 ushr 8) and 0xFF).toByte())
-                // Set master (0) and L/R (1,2)
+                var anyChannelOk = false
                 for (ch in 0..2) {
-                    conn.controlTransfer(0x21, 0x01, (0x02 shl 8) or ch, wIndex, buf, 2, 150)
+                    val written = conn.controlTransfer(0x21, 0x01, (0x02 shl 8) or ch, wIndex, buf, 2, 150)
+                    if (written >= 2) anyChannelOk = true
                 }
-                lastAppliedHwVolQ8 = targetQ8
+                if (anyChannelOk) {
+                    lastAppliedHwVolQ8 = targetQ8
+                    hwWriteOk = true
+                } else {
+                    // 硬件音量写入失败（如固定电平 Line Out 或固件拒绝 SET_CUR），自动降级为软件增益
+                    Log.w(TAG, "Hardware volume SET_CUR failed for FU=${desc.featureUnitId}; falling back to software gain")
+                    hwVolSupported = false
+                    lastAppliedHwVolQ8 = null
+                }
             }
-            // Keep native software gain at 1.0 (bit-exact!) when hardware DAC volume is active
-            if (handle != 0L) UacNative.nativeSetSoftwareGain(handle, 1.0f)
-        } else {
-            if (handle != 0L) UacNative.nativeSetSoftwareGain(handle, vol)
+            if (hwWriteOk) {
+                // Keep native software gain at 1.0 (bit-exact!) when hardware DAC volume is active
+                if (handle != 0L) UacNative.nativeSetSoftwareGain(handle, 1.0f)
+                return
+            }
+        }
+
+        if (handle != 0L) {
+            val swGain = when {
+                clampedVol <= 0.001f -> 0.0f
+                clampedVol >= 0.999f -> 1.0f
+                else -> 10.0.pow(db / 20.0).toFloat().coerceIn(0f, 1f)
+            }
+            UacNative.nativeSetSoftwareGain(handle, swGain)
         }
     }
 

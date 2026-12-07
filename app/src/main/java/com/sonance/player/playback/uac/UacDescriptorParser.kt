@@ -44,8 +44,16 @@ object UacDescriptorParser {
 
     private const val UAC_PROTOCOL_V2 = 0x20
 
+    private const val AC_OUTPUT_TERMINAL = 0x03
+    private const val AC_MIXER_UNIT = 0x04
+    private const val AC_SELECTOR_UNIT = 0x05
     private const val AC_FEATURE_UNIT = 0x06
     private const val AC_CLOCK_SOURCE = 0x0A
+
+    private const val TERM_USB_STREAMING = 0x0101
+    private const val TERM_SPEAKER = 0x0301
+    private const val TERM_HEADPHONES = 0x0302
+    private const val TERM_HEADSET = 0x0402
 
     private const val AS_GENERAL = 0x01
     private const val AS_FORMAT_TYPE = 0x02
@@ -58,6 +66,8 @@ object UacDescriptorParser {
         var clockSourceId = 0
         var featureUnitId = 0
         val allFeatureUnitIds = mutableListOf<Int>()
+        val outputTerminals = mutableListOf<Pair<Int, Int>>() // (terminalId, wTerminalType)
+        val unitSources = mutableMapOf<Int, List<Int>>()
 
         var curClass = -1
         var curSubClass = -1
@@ -138,11 +148,34 @@ object UacDescriptorParser {
                         if (curClass == USB_CLASS_AUDIO && curSubClass == SUBCLASS_AUDIOCONTROL) {
                             if (isUac2 && subType == AC_CLOCK_SOURCE && clockSourceId == 0) {
                                 clockSourceId = raw[pos + 3].toInt() and 0xFF
-                            } else if (subType == AC_FEATURE_UNIT) {
+                            } else if (subType == AC_OUTPUT_TERMINAL && len >= 8) {
                                 val id = raw[pos + 3].toInt() and 0xFF
+                                val termType = le16(raw, pos + 4)
+                                val srcId = raw[pos + 7].toInt() and 0xFF
                                 if (id > 0) {
-                                    if (featureUnitId == 0) featureUnitId = id
+                                    outputTerminals += id to termType
+                                    if (srcId > 0) unitSources[id] = listOf(srcId)
+                                }
+                            } else if ((subType == AC_MIXER_UNIT || subType == AC_SELECTOR_UNIT) && len >= 5) {
+                                val id = raw[pos + 3].toInt() and 0xFF
+                                val nrInPins = raw[pos + 4].toInt() and 0xFF
+                                if (id > 0 && nrInPins > 0) {
+                                    val srcs = mutableListOf<Int>()
+                                    for (i in 0 until nrInPins) {
+                                        val sPos = pos + 5 + i
+                                        if (sPos < pos + len) {
+                                            val s = raw[sPos].toInt() and 0xFF
+                                            if (s > 0) srcs += s
+                                        }
+                                    }
+                                    if (srcs.isNotEmpty()) unitSources[id] = srcs
+                                }
+                            } else if (subType == AC_FEATURE_UNIT && len >= 5) {
+                                val id = raw[pos + 3].toInt() and 0xFF
+                                val srcId = raw[pos + 4].toInt() and 0xFF
+                                if (id > 0) {
                                     if (id !in allFeatureUnitIds) allFeatureUnitIds += id
+                                    if (srcId > 0) unitSources[id] = listOf(srcId)
                                 }
                             }
                         } else if (inAsAlt) {
@@ -221,14 +254,60 @@ object UacDescriptorParser {
         flushAsAlt()
 
         if (acInterfaceNumber < 0 || altSettings.isEmpty()) return null
+
+        // 优先从模拟/耳机输出终端（非 USB Streaming 录音终端）沿 bSourceID 回溯定位播放通路的 Feature Unit，
+        // 避免带麦小尾巴/耳麦将麦克风输入通路的 Feature Unit 误认成主音量控制单元。
+        val outputPathFus = resolveOutputFeatureUnits(outputTerminals, unitSources, allFeatureUnitIds)
+        featureUnitId = outputPathFus.firstOrNull() ?: allFeatureUnitIds.firstOrNull() ?: 0
+        val orderedFeatureUnits = (outputPathFus + allFeatureUnitIds).distinct()
+
         return UacDeviceDescriptor(
             isUac2 = isUac2,
             acInterfaceNumber = acInterfaceNumber,
             clockSourceId = clockSourceId,
             featureUnitId = featureUnitId,
-            allFeatureUnitIds = allFeatureUnitIds.toList(),
+            allFeatureUnitIds = orderedFeatureUnits,
             altSettings = altSettings
         )
+    }
+
+    private fun resolveOutputFeatureUnits(
+        outputTerminals: List<Pair<Int, Int>>,
+        unitSources: Map<Int, List<Int>>,
+        allFeatureUnitIds: List<Int>
+    ): List<Int> {
+        if (outputTerminals.isEmpty() || allFeatureUnitIds.isEmpty()) return emptyList()
+        val fuSet = allFeatureUnitIds.toSet()
+        val playbackTerminals = outputTerminals
+            .filter { (_, termType) -> termType != TERM_USB_STREAMING }
+            .sortedBy { (_, termType) ->
+                when (termType) {
+                    TERM_HEADPHONES -> 0
+                    TERM_HEADSET -> 1
+                    TERM_SPEAKER -> 2
+                    else -> 3
+                }
+            }
+        val result = linkedSetOf<Int>()
+        for ((termId, _) in playbackTerminals) {
+            val queue = ArrayDeque<Int>()
+            val visited = hashSetOf<Int>()
+            queue.add(termId)
+            visited.add(termId)
+            while (queue.isNotEmpty()) {
+                val cur = queue.removeFirst()
+                if (cur in fuSet) {
+                    result += cur
+                }
+                val srcs = unitSources[cur] ?: continue
+                for (src in srcs) {
+                    if (visited.add(src)) {
+                        queue.add(src)
+                    }
+                }
+            }
+        }
+        return result.toList()
     }
 
     /**

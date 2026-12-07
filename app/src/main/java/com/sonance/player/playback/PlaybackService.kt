@@ -111,6 +111,7 @@ class PlaybackService : MediaLibraryService() {
 
     private var usbDirectSink: com.sonance.player.playback.uac.UsbDirectAudioSink? = null
     private var volumeBroadcastReceiver: android.content.BroadcastReceiver? = null
+    private var volumeContentObserver: android.database.ContentObserver? = null
     private var exoPlayer: ExoPlayer? = null
     private var sessionPlayer: SonanceSessionPlayer? = null
     private var mediaSession: MediaLibrarySession? = null
@@ -238,6 +239,23 @@ class PlaybackService : MediaLibraryService() {
                 @Suppress("UnspecifiedRegisterReceiverFlag")
                 registerReceiver(volRx, volFilter)
             }
+        }
+        val volObserver = object : android.database.ContentObserver(mainHandler) {
+            override fun onChange(selfChange: Boolean, uri: android.net.Uri?) {
+                // 部分 ROM / Android 版本会拦截或延迟 VOLUME_CHANGED_ACTION 广播，通过系统设置数据库变化兜底同步
+                val name = uri?.lastPathSegment
+                if (name == null || name.startsWith("volume_music")) {
+                    usbDirectSink?.syncSystemMediaVolume()
+                }
+            }
+        }
+        volumeContentObserver = volObserver
+        runCatching {
+            contentResolver.registerContentObserver(
+                android.provider.Settings.System.CONTENT_URI,
+                true,
+                volObserver
+            )
         }
 
         val defaultExtractors = DefaultExtractorsFactory().setConstantBitrateSeekingEnabled(true)
@@ -2475,6 +2493,8 @@ class PlaybackService : MediaLibraryService() {
         pendingBtRecovery = null
         volumeBroadcastReceiver?.let { runCatching { unregisterReceiver(it) } }
         volumeBroadcastReceiver = null
+        volumeContentObserver?.let { runCatching { contentResolver.unregisterContentObserver(it) } }
+        volumeContentObserver = null
         usbDirectSink = null
         com.sonance.player.playback.uac.UsbDacController.detach(this)
         UsbExclusive.onExclusiveRuntimeChanged = null

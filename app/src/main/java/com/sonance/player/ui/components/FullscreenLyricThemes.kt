@@ -127,7 +127,8 @@ internal fun FullscreenThemedLyrics(
     adaptMode: LyricAdaptMode,
     skin: Skin,
     scrollHaptic: Boolean = true,
-    hasBackdrop: Boolean = true
+    hasBackdrop: Boolean = true,
+    hasCustomColor: Boolean = false
 ) {
     if (lines.isEmpty()) return
     key(lines, style) {
@@ -195,8 +196,16 @@ internal fun FullscreenThemedLyrics(
         val measurer = rememberTextMeasurer()
         val needsOffscreenFade = hasBackdrop
         val isDarkCanvas = if (bgProfile != null) bgProfile.lighten else !skin.isLight
-        val primaryInk = if (isDarkCanvas) Color.White else skin.text
-        val mutedInk = if (isDarkCanvas) Color.White.copy(alpha = 0.42f) else skin.textMuted
+        val primaryInk = when {
+            hasCustomColor -> skin.text
+            isDarkCanvas -> Color.White
+            else -> skin.text
+        }
+        val mutedInk = when {
+            hasCustomColor -> skin.textMuted
+            isDarkCanvas -> Color.White.copy(alpha = 0.42f)
+            else -> skin.textMuted
+        }
 
         BoxWithConstraints(
             Modifier.fillMaxSize().clipToBounds()

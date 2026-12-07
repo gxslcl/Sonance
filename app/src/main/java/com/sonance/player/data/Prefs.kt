@@ -1369,6 +1369,11 @@ class Prefs(context: Context) {
         get() = sp.getString(KEY_LX_QUALITY, null).orEmpty().ifBlank { "320k" }
         set(v) = sp.edit().putString(KEY_LX_QUALITY, v).apply()
 
+    /** 洛雪在线乐库视觉风格（暗夜流光画廊 / 宣纸雾光空间） */
+    var lxVisualStyle: com.sonance.player.data.lx.LxVisualStyle
+        get() = com.sonance.player.data.lx.LxVisualStyle.fromId(sp.getString(KEY_LX_VISUAL_STYLE, null))
+        set(v) = sp.edit().putString(KEY_LX_VISUAL_STYLE, v.id).apply()
+
     /** 洛雪模式播放并下载开关，独立于内置开关，默认关闭 */
     var lxDownloadEnabled: Boolean
         get() = sp.getBoolean(KEY_LX_DOWNLOAD_ENABLED, false)
@@ -2116,6 +2121,7 @@ class Prefs(context: Context) {
         private const val KEY_LX_ACTIVE_SOURCE = "lx_active_source_id"
         private const val KEY_LX_PLATFORM = "lx_platform"
         private const val KEY_LX_QUALITY = "lx_quality"
+        private const val KEY_LX_VISUAL_STYLE = "lx_visual_style"
         private const val KEY_LX_DOWNLOAD_ENABLED = "lx_download_enabled"
         private const val KEY_LX_AUTO_FALLBACK = "lx_auto_fallback"
         private const val KEY_LX_HISTORY = "lx_search_history"

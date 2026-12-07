@@ -26,7 +26,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -35,6 +38,8 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -42,6 +47,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -51,8 +57,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -68,6 +78,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.sonance.player.SonanceViewModel
 import com.sonance.player.data.RemoteTrack
 import com.sonance.player.data.lx.LxBoard
@@ -76,6 +87,7 @@ import com.sonance.player.data.lx.LxQuality
 import com.sonance.player.data.lx.LxSearchMode
 import com.sonance.player.data.lx.LxSheetDetailTarget
 import com.sonance.player.data.lx.LxSheetSummary
+import com.sonance.player.data.lx.LxVisualStyle
 import com.sonance.player.data.remoteSongId
 import com.sonance.player.playback.PlayerUiState
 import com.sonance.player.ui.components.EmptyState
@@ -90,7 +102,9 @@ import com.sonance.player.ui.components.hapticTick
 import com.sonance.player.ui.components.rememberRemoteCover
 import com.sonance.player.ui.icon.SonanceIcons
 import com.sonance.player.ui.theme.LocalSkin
+import com.sonance.player.ui.theme.Skin
 import com.sonance.player.ui.theme.solidSurface
+import kotlinx.coroutines.launch
 
 /**
  * 洛雪自定义音源独立在线页面（与内置网易云 / 插件页完全分离）。
@@ -100,6 +114,45 @@ import com.sonance.player.ui.theme.solidSurface
  * - 搜索框（支持单曲 / 歌单切换与独立搜索历史）
  * - 默认探索区：精选歌单（带平台分类标签）+ 排行榜（按榜单分组）
  */
+/**
+ * 顶部居中「发现 | 榜单」切换胶囊（由 [SonanceRoot] 顶栏居中槽位挂载）。
+ */
+@Composable
+internal fun LxTopDiscoverChartsToggle(
+    selectedTab: Int,
+    isSearching: Boolean,
+    onSelectTab: (Int) -> Unit
+) {
+    val skin = LocalSkin.current
+    Row(
+        modifier = Modifier
+            .clip(CircleShape)
+            .background(skin.surface2.copy(alpha = 0.86f))
+            .border(1.dp, skin.border, CircleShape)
+            .padding(3.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        listOf(0 to "发现", 1 to "榜单").forEach { (tabIdx, label) ->
+            val selected = selectedTab == tabIdx
+            Box(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(if (selected) skin.accent else Color.Transparent)
+                    .clickable { onSelectTab(tabIdx) }
+                    .padding(horizontal = 14.dp, vertical = 5.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                    color = if (selected) skin.onAccent else skin.textMuted
+                )
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun LxOnlineScreen(
@@ -109,6 +162,7 @@ fun LxOnlineScreen(
     modifier: Modifier = Modifier
 ) {
     val skin = LocalSkin.current
+    val visualStyle = vm.lxVisualStyle
     val context = LocalContext.current
     val keyboard = LocalSoftwareKeyboardController.current
 
@@ -137,18 +191,42 @@ fun LxOnlineScreen(
     }
 
     Column(modifier = modifier.fillMaxSize()) {
-        // 顶部洛雪音源 & 平台控制条
-        LxHeaderPanel(
-            scriptName = activeScript?.meta?.name,
-            scriptInfoLine = activeScript?.displayVersionLine(),
-            qualityBadge = LxQuality.byId(vm.lxQuality).badge,
-            importing = vm.lxImporting,
-            platforms = availablePlatforms,
-            selectedPlatformId = currentPlatform.id,
-            onPickScript = { showScriptPicker = true },
-            onImportClick = { showScriptPicker = true },
-            onSelectPlatform = { vm.changeLxPlatform(it) }
-        )
+        when (visualStyle) {
+            LxVisualStyle.NOCTURNE -> NocturneHeaderSection(
+                scriptName = activeScript?.meta?.name,
+                qualityBadge = LxQuality.byId(vm.lxQuality).badge,
+                importing = vm.lxImporting,
+                platforms = availablePlatforms,
+                selectedPlatformId = currentPlatform.id,
+                query = vm.lxQuery,
+                onPickScript = { showScriptPicker = true },
+                onSelectPlatform = { vm.changeLxPlatform(it) },
+                onQueryChange = { vm.updateLxQuery(it) },
+                onSearch = {
+                    keyboard?.hide()
+                    vm.searchLx()
+                },
+                onClearQuery = { vm.clearLxSearch() }
+            )
+            LxVisualStyle.LUMINOUS -> LuminousHeaderSection(
+                scriptName = activeScript?.meta?.name,
+                qualityBadge = LxQuality.byId(vm.lxQuality).badge,
+                importing = vm.lxImporting,
+                platforms = availablePlatforms,
+                currentPlatform = currentPlatform,
+                homeSectionTab = vm.lxHomeSectionTab,
+                query = vm.lxQuery,
+                onPickScript = { showScriptPicker = true },
+                onSelectPlatform = { vm.changeLxPlatform(it) },
+                onSelectSectionTab = { vm.changeLxHomeSectionTab(it) },
+                onQueryChange = { vm.updateLxQuery(it) },
+                onSearch = {
+                    keyboard?.hide()
+                    vm.searchLx()
+                },
+                onClearQuery = { vm.clearLxSearch() }
+            )
+        }
 
         if (!vm.onlineMusicEnabled) {
             EmptyState(
@@ -159,9 +237,7 @@ fun LxOnlineScreen(
                 onAction = { vm.changeOnlineMusic(true) },
                 modifier = Modifier.weight(1f)
             )
-            return@Column
-        }
-
+        } else {
         vm.lxImportError?.let { err ->
             Row(
                 modifier = Modifier
@@ -225,91 +301,98 @@ fun LxOnlineScreen(
             }
         }
 
-        // 搜索栏 + 单曲/歌单模式切换
-        LxSearchBar(
-            query = vm.lxQuery,
-            placeholder = "搜索${currentPlatform.displayName}歌曲、歌手或歌单",
-            onQueryChange = { vm.updateLxQuery(it) },
-            onSearch = {
-                keyboard?.hide()
-                vm.searchLx()
-            },
-            onClear = { vm.clearLxSearch() },
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
-        )
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 2.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            TagChip(
-                label = "单曲",
-                selected = vm.lxSearchMode == LxSearchMode.SONG,
-                onClick = { vm.changeLxSearchMode(LxSearchMode.SONG) }
-            )
-            TagChip(
-                label = "歌单",
-                selected = vm.lxSearchMode == LxSearchMode.SHEET,
-                onClick = { vm.changeLxSearchMode(LxSearchMode.SHEET) }
-            )
-            Spacer(Modifier.weight(1f))
-            if (vm.lxQuery.isBlank()) {
-                TagChip(
-                    label = "精选歌单",
-                    selected = vm.lxHomeSectionTab == 0,
-                    onClick = { vm.changeLxHomeSectionTab(0) }
-                )
-                TagChip(
-                    label = "排行榜",
-                    selected = vm.lxHomeSectionTab == 1,
-                    onClick = { vm.changeLxHomeSectionTab(1) }
-                )
-            }
-        }
-
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             if (vm.lxQuery.isNotBlank()) {
-                when (vm.lxSearchMode) {
-                    LxSearchMode.SONG -> LxSongSearchBody(
-                        vm = vm,
-                        platform = currentPlatform,
-                        playerState = playerState,
-                        onLongClickTrack = {
-                            hapticTick(context)
-                            actionTrack = it
-                        }
-                    )
-                    LxSearchMode.SHEET -> LxSheetSearchBody(
-                        vm = vm,
-                        onOpenSheet = { s ->
-                            onOpenSheet(
-                                LxSheetDetailTarget(
-                                    id = s.id,
-                                    platform = s.platform,
-                                    title = s.name,
-                                    subtitle = buildString {
-                                        if (s.creatorName.isNotBlank()) append(s.creatorName)
-                                        if (s.trackCount > 0) {
-                                            if (isNotEmpty()) append(" · ")
-                                            append("${s.trackCount} 首")
-                                        }
-                                    },
-                                    coverUrl = s.coverUrl,
-                                    isBoard = false
+                Column(modifier = Modifier.fillMaxSize()) {
+                    // 搜索结果页签（歌曲 / 歌单 / 歌手），切换即重新搜索
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(22.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        listOf(
+                            LxSearchMode.SONG to "歌曲",
+                            LxSearchMode.SHEET to "歌单",
+                            LxSearchMode.ARTIST to "歌手"
+                        ).forEach { (mode, label) ->
+                            val selected = vm.lxSearchMode == mode
+                            Column(
+                                modifier = Modifier
+                                    .clickable { vm.changeLxSearchMode(mode) }
+                                    .padding(vertical = 2.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Text(
+                                    text = label,
+                                    fontSize = if (selected) 15.sp else 13.5.sp,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (selected) skin.text else skin.textMuted
                                 )
+                                Spacer(Modifier.height(3.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .width(16.dp)
+                                        .height(2.5.dp)
+                                        .clip(RoundedCornerShape(2.dp))
+                                        .background(if (selected) skin.accent else Color.Transparent)
+                                )
+                            }
+                        }
+                    }
+                    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                        when (vm.lxSearchMode) {
+                            LxSearchMode.SONG -> LxSongSearchBody(
+                                vm = vm,
+                                platform = currentPlatform,
+                                playerState = playerState,
+                                onLongClickTrack = {
+                                    hapticTick(context)
+                                    actionTrack = it
+                                }
+                            )
+                            LxSearchMode.SHEET -> LxSheetSearchBody(
+                                vm = vm,
+                                onOpenSheet = { s ->
+                                    onOpenSheet(
+                                        LxSheetDetailTarget(
+                                            id = s.id,
+                                            platform = s.platform,
+                                            title = s.name,
+                                            subtitle = buildString {
+                                                if (s.creatorName.isNotBlank()) append(s.creatorName)
+                                                if (s.trackCount > 0) {
+                                                    if (isNotEmpty()) append(" · ")
+                                                    append("${s.trackCount} 首")
+                                                }
+                                            },
+                                            coverUrl = s.coverUrl,
+                                            isBoard = false
+                                        )
+                                    )
+                                }
+                            )
+                            LxSearchMode.ARTIST -> LxArtistSearchBody(
+                                vm = vm,
+                                platform = currentPlatform,
+                                playerState = playerState,
+                                onLongClickTrack = {
+                                    hapticTick(context)
+                                    actionTrack = it
+                                }
                             )
                         }
-                    )
+                    }
                 }
             } else {
                 LxExploreBody(
                     vm = vm,
+                    visualStyle = visualStyle,
                     onOpenSheet = onOpenSheet
                 )
             }
+        }
         }
     }
 
@@ -364,101 +447,276 @@ fun LxOnlineScreen(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun LxHeaderPanel(
+private fun LxSourceMicroPill(
     scriptName: String?,
-    scriptInfoLine: String?,
+    qualityBadge: String,
+    importing: Boolean,
+    onClick: () -> Unit
+) {
+    val skin = LocalSkin.current
+    Row(
+        modifier = Modifier
+            .clip(CircleShape)
+            .background(skin.surface2.copy(alpha = 0.85f))
+            .border(1.dp, skin.border, CircleShape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        if (importing) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(10.dp),
+                strokeWidth = 1.5.dp,
+                color = skin.accent
+            )
+        } else {
+            Box(
+                modifier = Modifier
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(
+                        if (scriptName != null) {
+                            if (skin.isLight) Color(0xFF22A06B) else Color(0xFF5EEAD4)
+                        } else skin.accent
+                    )
+            )
+        }
+        Text(
+            text = buildString {
+                append(scriptName?.take(8) ?: "选择音源")
+                if (scriptName != null) append(" · ").append(qualityBadge)
+                append(" ▾")
+            },
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Medium,
+            color = skin.textDim,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun LxPureSearchBar(
+    query: String,
+    placeholder: String,
+    onQueryChange: (String) -> Unit,
+    onSearch: () -> Unit,
+    onClearQuery: () -> Unit
+) {
+    val skin = LocalSkin.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(42.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(skin.surface2.copy(alpha = 0.82f))
+            .border(1.dp, skin.border, RoundedCornerShape(14.dp))
+            .padding(horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Icon(SonanceIcons.Search, null, tint = skin.textMuted, modifier = Modifier.size(16.dp))
+        Box(Modifier.weight(1f)) {
+            if (query.isEmpty()) {
+                Text(
+                    text = placeholder,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = skin.textMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            BasicTextField(
+                value = query,
+                onValueChange = onQueryChange,
+                singleLine = true,
+                textStyle = MaterialTheme.typography.bodySmall.copy(color = skin.text),
+                cursorBrush = SolidColor(skin.accent),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { onSearch() }),
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+        if (query.isNotEmpty()) {
+            Icon(
+                SonanceIcons.Close,
+                "清空",
+                tint = skin.textMuted,
+                modifier = Modifier
+                    .size(16.dp)
+                    .clickable(onClick = onClearQuery)
+            )
+        }
+    }
+}
+
+@Composable
+private fun NocturneHeaderSection(
+    scriptName: String?,
     qualityBadge: String,
     importing: Boolean,
     platforms: List<LxPlatform>,
     selectedPlatformId: String,
+    query: String,
     onPickScript: () -> Unit,
-    onImportClick: () -> Unit,
-    onSelectPlatform: (String) -> Unit
+    onSelectPlatform: (String) -> Unit,
+    onQueryChange: (String) -> Unit,
+    onSearch: () -> Unit,
+    onClearQuery: () -> Unit
 ) {
     val skin = LocalSkin.current
+    val currentPlatName = platforms.firstOrNull { it.id == selectedPlatformId }?.displayName ?: "曲库"
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 6.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(skin.surface2)
-            .border(1.dp, skin.border, RoundedCornerShape(12.dp))
-            .padding(horizontal = 12.dp, vertical = 10.dp)
+            .padding(horizontal = 16.dp)
+            .padding(top = 6.dp, bottom = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
+        LxPureSearchBar(
+            query = query,
+            placeholder = "搜索${currentPlatName}歌曲或歌单",
+            onQueryChange = onQueryChange,
+            onSearch = onSearch,
+            onClearQuery = onClearQuery
+        )
+
+        // 搜索框下方：左侧纯文字韵律平台切换，右侧音源选择胶囊
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(18.dp),
+                verticalAlignment = Alignment.Bottom
+            ) {
+                platforms.forEach { p ->
+                    val selected = p.id == selectedPlatformId
+                    Column(
+                        modifier = Modifier
+                            .clickable { onSelectPlatform(p.id) }
+                            .padding(vertical = 2.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            text = p.shortLabel,
+                            fontSize = if (selected) 16.sp else 13.5.sp,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            color = if (selected) skin.text else skin.textMuted
+                        )
+                        Spacer(Modifier.height(3.dp))
+                        Box(
+                            modifier = Modifier
+                                .width(14.dp)
+                                .height(2.5.dp)
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(if (selected) skin.accent else Color.Transparent)
+                        )
+                    }
+                }
+            }
+            LxSourceMicroPill(
+                scriptName = scriptName,
+                qualityBadge = qualityBadge,
+                importing = importing,
+                onClick = onPickScript
+            )
+        }
+    }
+}
+
+@Composable
+private fun LuminousHeaderSection(
+    scriptName: String?,
+    qualityBadge: String,
+    importing: Boolean,
+    platforms: List<LxPlatform>,
+    currentPlatform: LxPlatform,
+    homeSectionTab: Int,
+    query: String,
+    onPickScript: () -> Unit,
+    onSelectPlatform: (String) -> Unit,
+    onSelectSectionTab: (Int) -> Unit,
+    onQueryChange: (String) -> Unit,
+    onSearch: () -> Unit,
+    onClearQuery: () -> Unit
+) {
+    val skin = LocalSkin.current
+    var showPlatformMenu by remember { mutableStateOf(false) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp)
+            .padding(top = 6.dp, bottom = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        LxPureSearchBar(
+            query = query,
+            placeholder = "搜索${currentPlatform.displayName}歌曲或歌单",
+            onQueryChange = onQueryChange,
+            onSearch = onSearch,
+            onClearQuery = onClearQuery
+        )
+
+        // 搜索框下方：左侧平台快切钮，右侧音源选择胶囊
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(SonanceIcons.Cloud, null, tint = skin.accent, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(8.dp))
-            Column(Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+            Box {
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(skin.text)
+                        .clickable { showPlatformMenu = true }
+                        .padding(horizontal = 13.dp, vertical = 5.dp),
+                    contentAlignment = Alignment.Center
+                ) {
                     Text(
-                        scriptName ?: "未导入洛雪音源",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = skin.text,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        text = "${currentPlatform.displayName} ▾",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = skin.bg
                     )
-                    if (scriptName != null) {
-                        Spacer(Modifier.width(6.dp))
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(4.dp))
-                                .background(skin.accentGlow)
-                                .padding(horizontal = 5.dp, vertical = 1.dp)
-                        ) {
-                            Text(
-                                qualityBadge,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = skin.accent
-                            )
-                        }
+                }
+                DropdownMenu(
+                    expanded = showPlatformMenu,
+                    onDismissRequest = { showPlatformMenu = false },
+                    modifier = Modifier.background(skin.surface)
+                ) {
+                    platforms.forEach { p ->
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = p.displayName,
+                                    color = if (p.id == currentPlatform.id) skin.accent else skin.text,
+                                    fontWeight = if (p.id == currentPlatform.id) FontWeight.Bold else FontWeight.Normal
+                                )
+                            },
+                            onClick = {
+                                showPlatformMenu = false
+                                onSelectPlatform(p.id)
+                            }
+                        )
                     }
                 }
-                if (!scriptInfoLine.isNullOrBlank()) {
-                    Text(
-                        scriptInfoLine,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = skin.textMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
             }
-            if (importing) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(18.dp),
-                    strokeWidth = 2.dp,
-                    color = skin.accent
-                )
-                Spacer(Modifier.width(8.dp))
-            }
-            PillButton(
-                label = if (scriptName != null) "切换" else "导入",
-                compact = true,
-                filled = scriptName == null,
-                onClick = if (scriptName != null) onPickScript else onImportClick
+            Spacer(Modifier.weight(1f))
+            LxSourceMicroPill(
+                scriptName = scriptName,
+                qualityBadge = qualityBadge,
+                importing = importing,
+                onClick = onPickScript
             )
-        }
-
-        Spacer(Modifier.height(8.dp))
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            platforms.forEach { p ->
-                TagChip(
-                    label = p.displayName,
-                    selected = p.id == selectedPlatformId,
-                    onClick = { onSelectPlatform(p.id) }
-                )
-            }
         }
     }
 }
@@ -548,97 +806,33 @@ private fun LxSearchBar(
 @Composable
 private fun LxExploreBody(
     vm: SonanceViewModel,
+    visualStyle: LxVisualStyle,
     onOpenSheet: (LxSheetDetailTarget) -> Unit
 ) {
     val skin = LocalSkin.current
     val dpadMode = isDpadNavigationMode()
+
+    fun openSheetSummary(s: LxSheetSummary) {
+        onOpenSheet(
+            LxSheetDetailTarget(
+                id = s.id,
+                platform = s.platform,
+                title = s.name,
+                subtitle = s.creatorName,
+                coverUrl = s.coverUrl,
+                isBoard = false
+            )
+        )
+    }
+
     BoxWithConstraints(Modifier.fillMaxSize()) {
     val gridCols = tvAdaptiveGridColumns(maxWidth)
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 28.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        contentPadding = PaddingValues(top = 8.dp, bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        if (vm.lxHistory.isNotEmpty()) {
-            item(key = "history") {
-                Column {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("最近搜索", style = MaterialTheme.typography.labelLarge, color = skin.text)
-                        Spacer(Modifier.weight(1f))
-                        Text(
-                            "清空",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = skin.textMuted,
-                            modifier = Modifier
-                                .tvFocusHighlight(shape = RoundedCornerShape(6.dp), borderWidth = 2.dp, focusedScale = 1.04f)
-                                .clip(RoundedCornerShape(6.dp))
-                                .clickable { vm.clearLxHistory() }
-                                .padding(horizontal = 6.dp, vertical = 2.dp)
-                        )
-                    }
-                    Spacer(Modifier.height(6.dp))
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        vm.lxHistory.forEach { term ->
-                            Row(
-                                modifier = Modifier
-                                    .tvFocusHighlight(shape = RoundedCornerShape(16.dp), borderWidth = 2.dp, focusedScale = 1.04f)
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .background(skin.surface2)
-                                    .border(1.dp, skin.border, RoundedCornerShape(16.dp))
-                                    .clickable { vm.searchLxFromHistory(term) }
-                                    .padding(start = 10.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    term,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = skin.text,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Spacer(Modifier.width(4.dp))
-                                Icon(
-                                    SonanceIcons.Close,
-                                    "删除",
-                                    tint = skin.textMuted,
-                                    modifier = Modifier
-                                        .size(14.dp)
-                                        .focusProperties { canFocus = !dpadMode }
-                                        .clickable { vm.removeLxHistory(term) }
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
         if (vm.lxHomeSectionTab == 0) {
-            if (vm.lxSheetTags.isNotEmpty()) {
-                item(key = "sheet_tags") {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        vm.lxSheetTags.forEach { tag ->
-                            TagChip(
-                                label = tag.name,
-                                selected = vm.lxSelectedSheetTag?.id == tag.id && vm.lxSelectedSheetTag?.name == tag.name,
-                                onClick = { vm.selectLxSheetTag(tag) }
-                            )
-                        }
-                    }
-                }
-            }
-
             when {
                 vm.lxHomeSheetsLoading -> item(key = "sheets_loading") {
                     Box(Modifier.fillMaxWidth().height(220.dp)) {
@@ -659,44 +853,154 @@ private fun LxExploreBody(
                     EmptyState(
                         icon = SonanceIcons.Album,
                         title = "暂无歌单",
-                        subtitle = "试试上方其他分类标签或搜索歌单关键词",
+                        subtitle = "试试其他分类标签或搜索歌单关键词",
                         modifier = Modifier.fillMaxWidth().height(200.dp)
                     )
                 }
-                else -> {
-                    val rows = vm.lxHomeSheets.chunked(gridCols)
+                visualStyle == LxVisualStyle.NOCTURNE -> {
+                    // 方案一：暗夜流光画廊（横滑画报轮播 + 极简文字标签 + 无框封面双列）
+                    val featured = vm.lxHomeSheets.take(4)
+                    val gallery = if (vm.lxHomeSheets.size > 4) vm.lxHomeSheets.drop(4) else vm.lxHomeSheets
+
+                    item(key = "nocturne_carousel") {
+                        val carouselState = rememberLazyListState()
+                        LaunchedEffect(vm.lxPlatform, vm.lxSelectedSheetTag?.id, featured.firstOrNull()?.id) {
+                            carouselState.scrollToItem(0)
+                        }
+                        LazyRow(
+                            state = carouselState,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp)
+                        ) {
+                            items(featured, key = { "feat_${it.id}" }) { sheet ->
+                                NocturneFeatureCard(
+                                    sheet = sheet,
+                                    onClick = { openSheetSummary(sheet) }
+                                )
+                            }
+                        }
+                    }
+
+                    item(key = "nocturne_section_head") {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(top = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "精选歌单",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = skin.text
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            if (vm.lxSheetTags.isNotEmpty()) {
+                                Row(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    vm.lxSheetTags.forEach { tag ->
+                                        val selected = vm.lxSelectedSheetTag?.id == tag.id && vm.lxSelectedSheetTag?.name == tag.name
+                                        Text(
+                                            text = tag.name,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (selected) skin.accent else skin.textMuted,
+                                            modifier = Modifier
+                                                .clickable { vm.selectLxSheetTag(tag) }
+                                                .padding(vertical = 2.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    val rows = gallery.chunked(gridCols)
                     itemsIndexed(
                         items = rows,
                         key = { idx, pair -> "sheet_row_${idx}_${pair.first().id}" }
                     ) { _, pair ->
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(13.dp)
                         ) {
                             pair.forEach { s ->
-                                LxSquareCard(
-                                    title = s.name,
-                                    subtitle = buildString {
-                                        if (s.creatorName.isNotBlank()) append(s.creatorName)
-                                        if (s.trackCount > 0) {
-                                            if (isNotEmpty()) append(" · ")
-                                            append("${s.trackCount}首")
-                                        }
-                                    },
-                                    coverUrl = s.coverUrl,
-                                    seed = "lx_sheet_${s.id}",
-                                    onClick = {
-                                        onOpenSheet(
-                                            LxSheetDetailTarget(
-                                                id = s.id,
-                                                platform = s.platform,
-                                                title = s.name,
-                                                subtitle = s.creatorName,
-                                                coverUrl = s.coverUrl,
-                                                isBoard = false
-                                            )
+                                LxGalleryCard(
+                                    sheet = s,
+                                    darkStyle = true,
+                                    onClick = { openSheetSummary(s) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            repeat(gridCols - pair.size) { Spacer(Modifier.weight(1f)) }
+                        }
+                    }
+                }
+                else -> {
+                    // 方案二：宣纸雾光空间（下划线分类条 + 首推杂志横幅 + 浮影无框双列）
+                    if (vm.lxSheetTags.isNotEmpty()) {
+                        item(key = "luminous_tags") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp)
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(16.dp)
+                            ) {
+                                vm.lxSheetTags.forEach { tag ->
+                                    val selected = vm.lxSelectedSheetTag?.id == tag.id && vm.lxSelectedSheetTag?.name == tag.name
+                                    Column(
+                                        modifier = Modifier.clickable { vm.selectLxSheetTag(tag) },
+                                        horizontalAlignment = Alignment.CenterHorizontally
+                                    ) {
+                                        Text(
+                                            text = tag.name,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (selected) skin.text else skin.textMuted
                                         )
-                                    },
+                                        Spacer(Modifier.height(3.dp))
+                                        Box(
+                                            modifier = Modifier
+                                                .width(18.dp)
+                                                .height(2.dp)
+                                                .background(if (selected) skin.accent else Color.Transparent)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    val leadSheet = vm.lxHomeSheets.firstOrNull()
+                    if (leadSheet != null) {
+                        item(key = "luminous_lead_${leadSheet.id}") {
+                            Box(Modifier.padding(horizontal = 16.dp)) {
+                                LuminousLeadBanner(
+                                    sheet = leadSheet,
+                                    onClick = { openSheetSummary(leadSheet) }
+                                )
+                            }
+                        }
+                    }
+
+                    val rest = if (vm.lxHomeSheets.size > 1) vm.lxHomeSheets.drop(1) else emptyList()
+                    val rows = rest.chunked(gridCols)
+                    itemsIndexed(
+                        items = rows,
+                        key = { idx, pair -> "sheet_row_${idx}_${pair.first().id}" }
+                    ) { _, pair ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            pair.forEach { s ->
+                                LxGalleryCard(
+                                    sheet = s,
+                                    darkStyle = false,
+                                    onClick = { openSheetSummary(s) },
                                     modifier = Modifier.weight(1f)
                                 )
                             }
@@ -738,7 +1042,7 @@ private fun LxExploreBody(
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.SemiBold,
                                 color = skin.text,
-                                modifier = Modifier.padding(top = 4.dp)
+                                modifier = Modifier.padding(horizontal = 16.dp).padding(top = 4.dp)
                             )
                         }
                         val rows = group.boards.chunked(gridCols)
@@ -747,7 +1051,7 @@ private fun LxExploreBody(
                             key = { idx, pair -> "board_${group.title}_${idx}_${pair.first().id}" }
                         ) { _, pair ->
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 pair.forEach { board ->
@@ -920,6 +1224,501 @@ private fun LxSheetSearchBody(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun LxArtistSearchBody(
+    vm: SonanceViewModel,
+    platform: LxPlatform,
+    playerState: PlayerUiState,
+    onLongClickTrack: (RemoteTrack) -> Unit
+) {
+    val skin = LocalSkin.current
+    var selectedArtist by remember(vm.lxQuery, platform.id) { mutableStateOf<String?>(null) }
+
+    val artistGroups = remember(vm.lxSongResults, vm.lxQuery) {
+        val queryLower = vm.lxQuery.trim().lowercase()
+        val grouped = linkedMapOf<String, MutableList<RemoteTrack>>()
+        vm.lxSongResults.forEach { track ->
+            val names = track.artist
+                .split("/", "、", ",", "&")
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .ifEmpty { listOf(track.artist.ifBlank { "未知歌手" }) }
+            names.forEach { name ->
+                grouped.getOrPut(name) { mutableListOf() }.add(track)
+            }
+        }
+        grouped.entries
+            .map { (name, tracks) -> name to tracks.toList() }
+            .sortedWith(
+                compareByDescending<Pair<String, List<RemoteTrack>>> { (name, _) ->
+                    queryLower.isNotEmpty() && name.lowercase() == queryLower
+                }.thenByDescending { (name, _) ->
+                    queryLower.isNotEmpty() && name.lowercase().contains(queryLower)
+                }.thenByDescending { (_, tracks) -> tracks.size }
+            )
+    }
+
+    when {
+        vm.lxSongSearching -> LoadingState(title = "正在搜索${platform.displayName}歌手…")
+        vm.lxSongError != null -> EmptyState(
+            icon = SonanceIcons.Search,
+            title = vm.lxSongError ?: "搜索失败",
+            subtitle = "请检查网络或切换平台后重试",
+            actionLabel = "重试",
+            onAction = { vm.searchLx() }
+        )
+        artistGroups.isEmpty() -> EmptyState(
+            icon = SonanceIcons.Users,
+            title = "未找到相关歌手",
+            subtitle = "可尝试更换关键词或切换音乐平台"
+        )
+        selectedArtist != null -> {
+            val artistName = selectedArtist!!
+            val seedTracks = artistGroups.firstOrNull { it.first == artistName }?.second.orEmpty()
+            var artistTracks by remember(artistName, platform.id) { mutableStateOf(seedTracks) }
+            var artistLoading by remember(artistName, platform.id) { mutableStateOf(false) }
+            var artistLoadingMore by remember(artistName, platform.id) { mutableStateOf(false) }
+            var artistHasMore by remember(artistName, platform.id) { mutableStateOf(false) }
+            var artistOffset by remember(artistName, platform.id) { mutableStateOf(0) }
+            val artistScope = androidx.compose.runtime.rememberCoroutineScope()
+
+            LaunchedEffect(artistName, platform.id) {
+                artistLoading = true
+                val page = vm.fetchLxArtistTracksPage(platform.id, artistName, 0)
+                artistLoading = false
+                if (page != null && page.tracks.isNotEmpty()) {
+                    val lower = artistName.lowercase()
+                    val matched = page.tracks.filter { it.artist.lowercase().contains(lower) }
+                        .ifEmpty { page.tracks }
+                    val seen = HashSet<String>()
+                    val merged = mutableListOf<RemoteTrack>()
+                    (seedTracks + matched).forEach { t ->
+                        if (seen.add(t.remoteId)) merged += t
+                    }
+                    artistTracks = merged
+                    artistOffset = page.tracks.size
+                    artistHasMore = page.hasMore(0, page.tracks.size.coerceAtLeast(30))
+                }
+            }
+
+            Column(Modifier.fillMaxSize()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { selectedArtist = null }
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(SonanceIcons.ArrowLeft, "返回歌手列表", tint = skin.text, modifier = Modifier.size(18.dp))
+                    Text(
+                        text = "$artistName · ${artistTracks.size} 首歌曲",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = skin.text
+                    )
+                    if (artistLoading) {
+                        Spacer(Modifier.width(6.dp))
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(13.dp),
+                            strokeWidth = 1.6.dp,
+                            color = skin.accent
+                        )
+                    }
+                }
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 2.dp, bottom = 28.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    itemsIndexed(
+                        items = artistTracks,
+                        key = { _, t -> "artist_${artistName}_${t.remoteId}" }
+                    ) { index, track ->
+                        val songId = remoteSongId(platform.sourceId, track.remoteId)
+                        OnlineTrackRow(
+                            track = track,
+                            thumbUrl = track.coverUrl,
+                            sourceLabel = platform.shortLabel,
+                            downloaded = vm.isLxTrackDownloaded(platform.id, track),
+                            isCurrent = playerState.mediaId == songId,
+                            isPlaying = playerState.isPlaying,
+                            onLongClick = { onLongClickTrack(track) },
+                            onClick = { vm.playLxTrackAt(artistTracks, index, platform.id) }
+                        )
+                    }
+                    if (artistHasMore) {
+                        item(key = "artist_load_more") {
+                            Box(
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                PillButton(
+                                    label = if (artistLoadingMore) "正在加载…" else "加载更多歌曲",
+                                    enabled = !artistLoadingMore,
+                                    filled = false,
+                                    onClick = {
+                                        if (artistLoadingMore) return@PillButton
+                                        artistLoadingMore = true
+                                        artistScope.launch {
+                                            val page = vm.fetchLxArtistTracksPage(platform.id, artistName, artistOffset)
+                                            artistLoadingMore = false
+                                            if (page != null && page.tracks.isNotEmpty()) {
+                                                val lower = artistName.lowercase()
+                                                val matched = page.tracks.filter { it.artist.lowercase().contains(lower) }
+                                                    .ifEmpty { page.tracks }
+                                                val seen = artistTracks.mapTo(HashSet()) { it.remoteId }
+                                                val added = matched.filter { seen.add(it.remoteId) }
+                                                if (added.isNotEmpty()) {
+                                                    artistTracks = artistTracks + added
+                                                }
+                                                artistOffset += page.tracks.size
+                                                artistHasMore = page.hasMore(artistOffset - page.tracks.size, page.tracks.size.coerceAtLeast(30))
+                                            } else {
+                                                artistHasMore = false
+                                            }
+                                        }
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        else -> {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                items(artistGroups, key = { (name, _) -> "artist_card_$name" }) { (name, tracks) ->
+                    val cover = rememberRemoteCover(tracks.firstOrNull { !it.coverUrl.isNullOrBlank() }?.coverUrl, 240)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(skin.surface2.copy(alpha = 0.78f))
+                            .border(1.dp, skin.border, RoundedCornerShape(14.dp))
+                            .clickable { selectedArtist = name }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .background(skin.surface3)
+                        ) {
+                            if (cover != null) {
+                                Image(
+                                    bitmap = cover,
+                                    contentDescription = name,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            } else {
+                                PlaceholderCover(seed = "artist_$name", showMark = false, modifier = Modifier.fillMaxSize())
+                            }
+                        }
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                text = name,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = skin.text,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = "${tracks.size} 首匹配歌曲 · ${platform.shortLabel}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = skin.textMuted
+                            )
+                        }
+                        Text(
+                            text = "查看 ▸",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = skin.accent
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NocturneFeatureCard(
+    sheet: LxSheetSummary,
+    onClick: () -> Unit
+) {
+    val cover = rememberRemoteCover(sheet.coverUrl, 480)
+    Box(
+        modifier = Modifier
+            .width(262.dp)
+            .height(164.dp)
+            .tvFocusHighlight(shape = RoundedCornerShape(22.dp), borderWidth = 2.5.dp, focusedScale = 1.03f)
+            .clip(RoundedCornerShape(22.dp))
+            .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(22.dp))
+            .clickable(onClick = onClick)
+    ) {
+        if (cover != null) {
+            Image(
+                bitmap = cover,
+                contentDescription = sheet.name,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            PlaceholderCover(seed = "lx_feat_${sheet.id}", showMark = true, modifier = Modifier.fillMaxSize())
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        0.0f to Color(0xFF080A0E).copy(alpha = 0.10f),
+                        0.48f to Color(0xFF080A0E).copy(alpha = 0.38f),
+                        1.0f to Color(0xFF080A0E).copy(alpha = 0.92f)
+                    )
+                )
+        )
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(Color(0xFF0C0E14).copy(alpha = 0.55f))
+                        .border(1.dp, Color.White.copy(alpha = 0.14f), CircleShape)
+                        .padding(horizontal = 9.dp, vertical = 3.dp)
+                ) {
+                    Text(
+                        text = if (sheet.trackCount > 0) "编辑精选 · ${sheet.trackCount} 首" else "编辑精选",
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White.copy(alpha = 0.92f)
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.92f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        SonanceIcons.Play,
+                        contentDescription = "播放",
+                        tint = Color(0xFF0A0C10),
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+            Column {
+                Text(
+                    text = sheet.name,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    lineHeight = 20.sp,
+                    color = Color.White,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (sheet.creatorName.isNotBlank()) {
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = sheet.creatorName,
+                        fontSize = 11.5.sp,
+                        color = Color.White.copy(alpha = 0.68f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LuminousLeadBanner(
+    sheet: LxSheetSummary,
+    onClick: () -> Unit
+) {
+    val cover = rememberRemoteCover(sheet.coverUrl, 520)
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(132.dp)
+            .tvFocusHighlight(shape = RoundedCornerShape(20.dp), borderWidth = 2.5.dp, focusedScale = 1.02f)
+            .clip(RoundedCornerShape(20.dp))
+            .clickable(onClick = onClick)
+    ) {
+        if (cover != null) {
+            Image(
+                bitmap = cover,
+                contentDescription = sheet.name,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            PlaceholderCover(seed = "lx_lead_${sheet.id}", showMark = true, modifier = Modifier.fillMaxSize())
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.horizontalGradient(
+                        0.0f to Color(0xFF141210).copy(alpha = 0.90f),
+                        0.55f to Color(0xFF141210).copy(alpha = 0.52f),
+                        1.0f to Color(0xFF141210).copy(alpha = 0.14f)
+                    )
+                )
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.Bottom,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = if (sheet.trackCount > 0) "CURATED · ${sheet.trackCount} 首" else "CURATED",
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 0.6.sp,
+                    color = Color(0xFFE6B88A)
+                )
+                Spacer(Modifier.height(3.dp))
+                Text(
+                    text = sheet.name,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (sheet.creatorName.isNotBlank()) {
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = sheet.creatorName,
+                        fontSize = 11.5.sp,
+                        color = Color.White.copy(alpha = 0.72f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            Spacer(Modifier.width(10.dp))
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .background(Color.White),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    SonanceIcons.Play,
+                    contentDescription = "播放",
+                    tint = Color(0xFF1A1917),
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun LxGalleryCard(
+    sheet: LxSheetSummary,
+    darkStyle: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val skin = LocalSkin.current
+    val cover = rememberRemoteCover(sheet.coverUrl, 360)
+    Column(
+        modifier = modifier
+            .tvFocusHighlight(shape = RoundedCornerShape(16.dp), borderWidth = 2.5.dp, focusedScale = 1.03f)
+            .clickable(onClick = onClick)
+            .padding(bottom = 2.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(1f)
+                .clip(RoundedCornerShape(16.dp))
+                .background(skin.surface3)
+                .then(
+                    if (darkStyle) {
+                        Modifier.border(1.dp, Color.White.copy(alpha = 0.09f), RoundedCornerShape(16.dp))
+                    } else {
+                        Modifier
+                    }
+                )
+        ) {
+            if (cover != null) {
+                Image(
+                    bitmap = cover,
+                    contentDescription = sheet.name,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                PlaceholderCover(seed = "lx_sheet_${sheet.id}", showMark = true, modifier = Modifier.fillMaxSize())
+            }
+            if (sheet.trackCount > 0) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(8.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(Color(0xFF080A0E).copy(alpha = 0.58f))
+                        .padding(horizontal = 7.dp, vertical = 2.dp)
+                ) {
+                    Text(
+                        text = "${sheet.trackCount} 首",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White.copy(alpha = 0.90f)
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(7.dp))
+        Text(
+            text = sheet.name,
+            style = MaterialTheme.typography.bodySmall,
+            fontWeight = FontWeight.SemiBold,
+            color = skin.text,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
+        if (sheet.creatorName.isNotBlank()) {
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = sheet.creatorName,
+                style = MaterialTheme.typography.labelSmall,
+                color = skin.textMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }

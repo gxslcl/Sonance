@@ -45,6 +45,11 @@ Thumbs.db
 /.apkx/
 /vinyl-theme-preview/
 /promo/
+/desktop/
+/docs/
+# 桌面文件
+/desktop-tauri/
+
 
 # ---------- Python（tools 下的辅助脚本）----------
 __pycache__/

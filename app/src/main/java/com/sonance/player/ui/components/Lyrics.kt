@@ -50,6 +50,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -726,7 +727,8 @@ fun LyricsOverlay(
                             adaptMode = adaptMode,
                             skin = effectiveLyricSkin,
                             scrollHaptic = scrollHaptic,
-                            hasBackdrop = glassStyle != GlassStyle.OFF
+                            hasBackdrop = glassStyle != GlassStyle.OFF,
+                            hasCustomColor = manualColorArgb != 0
                         )
                         }
                         }
@@ -1096,30 +1098,38 @@ fun LyricsOverlay(
                     lyricsSource = result?.source,
                     durationMs = song.durationMs,
                     onDismiss = { showSearch = false },
-                    onConfirm = { title, artist ->
-                        showSearch = false
-                        searching = true
-                        notice = null
-                        scope.launch {
-                            val r = LyricsRepository.searchOnline(
-                                context = context,
-                                title = title,
-                                artist = artist,
-                                album = song.album,
-                                apiBase = apiBase,
-                                convertToSimplified = convertT2S,
-                                // 同时按原始元数据 / songId 落一份，重启后 load 才能命中
-                                originTitle = song.title,
-                                originArtist = song.artist,
-                                originSongId = song.id
-                            )
-                            result = r
-                            searching = false
-                            notice = if (r.lyrics == null) {
-                                "没找到「$title${if (artist.isNotBlank()) " - $artist" else ""}」的歌词，换个写法再试"
-                            } else {
-                                null
-                            }
+                    onSearchCandidates = { title, artist ->
+                        LyricsRepository.searchCandidates(
+                            title = title,
+                            artist = artist,
+                            album = song.album,
+                            apiBase = apiBase,
+                            targetDurationMs = song.durationMs
+                        )
+                    },
+                    onFetchCandidate = { candidate ->
+                        LyricsRepository.fetchCandidateText(candidate)
+                    },
+                    onApplyCandidate = { candidate, rawText ->
+                        val r = LyricsRepository.applyOnlineLyrics(
+                            context = context,
+                            title = candidate.title.ifBlank { song.title },
+                            artist = candidate.artist.ifBlank { song.artist },
+                            apiBase = apiBase,
+                            rawText = rawText,
+                            convertToSimplified = convertT2S,
+                            originTitle = song.title,
+                            originArtist = song.artist,
+                            originSongId = song.id
+                        )
+                        result = r
+                        if (r.lyrics != null) {
+                            showSearch = false
+                            notice = "已切换为「${candidate.title} · ${candidate.sourceLabel}」歌词"
+                            true
+                        } else {
+                            notice = "该版本歌词内容无效，请尝试其他版本"
+                            false
                         }
                     },
                     onImportFile = {
@@ -3178,7 +3188,9 @@ private fun LyricsSearchPanel(
     lyricsSource: LyricsSource? = null,
     durationMs: Long = 0L,
     onDismiss: () -> Unit,
-    onConfirm: (title: String, artist: String) -> Unit,
+    onSearchCandidates: suspend (title: String, artist: String) -> List<com.sonance.player.data.LyricsCandidate>,
+    onFetchCandidate: suspend (com.sonance.player.data.LyricsCandidate) -> String?,
+    onApplyCandidate: suspend (com.sonance.player.data.LyricsCandidate, String) -> Boolean,
     onImportFile: () -> Unit,
     onImportText: (rawText: String) -> Unit,
     onSaveEditedLyrics: (rawText: String) -> Unit,
@@ -3186,6 +3198,7 @@ private fun LyricsSearchPanel(
 ) {
     val skin = LocalSkin.current
     val clipboard = LocalClipboardManager.current
+    val scope = rememberCoroutineScope()
     var title by remember { mutableStateOf(initialTitle) }
     var artist by remember { mutableStateOf(initialArtist) }
     var mode by remember { mutableStateOf(LyricsDialogMode.MANAGE) }
@@ -3193,6 +3206,34 @@ private fun LyricsSearchPanel(
     var editText by remember(initialLyricsRaw) { mutableStateOf(initialLyricsRaw.orEmpty()) }
     var confirmDelete by remember { mutableStateOf(false) }
     var copiedLyrics by remember { mutableStateOf(false) }
+
+    var searchingCandidates by remember { mutableStateOf(false) }
+    var candidates by remember { mutableStateOf<List<com.sonance.player.data.LyricsCandidate>>(emptyList()) }
+    var candidateError by remember { mutableStateOf<String?>(null) }
+    var previewMap by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var loadingCandidateId by remember { mutableStateOf<String?>(null) }
+    var expandedCandidateId by remember { mutableStateOf<String?>(null) }
+
+    fun triggerCandidateSearch() {
+        val qTitle = title.trim()
+        val qArtist = artist.trim()
+        if (qTitle.isBlank() || searchingCandidates) return
+        searchingCandidates = true
+        candidateError = null
+        expandedCandidateId = null
+        scope.launch {
+            val found = runCatching { onSearchCandidates(qTitle, qArtist) }.getOrDefault(emptyList())
+            candidates = found
+            val preloaded = found.mapNotNull { c -> c.preloadedRaw?.let { c.id to it } }.toMap()
+            if (preloaded.isNotEmpty()) {
+                previewMap = previewMap + preloaded
+            }
+            searchingCandidates = false
+            if (found.isEmpty()) {
+                candidateError = "未找到「$qTitle${if (qArtist.isNotBlank()) " - $qArtist" else ""}」的在线歌词版本，可修改歌名/歌手重试"
+            }
+        }
+    }
 
     LaunchedEffect(copiedLyrics) {
         if (!copiedLyrics) return@LaunchedEffect
@@ -3257,10 +3298,8 @@ private fun LyricsSearchPanel(
                 LyricsDialogMode.MANAGE -> {
                     if (onlineEnabled) {
                         PillButton(
-                            label = "搜索",
-                            onClick = {
-                                if (title.isNotBlank()) onConfirm(title.trim(), artist.trim())
-                            }
+                            label = if (searchingCandidates) "搜索中…" else "搜索",
+                            onClick = { triggerCandidateSearch() }
                         )
                     }
                 }
@@ -3471,6 +3510,186 @@ private fun LyricsSearchPanel(
                             onValueChange = { artist = it },
                             skin = skin
                         )
+                    }
+
+                    // 多版本歌词候选列表（与封面搜索类似，可预览并挑选最匹配版本）
+                    if (searchingCandidates || candidateError != null || candidates.isNotEmpty()) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(skin.surface2)
+                                .border(0.8.dp, skin.border, RoundedCornerShape(12.dp))
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            when {
+                                searchingCandidates -> {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        CircularProgressIndicator(
+                                            color = skin.accent,
+                                            trackColor = skin.surface3,
+                                            strokeWidth = 2.dp,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Text(
+                                            "正在从多平台搜索歌词版本…",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = skin.textDim
+                                        )
+                                    }
+                                }
+                                candidateError != null -> {
+                                    Text(
+                                        candidateError!!,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = skin.danger
+                                    )
+                                }
+                                candidates.isNotEmpty() -> {
+                                    Text(
+                                        "找到 ${candidates.size} 个版本 · 可先预览再应用",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = skin.text
+                                    )
+                                    candidates.forEach { c ->
+                                        val isExpanded = expandedCandidateId == c.id
+                                        val isBusy = loadingCandidateId == c.id
+                                        val previewText = previewMap[c.id]
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(skin.surface)
+                                                .border(
+                                                    width = if (isExpanded) 1.dp else 0.6.dp,
+                                                    color = if (isExpanded) skin.accent else skin.border,
+                                                    shape = RoundedCornerShape(10.dp)
+                                                )
+                                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                Column(Modifier.weight(1f)) {
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                    ) {
+                                                        Text(
+                                                            text = c.title.ifBlank { "未知曲目" },
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            color = skin.text,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                            modifier = Modifier.weight(1f, fill = false)
+                                                        )
+                                                        Text(
+                                                            text = c.sourceLabel,
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = skin.accent,
+                                                            modifier = Modifier
+                                                                .clip(RoundedCornerShape(4.dp))
+                                                                .background(skin.accent.copy(alpha = 0.14f))
+                                                                .padding(horizontal = 5.dp, vertical = 1.dp)
+                                                        )
+                                                    }
+                                                    val meta = buildString {
+                                                        append(c.artist.ifBlank { "未知歌手" })
+                                                        if (c.album.isNotBlank()) append(" · ").append(c.album)
+                                                        if (c.durationMs > 0L) {
+                                                            val totalSec = (c.durationMs / 1000L).toInt()
+                                                            append(" · %d:%02d".format(totalSec / 60, totalSec % 60))
+                                                        }
+                                                    }
+                                                    Text(
+                                                        text = meta,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = skin.textMuted,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                                DialogActionChip(
+                                                    label = if (isExpanded) "收起" else "预览",
+                                                    onClick = {
+                                                        if (isExpanded) {
+                                                            expandedCandidateId = null
+                                                        } else if (previewText != null) {
+                                                            expandedCandidateId = c.id
+                                                        } else if (loadingCandidateId == null) {
+                                                            loadingCandidateId = c.id
+                                                            scope.launch {
+                                                                val fetched = runCatching { onFetchCandidate(c) }.getOrNull()
+                                                                loadingCandidateId = null
+                                                                if (fetched != null) {
+                                                                    previewMap = previewMap + (c.id to fetched)
+                                                                    expandedCandidateId = c.id
+                                                                } else {
+                                                                    candidateError = "「${c.title} · ${c.sourceLabel}」暂无歌词内容"
+                                                                }
+                                                            }
+                                                        }
+                                                    },
+                                                    highlighted = isExpanded,
+                                                    skin = skin
+                                                )
+                                                DialogActionChip(
+                                                    label = if (isBusy) "…" else "应用",
+                                                    onClick = {
+                                                        if (loadingCandidateId != null) return@DialogActionChip
+                                                        loadingCandidateId = c.id
+                                                        scope.launch {
+                                                            val raw = previewText ?: runCatching { onFetchCandidate(c) }.getOrNull()
+                                                            if (raw != null) {
+                                                                previewMap = previewMap + (c.id to raw)
+                                                                val ok = onApplyCandidate(c, raw)
+                                                                if (!ok) {
+                                                                    candidateError = "「${c.title} · ${c.sourceLabel}」歌词解析失败，请试其他版本"
+                                                                }
+                                                            } else {
+                                                                candidateError = "「${c.title} · ${c.sourceLabel}」暂无歌词内容"
+                                                            }
+                                                            loadingCandidateId = null
+                                                        }
+                                                    },
+                                                    highlighted = true,
+                                                    skin = skin
+                                                )
+                                            }
+                                            if (isExpanded && previewText != null) {
+                                                val snippet = remember(previewText) {
+                                                    previewText
+                                                        .lineSequence()
+                                                        .map { it.replace(Regex("""\[[^\]]*]"""), "").replace(Regex("""<[^>]*>"""), "").trim() }
+                                                        .filter { it.isNotEmpty() }
+                                                        .take(8)
+                                                        .joinToString("\n")
+                                                        .ifBlank { previewText.take(240) }
+                                                }
+                                                Text(
+                                                    text = snippet,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = skin.textDim,
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .clip(RoundedCornerShape(8.dp))
+                                                        .background(skin.surface2)
+                                                        .padding(horizontal = 10.dp, vertical = 8.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     // 本地与已下载歌词管理

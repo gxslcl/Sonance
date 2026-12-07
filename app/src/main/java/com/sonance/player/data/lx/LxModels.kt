@@ -39,6 +39,23 @@ enum class LxPlatform(
 }
 
 /**
+ * 洛雪在线乐库页面的视觉呈现风格。
+ */
+enum class LxVisualStyle(
+    val id: String,
+    val title: String,
+    val subtitle: String
+) {
+    NOCTURNE("nocturne", "流光画廊", "跟随当前主题 · 横滑画报轮播 · 无框封面双列"),
+    LUMINOUS("luminous", "杂志空间", "跟随当前主题 · 首推横幅 · 快捷入口 · 浮影双列");
+
+    companion object {
+        fun fromId(id: String?): LxVisualStyle =
+            entries.firstOrNull { it.id == id?.trim() } ?: NOCTURNE
+    }
+}
+
+/**
  * 洛雪音源请求的音质档位（标准协议字符串：`128k` / `320k` / `flac` / `flac24bit`）。
  */
 enum class LxQuality(
@@ -198,7 +215,7 @@ data class LxLyricData(
 )
 
 /** 洛雪在线页搜索对象切换（单曲 / 歌单）。 */
-enum class LxSearchMode { SONG, SHEET }
+enum class LxSearchMode { SONG, SHEET, ARTIST }
 
 /** 打开洛雪榜单或精选歌单详情页时传递的目标信息。 */
 @Immutable

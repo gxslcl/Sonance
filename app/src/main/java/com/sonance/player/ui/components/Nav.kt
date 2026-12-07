@@ -442,7 +442,8 @@ fun AppTopBar(
      * 顶栏图标选「无」（[logoId] == "none"）时，左上角保留一块**透明可点**区域，
      * 单击走这里（进设置）。图标融入背景、但位置还在，用户不至于找不到入口。
      */
-    onLogoClick: (() -> Unit)? = null
+    onLogoClick: (() -> Unit)? = null,
+    centerContent: (@Composable () -> Unit)? = null
 ) {
     val skin = LocalSkin.current
     val dense = LocalDenseLayout.current
@@ -463,10 +464,13 @@ fun AppTopBar(
         }
     }
 
-    Row(
+    Box(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 8.dp, vertical = if (dense || compactLandscape) 2.dp else 8.dp),
+            .padding(horizontal = 8.dp, vertical = if (dense || compactLandscape) 2.dp else 8.dp)
+    ) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp)
     ) {
@@ -543,7 +547,31 @@ fun AppTopBar(
             }
         }
         Spacer(Modifier.width(6.dp))
-        if (subtitleInline && subtitle != null) {
+        if (centerContent != null) {
+            if (title.isNotBlank()) {
+                Text(
+                    text = title,
+                    style = (if (dense) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge).let { st ->
+                        if (skin.inkTheme) st.copy(
+                            fontFamily = androidx.compose.ui.text.font.FontFamily.Serif,
+                            letterSpacing = 1.sp
+                        ) else st
+                    },
+                    fontWeight = FontWeight.Bold,
+                    color = skin.text,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.then(
+                        if (titleDoubleTap != null) {
+                            Modifier.clickable(onClick = titleDoubleTap)
+                        } else {
+                            Modifier
+                        }
+                    )
+                )
+            }
+            Spacer(Modifier.weight(1f))
+        } else if (subtitleInline && subtitle != null) {
             // 标题 + 副标题同一行。用基线对齐，两种字号看起来才是在一条线上。
             // 标题 `weight(1f, fill = false)`：空间不够时先压缩标题（省略号），
             // 副标题（信息量更大）保持完整。
@@ -625,5 +653,11 @@ fun AppTopBar(
             }
         }
         actions?.invoke()
+    }
+    if (centerContent != null) {
+        Box(modifier = Modifier.align(Alignment.Center)) {
+            centerContent()
+        }
+    }
     }
 }

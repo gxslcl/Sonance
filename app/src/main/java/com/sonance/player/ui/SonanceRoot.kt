@@ -1840,16 +1840,29 @@ private fun CompactLayout(
                 .navigationBarsPadding()
         ) {
             Column(Modifier.fillMaxSize()) {
+            val inLxHome = detail == null && vm.tab == LibraryTab.ONLINE && vm.onlineMode == OnlineMode.LX
             AppTopBar(
                 // 主页面标题固定成**应用名**：原来跟着页签换（"全部歌曲 · 共 N 首 ·
                 // 21 小时"），每切一次页文字都在变，顶栏永远没有稳定锚点。
                 // 详情页仍是专辑/艺术家名 —— 那是"我在看什么"的位置指示。
                 title = detail?.let { detailTitle(vm, it) } ?: vm.appDisplayName,
-                subtitle = detail?.let { detailSubtitle(vm, it) } ?: tabSubtitle(vm),
+                subtitle = if (inLxHome) null else (detail?.let { detailSubtitle(vm, it) } ?: tabSubtitle(vm)),
                 // 列表页把统计并进标题行（省一整行）；详情页标题可能是长专辑名，
                 // 挤一行会把标题截没，所以保持两行
                 subtitleInline = detail == null,
                 modifier = Modifier.statusBarsPadding(),
+                centerContent = if (inLxHome) {
+                    {
+                        com.sonance.player.ui.screens.LxTopDiscoverChartsToggle(
+                            selectedTab = vm.lxHomeSectionTab,
+                            isSearching = vm.lxQuery.isNotBlank(),
+                            onSelectTab = { tabIdx ->
+                                if (vm.lxQuery.isNotBlank()) vm.clearLxSearch()
+                                vm.changeLxHomeSectionTab(tabIdx)
+                            }
+                        )
+                    }
+                } else null,
                 // 双击标题/logo → 改应用名、换**顶栏图标**（不是桌面图标）
                 onTitleDoubleTap = if (detail == null) {
                     { showBrandEditor = true }
@@ -1918,7 +1931,7 @@ private fun CompactLayout(
                     }
 
                     val topBarIconDp = vm.topBarIconSize.actionIconDp.dp
-                    val showDownloadEntry = vm.hasActiveDownloads || inOnline
+                    val showDownloadEntry = vm.hasActiveDownloads && !inOnline
                     if (vm.topBarIconsMode) {
                         // 下载管理智能入口：仅在有下载任务或处于在线音乐页时出现，平时不占主界面顶栏空间
                         if (showDownloadEntry) {
@@ -2067,6 +2080,37 @@ private fun CompactLayout(
                     // 右下角悬浮按钮组：放大镜（聚焦搜索框 + 弹键盘）在上，
                     // 定位（回到正在播放）在下。放大镜在曲库滑动页常驻；
                     // 定位按钮只在歌曲列表页（全部 / 最近 / 收藏）且当前歌不在可视区时出现。
+                    if (detail == null && vm.tab == LibraryTab.ONLINE) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(end = 19.dp, bottom = if (floating) 5.dp else 13.dp)
+                                .size(42.dp)
+                                .clip(CircleShape)
+                                .background(skin.surface.copy(alpha = 0.68f))
+                                .border(1.dp, skin.border, CircleShape)
+                                .clickable { vm.openDownloadManager() },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            androidx.compose.material3.Icon(
+                                imageVector = SonanceIcons.Download,
+                                contentDescription = if (vm.hasActiveDownloads) "正在下载 (${vm.activeDownloadCount})" else "下载管理",
+                                tint = if (vm.hasActiveDownloads) skin.accent else skin.textDim,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            if (vm.hasActiveDownloads) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(top = 8.dp, end = 8.dp)
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(skin.accent)
+                                )
+                            }
+                        }
+                    }
+
                     if (detail == null && vm.tab in vm.pagerTabs) {
                         Column(
                             modifier = Modifier
@@ -3134,10 +3178,9 @@ private fun tabSubtitle(vm: SonanceViewModel): String {
     // 用它会让"最近听过 N 首"比列表里实际少几首
     LibraryTab.RECENT -> "最近听过 ${vm.recentEntries.size} 首"
     LibraryTab.ONLINE -> when {
-        vm.onlineMode == OnlineMode.LX && !vm.onlineMusicEnabled -> "洛雪音源 · 未开启"
-        vm.onlineMode == OnlineMode.LX -> vm.lxActiveScript?.let { "洛雪音源 · ${it.meta.name}" }
-            ?: "洛雪音源 · 请先导入 .js"
-        vm.onlineMusicEnabled -> "搜索并播放网络歌曲"
+        vm.onlineMode == OnlineMode.LX && !vm.onlineMusicEnabled -> "在线乐库 · 未开启"
+        vm.onlineMode == OnlineMode.LX -> "在线乐库"
+        vm.onlineMusicEnabled -> "在线乐库"
         else -> "未开启 · 点击开启"
     }
     LibraryTab.FAVORITES -> "已收藏 ${vm.favorites.size} 首"

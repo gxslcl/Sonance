@@ -5028,6 +5028,9 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
     var lxQuality by mutableStateOf(prefs.lxQuality)
         private set
 
+    var lxVisualStyle by mutableStateOf(prefs.lxVisualStyle)
+        private set
+
     var lxAutoFallback by mutableStateOf(prefs.lxAutoFallback)
         private set
 
@@ -5934,6 +5937,13 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
         showToast("洛雪优先音质：${q.title}")
     }
 
+    fun changeLxVisualStyle(style: com.sonance.player.data.lx.LxVisualStyle) {
+        if (lxVisualStyle == style) return
+        lxVisualStyle = style
+        prefs.lxVisualStyle = style
+        showToast("乐库风格：${style.title}")
+    }
+
     fun changeLxAutoFallback(enabled: Boolean) {
         lxAutoFallback = enabled
         prefs.lxAutoFallback = enabled
@@ -6011,7 +6021,7 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
         val mode = lxSearchMode
         lxSearchJob = viewModelScope.launch {
             when (mode) {
-                LxSearchMode.SONG -> {
+                LxSearchMode.SONG, LxSearchMode.ARTIST -> {
                     lxSongSearching = true
                     lxSongError = null
                     val page = LxCatalogProvider.searchSongs(platform, q, limit = LX_PAGE_SIZE, offset = 0)
@@ -6048,12 +6058,25 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    suspend fun fetchLxArtistTracksPage(
+        platformId: String,
+        artistName: String,
+        offset: Int
+    ): com.sonance.player.data.RemoteSearchPage? {
+        if (!onlineMusicEnabled || artistName.isBlank()) return null
+        val page = LxCatalogProvider.searchSongs(platformId, artistName.trim(), limit = LX_PAGE_SIZE, offset = offset)
+        if (page != null && page.tracks.isNotEmpty()) {
+            lxRepo.rememberTrackHints(platformId, page.tracks)
+        }
+        return page
+    }
+
     fun loadMoreLx() {
         val q = lxQuery.trim()
         if (!onlineMusicEnabled || q.isEmpty()) return
         val platform = lxPlatform
         when (lxSearchMode) {
-            LxSearchMode.SONG -> {
+            LxSearchMode.SONG, LxSearchMode.ARTIST -> {
                 if (lxSongSearching || lxSongLoadingMore || !lxSongHasMore) return
                 val offset = lxSongResults.size
                 lxLoadMoreJob = viewModelScope.launch {

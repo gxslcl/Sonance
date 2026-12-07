@@ -4720,6 +4720,43 @@ private fun LxSettingsContent(
 
         Spacer(Modifier.height(10.dp))
 
+        // 2.2 洛雪乐库视觉风格切换（暗夜流光画廊 / 宣纸雾光空间）
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .background(skin.surface2)
+                .padding(14.dp)
+        ) {
+            Text(
+                "乐库视觉风格",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = skin.text
+            )
+            Spacer(Modifier.height(8.dp))
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                com.sonance.player.data.lx.LxVisualStyle.entries.forEach { style ->
+                    TagChip(
+                        label = style.title,
+                        selected = vm.lxVisualStyle == style,
+                        onClick = { vm.changeLxVisualStyle(style) }
+                    )
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                vm.lxVisualStyle.subtitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = skin.textDim
+            )
+        }
+
+        Spacer(Modifier.height(10.dp))
+
         // 2.5 无感多音源兜底（默认开启）
         SettingsSwitchRow(
             title = "无感多音源兜底",

@@ -8,6 +8,7 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
@@ -19,6 +20,21 @@ import java.nio.ByteBuffer
 import java.nio.charset.Charset
 import java.nio.charset.CodingErrorAction
 import javax.xml.parsers.DocumentBuilderFactory
+
+/**
+ * 在线搜索到的歌词候选版本（支持多平台多版本供用户试听/预览并选择应用）。
+ */
+data class LyricsCandidate(
+    val id: String,
+    val title: String,
+    val artist: String,
+    val album: String,
+    val durationMs: Long,
+    val sourceLabel: String,
+    val platform: String,
+    val remoteId: String,
+    val preloadedRaw: String? = null
+)
 
 /**
  * 逐字/逐词片段。
@@ -357,14 +373,193 @@ object LyricsRepository {
         val key = LyricsCache.keyOf(title, artist, apiBase)
             ?: "manual:${title.lowercase()}|${artist.lowercase()}"
         val online = OnlineLyrics.fetch(apiBase, title, artist, album)
-
         if (online.isNullOrBlank()) {
             val miss = LyricsResult(null, null)
             // 不落盘、不写哨兵，只放内存缓存（避免同一次会话里重发请求）
             cache.put(key, miss)
             return@withContext miss
         }
+        persistOnlineLyrics(
+            context = context,
+            key = key,
+            online = online,
+            apiBase = apiBase,
+            convertToSimplified = convertToSimplified,
+            originTitle = originTitle,
+            originArtist = originArtist,
+            originSongId = originSongId
+        )
+    }
 
+    /**
+     * 搜索多个在线歌词候选版本（并行检索网易云 / QQ音乐 / 酷我 / 自定义 LrcAPI），
+     * 按标题/歌手/时长匹配度排序，供用户在弹窗中预览并自由切换。
+     */
+    suspend fun searchCandidates(
+        title: String,
+        artist: String,
+        album: String,
+        apiBase: String,
+        targetDurationMs: Long = 0L
+    ): List<LyricsCandidate> = withContext(Dispatchers.IO) {
+        val cleanTitle = title.trim()
+        val cleanArtist = artist.trim()
+        val kw = listOf(cleanTitle, cleanArtist).filter { it.isNotBlank() }.joinToString(" ")
+        if (kw.isBlank()) return@withContext emptyList()
+
+        coroutineScope {
+            val wyTask = async {
+                runCatching { NeteaseSource.search(kw, limit = 6, offset = 0)?.tracks.orEmpty() }
+                    .getOrDefault(emptyList())
+                    .map { t ->
+                        LyricsCandidate(
+                            id = "wy:${t.remoteId}",
+                            title = t.title,
+                            artist = t.artist,
+                            album = t.album,
+                            durationMs = t.durationMs,
+                            sourceLabel = "网易云",
+                            platform = "wy",
+                            remoteId = t.remoteId
+                        )
+                    }
+            }
+            val txTask = async {
+                runCatching {
+                    com.sonance.player.data.lx.LxCatalogProvider.searchSongs("tx", kw, limit = 5, offset = 0)?.tracks.orEmpty()
+                }.getOrDefault(emptyList()).map { t ->
+                    LyricsCandidate(
+                        id = "tx:${t.remoteId}",
+                        title = t.title,
+                        artist = t.artist,
+                        album = t.album,
+                        durationMs = t.durationMs,
+                        sourceLabel = "QQ音乐",
+                        platform = "tx",
+                        remoteId = t.remoteId
+                    )
+                }
+            }
+            val kwTask = async {
+                runCatching {
+                    com.sonance.player.data.lx.LxCatalogProvider.searchSongs("kw", kw, limit = 4, offset = 0)?.tracks.orEmpty()
+                }.getOrDefault(emptyList()).map { t ->
+                    LyricsCandidate(
+                        id = "kw:${t.remoteId}",
+                        title = t.title,
+                        artist = t.artist,
+                        album = t.album,
+                        durationMs = t.durationMs,
+                        sourceLabel = "酷我",
+                        platform = "kw",
+                        remoteId = t.remoteId
+                    )
+                }
+            }
+            val lrcApiTask = async {
+                if (apiBase.isBlank()) {
+                    emptyList()
+                } else {
+                    val raw = runCatching { OnlineLyrics.fetch(apiBase, cleanTitle, cleanArtist, album) }.getOrNull()
+                    if (raw.isNullOrBlank()) emptyList() else listOf(
+                        LyricsCandidate(
+                            id = "lrcapi:${cleanTitle.lowercase()}|${cleanArtist.lowercase()}",
+                            title = cleanTitle,
+                            artist = cleanArtist,
+                            album = album,
+                            durationMs = targetDurationMs,
+                            sourceLabel = "LrcAPI",
+                            platform = "lrcapi",
+                            remoteId = "",
+                            preloadedRaw = raw
+                        )
+                    )
+                }
+            }
+
+            val merged = (wyTask.await() + txTask.await() + kwTask.await() + lrcApiTask.await())
+                .distinctBy { it.id }
+
+            fun score(c: LyricsCandidate): Int {
+                var s = 0
+                val ct = c.title.trim().lowercase()
+                val tt = cleanTitle.lowercase()
+                if (ct == tt) s += 100 else if (ct.contains(tt) || tt.contains(ct)) s += 50
+                if (cleanArtist.isNotBlank()) {
+                    val ca = c.artist.trim().lowercase()
+                    val ta = cleanArtist.lowercase()
+                    if (ca == ta) s += 80 else if (ca.contains(ta) || ta.contains(ca)) s += 40
+                }
+                if (targetDurationMs > 0L && c.durationMs > 0L) {
+                    val diff = kotlin.math.abs(targetDurationMs - c.durationMs)
+                    s += when {
+                        diff <= 3_000L -> 40
+                        diff <= 10_000L -> 20
+                        else -> -10
+                    }
+                }
+                if (c.platform == "wy") s += 10
+                return s
+            }
+
+            merged.sortedByDescending { score(it) }.take(15)
+        }
+    }
+
+    /** 拉取指定候选版本的原始歌词文本。 */
+    suspend fun fetchCandidateText(candidate: LyricsCandidate): String? = withContext(Dispatchers.IO) {
+        candidate.preloadedRaw?.takeIf { it.isNotBlank() }?.let { return@withContext it }
+        when (candidate.platform) {
+            "wy" -> runCatching { NeteaseSource.lyrics(candidate.remoteId, withTranslation = true) }.getOrNull()
+            "tx", "kw", "kg" -> runCatching {
+                com.sonance.player.data.lx.LxCatalogProvider.fetchLyric(
+                    platform = candidate.platform,
+                    remoteId = candidate.remoteId,
+                    title = candidate.title,
+                    artist = candidate.artist,
+                    durationMs = candidate.durationMs
+                )
+            }.getOrNull()
+            else -> null
+        }?.takeIf { it.isNotBlank() }
+    }
+
+    /** 应用用户选中的在线歌词版本，并同步写入缓存与 songId 映射。 */
+    suspend fun applyOnlineLyrics(
+        context: Context,
+        title: String,
+        artist: String,
+        apiBase: String,
+        rawText: String,
+        convertToSimplified: Boolean = true,
+        originTitle: String = "",
+        originArtist: String = "",
+        originSongId: Long = 0L
+    ): LyricsResult = withContext(Dispatchers.IO) {
+        val key = LyricsCache.keyOf(title, artist, apiBase)
+            ?: "manual:${title.lowercase()}|${artist.lowercase()}"
+        persistOnlineLyrics(
+            context = context,
+            key = key,
+            online = rawText,
+            apiBase = apiBase,
+            convertToSimplified = convertToSimplified,
+            originTitle = originTitle,
+            originArtist = originArtist,
+            originSongId = originSongId
+        )
+    }
+
+    private suspend fun persistOnlineLyrics(
+        context: Context,
+        key: String,
+        online: String,
+        apiBase: String,
+        convertToSimplified: Boolean,
+        originTitle: String,
+        originArtist: String,
+        originSongId: Long
+    ): LyricsResult {
         LyricsCache.store(context, key, online)
         // 用户手填的歌名/歌手常常和媒体标签不一样（改错别字、去掉「(Live)」后缀）。
         // 只按手填内容存，下次 load 用原始元数据算 key 永远命中不了 —— 表现就是
@@ -387,7 +582,7 @@ object LyricsRepository {
         }
         if (originSongId != 0L) cache.put("id:$originSongId", result)
         revision.value++
-        result
+        return result
     }
 
     /** 手动导入歌词文本（支持外部 .lrc/.txt 文件或粘贴），优先于内嵌与在线歌词 */

@@ -200,28 +200,80 @@ fun OnlineScreen(
 
     Column(modifier.fillMaxSize()) {
 
-        // ---- 顶部栏：单曲 / 歌单 + 右侧登录/账号入口（对齐下方「只看可播」开关） ----
+        // ---- 搜索框（纯净无前置胶囊） ----
         var showLoginSheet by remember { mutableStateOf(false) }
         var showAccountSheet by remember { mutableStateOf(false) }
         val skin = LocalSkin.current
+
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp)
-                .padding(top = 0.dp, bottom = if (dense) 4.dp else 8.dp),
+                .padding(top = if (dense) 2.dp else 4.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            ChipsRow(
-                chips = listOf(
-                    "单曲" to (vm.onlineSearchMode == OnlineSearchMode.SINGLE),
-                    "歌单" to (vm.onlineSearchMode == OnlineSearchMode.PLAYLIST)
-                ),
-                onSelect = {
-                    vm.changeOnlineSearchMode(
-                        if (it == 0) OnlineSearchMode.SINGLE else OnlineSearchMode.PLAYLIST
-                    )
-                }
+            SearchField(
+                value = vm.onlineQuery,
+                onValueChange = { vm.onlineQuery = it },
+                placeholder = if (vm.onlineSearchMode == OnlineSearchMode.PLAYLIST) {
+                    "搜索网易云歌单"
+                } else {
+                    "搜索网易云歌曲、歌手或歌单"
+                },
+                modifier = Modifier.weight(1f),
+                height = if (dense) 38.dp else 42.dp,
+                onSearch = { vm.searchOnline() }
             )
+        }
+
+        // ---- 搜索框下方：搜索态显示居中下划线页签（单曲 / 歌单），探索态显示推荐语 + VIP 账号胶囊 ----
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = if (dense) 4.dp else 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (vm.onlineQuery.isNotBlank()) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(20.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    listOf(
+                        OnlineSearchMode.SINGLE to "单曲",
+                        OnlineSearchMode.PLAYLIST to "歌单"
+                    ).forEach { (mode, label) ->
+                        val selected = vm.onlineSearchMode == mode
+                        Column(
+                            modifier = Modifier
+                                .clickable { vm.changeOnlineSearchMode(mode) }
+                                .padding(vertical = 2.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text(
+                                text = label,
+                                fontSize = if (selected) 15.sp else 13.5.sp,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                color = if (selected) skin.text else skin.textMuted
+                            )
+                            Spacer(Modifier.height(3.dp))
+                            Box(
+                                modifier = Modifier
+                                    .width(16.dp)
+                                    .height(2.5.dp)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(if (selected) skin.accent else Color.Transparent)
+                            )
+                        }
+                    }
+                }
+            } else {
+                Text(
+                    text = if (vm.neteaseAccount != null) "今日专属推荐" else "网易云音乐",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = skin.textMuted
+                )
+            }
             Spacer(Modifier.weight(1f))
             OnlineAccountActionPill(
                 account = vm.neteaseAccount,
@@ -246,28 +298,6 @@ fun OnlineScreen(
                 vm = vm,
                 onSwitchAccount = { showLoginSheet = true },
                 onDismiss = { showAccountSheet = false }
-            )
-        }
-
-        // ---- 搜索框 ----
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp)
-                .padding(top = if (dense) 2.dp else 4.dp, bottom = if (dense) 2.dp else 4.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            SearchField(
-                value = vm.onlineQuery,
-                onValueChange = { vm.onlineQuery = it },
-                placeholder = if (vm.onlineSearchMode == OnlineSearchMode.PLAYLIST) {
-                    "搜索歌单"
-                } else {
-                    "搜索在线歌曲"
-                },
-                modifier = Modifier.weight(1f),
-                height = if (dense) 36.dp else 40.dp,
-                onSearch = { vm.searchOnline() }
             )
         }
 
@@ -876,174 +906,152 @@ private fun LoggedInHeroHome(
     LazyColumn(
         state = homeListState,
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 96.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+        contentPadding = PaddingValues(top = 4.dp, bottom = 96.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp)
     ) {
-        // 1. 非对称 Bento Hero
-        item(key = "bento_hero") {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(174.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+        // 1. Editorial Spotlight · 宽幅焦点横滑舞台（每日推荐 / 我喜欢的 / 私人 FM）
+        item(key = "spotlight_carousel") {
+            val likedThumb = likedPlaylist?.coverUrl?.let { vm.playlistThumbUrl(likedPlaylist, THUMB_PX) }
+            val likedCover = rememberRemoteCover(likedThumb, THUMB_PX)
+            val spotlightState = rememberLazyListState()
+
+            LazyRow(
+                state = spotlightState,
+                contentPadding = PaddingValues(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // 左主卡：每日私人推荐
-                Box(
-                    modifier = Modifier
-                        .weight(1.22f)
-                        .fillMaxHeight()
-                        .tvFocusHighlight(shape = RoundedCornerShape(16.dp), borderWidth = 2.5.dp, focusedScale = 1.02f)
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(
-                            Brush.linearGradient(
-                                listOf(
-                                    skin.accent.copy(alpha = 0.55f),
-                                    skin.surface3
+                // Card 1: 每日私人推荐
+                item(key = "spot_daily") {
+                    Box(
+                        modifier = Modifier
+                            .width(284.dp)
+                            .height(148.dp)
+                            .tvFocusHighlight(shape = RoundedCornerShape(22.dp), borderWidth = 2.5.dp, focusedScale = 1.02f)
+                            .clip(RoundedCornerShape(22.dp))
+                            .background(
+                                Brush.linearGradient(
+                                    listOf(Color(0xFF2D2934), Color(0xFF16171D))
                                 )
                             )
-                        )
-                        .border(1.dp, skin.accent.copy(alpha = 0.25f), RoundedCornerShape(16.dp))
-                        .clickable { onOpenPlaylist(vm.dailyRecommendPlaylist()) }
-                ) {
-                    if (heroCover != null) {
-                        Image(
-                            bitmap = heroCover,
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                        Box(
-                            Modifier
-                                .fillMaxSize()
-                                .background(
-                                    Brush.verticalGradient(
-                                        0f to Color.Black.copy(alpha = 0.24f),
-                                        0.45f to Color.Black.copy(alpha = 0.54f),
-                                        1f to Color.Black.copy(alpha = 0.90f)
-                                    )
-                                )
-                        )
-                    } else {
-                        Box(
-                            Modifier
-                                .fillMaxSize()
-                                .background(
-                                    Brush.verticalGradient(
-                                        0f to Color.Black.copy(alpha = 0.14f),
-                                        1f to Color.Black.copy(alpha = 0.68f)
-                                    )
-                                )
-                        )
-                    }
-
-                    // 顶部日期角标
-                    Row(
-                        modifier = Modifier
-                            .align(Alignment.TopStart)
-                            .padding(12.dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(Color.Black.copy(alpha = 0.42f))
-                            .padding(horizontal = 7.dp, vertical = 3.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(22.dp))
+                            .clickable { onOpenPlaylist(vm.dailyRecommendPlaylist()) }
                     ) {
-                        Text(
-                            text = "DAILY MIX",
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 10.sp
-                            ),
-                            fontWeight = FontWeight.Bold,
-                            color = Color.White
-                        )
-                        Text(
-                            text = dateTag,
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 10.sp
-                            ),
-                            color = skin.accent
-                        )
-                    }
-
-                    // 底部文案与一键播按钮
-                    Row(
-                        modifier = Modifier
-                            .align(Alignment.BottomStart)
-                            .fillMaxWidth()
-                            .padding(12.dp),
-                        verticalAlignment = Alignment.Bottom,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                text = "每日私人推荐",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = Color.White,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Spacer(Modifier.height(3.dp))
-                            Text(
-                                text = if (dailyTracks.isNotEmpty()) {
-                                    "${dailyTracks.size} 首 · ${account.nickname.ifBlank { "专属口味" }}"
-                                } else if (vm.onlineHomeLoading) {
-                                    "正在生成今日歌单…"
-                                } else {
-                                    "点此查看今日推荐"
-                                },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color.White.copy(alpha = 0.84f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                        if (heroCover != null) {
+                            Image(
+                                bitmap = heroCover,
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
                             )
                         }
-                        Spacer(Modifier.width(8.dp))
                         Box(
+                            Modifier
+                                .fillMaxSize()
+                                .background(
+                                    Brush.verticalGradient(
+                                        0f to Color.Black.copy(alpha = 0.22f),
+                                        0.5f to Color.Black.copy(alpha = 0.48f),
+                                        1f to Color.Black.copy(alpha = 0.88f)
+                                    )
+                                )
+                        )
+                        Column(
                             modifier = Modifier
-                                .size(36.dp)
-                                .tvFocusHighlight(shape = CircleShape, borderWidth = 2.dp, focusedScale = 1.08f)
-                                .clip(CircleShape)
-                                .background(skin.accent.copy(alpha = 0.92f))
-                                .border(1.dp, Color.White.copy(alpha = 0.28f), CircleShape)
-                                .clickable { vm.playDailyRecommend() },
-                            contentAlignment = Alignment.Center
+                                .fillMaxSize()
+                                .padding(15.dp),
+                            verticalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Icon(
-                                imageVector = SonanceIcons.Play,
-                                contentDescription = "播放每日推荐",
-                                tint = Color.White,
-                                modifier = Modifier.size(17.dp)
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(Color.White.copy(alpha = 0.14f))
+                                        .padding(horizontal = 9.dp, vertical = 3.dp)
+                                ) {
+                                    Text(
+                                        text = "DAILY MIX · $dateTag",
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        letterSpacing = 0.7.sp,
+                                        color = Color.White.copy(alpha = 0.94f)
+                                    )
+                                }
+                                if (dailyTracks.isNotEmpty()) {
+                                    Text(
+                                        text = "${dailyTracks.size} 首",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.White.copy(alpha = 0.70f)
+                                    )
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.Bottom,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        text = "每日私人推荐",
+                                        fontSize = 17.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Spacer(Modifier.height(3.dp))
+                                    Text(
+                                        text = if (dailyTracks.isNotEmpty()) {
+                                            "${account.nickname.ifBlank { "专属口味" }} · 今日精选歌单"
+                                        } else if (vm.onlineHomeLoading) {
+                                            "正在生成今日歌单…"
+                                        } else {
+                                            "点此查看今日推荐"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.White.copy(alpha = 0.72f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Spacer(Modifier.width(10.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .clip(CircleShape)
+                                        .background(Color.White.copy(alpha = 0.94f))
+                                        .clickable { vm.playDailyRecommend() },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = SonanceIcons.Play,
+                                        contentDescription = "播放每日推荐",
+                                        tint = Color(0xFF141518),
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
                         }
                     }
                 }
 
-                // 右侧两张叠放小卡：我喜欢的 + 私人 FM
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight(),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    val likedThumb = likedPlaylist?.coverUrl?.let { vm.playlistThumbUrl(likedPlaylist, THUMB_PX) }
-                    val likedCover = rememberRemoteCover(likedThumb, THUMB_PX)
+                // Card 2: 我喜欢的音乐 + 心动模式
+                item(key = "spot_liked") {
                     Box(
                         modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth()
-                            .tvFocusHighlight(shape = RoundedCornerShape(14.dp), borderWidth = 2.5.dp, focusedScale = 1.02f)
-                            .clip(RoundedCornerShape(14.dp))
+                            .width(276.dp)
+                            .height(148.dp)
+                            .tvFocusHighlight(shape = RoundedCornerShape(22.dp), borderWidth = 2.5.dp, focusedScale = 1.02f)
+                            .clip(RoundedCornerShape(22.dp))
                             .background(
                                 Brush.linearGradient(
-                                    listOf(
-                                        Color(0xFF4A1D28),
-                                        skin.surface2
-                                    )
+                                    listOf(Color(0xFF5A1C28), Color(0xFF1C1215))
                                 )
                             )
-                            .border(1.dp, skin.accentDim.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
+                            .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(22.dp))
                             .clickable {
                                 if (likedPlaylist != null) onOpenPlaylist(likedPlaylist)
                                 else vm.loadOnlineHome(force = true)
@@ -1054,163 +1062,211 @@ private fun LoggedInHeroHome(
                                 bitmap = likedCover,
                                 contentDescription = null,
                                 contentScale = ContentScale.Crop,
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .alpha(0.45f)
+                                modifier = Modifier.fillMaxSize().alpha(0.35f)
                             )
                             Box(
                                 Modifier
                                     .fillMaxSize()
                                     .background(
-                                        Brush.horizontalGradient(
-                                            0f to Color(0xFF3E1823).copy(alpha = 0.92f),
-                                            1f to Color(0xFF28121B).copy(alpha = 0.60f)
+                                        Brush.linearGradient(
+                                            listOf(
+                                                Color(0xFF5A1C28).copy(alpha = 0.85f),
+                                                Color(0xFF1C1215).copy(alpha = 0.88f)
+                                            )
                                         )
                                     )
                             )
                         }
-                        Box(
-                            Modifier
-                                .fillMaxSize()
-                                .padding(11.dp)
+                        Column(
+                            modifier = Modifier.fillMaxSize().padding(15.dp),
+                            verticalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Icon(
-                                imageVector = SonanceIcons.HeartFilled,
-                                contentDescription = null,
-                                tint = skin.accent.copy(alpha = 0.88f),
-                                modifier = Modifier
-                                    .size(18.dp)
-                                    .align(Alignment.TopEnd)
-                            )
-                            Column(
-                                Modifier
-                                    .align(Alignment.BottomStart)
-                                    .padding(end = 74.dp)
-                            ) {
-                                Text(
-                                    text = "我喜欢的",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color.White,
-                                    maxLines = 1
-                                )
-                                Spacer(Modifier.height(2.dp))
-                                Text(
-                                    text = likedPlaylist?.let { "${it.trackCount} 首红心单曲" }
-                                        ?: if (vm.onlineHomeLoading) "同步歌单中…" else "点击同步歌单",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = Color.White.copy(alpha = 0.78f),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
                             Row(
-                                modifier = Modifier
-                                    .align(Alignment.BottomEnd)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(skin.accent.copy(alpha = 0.88f))
-                                    .clickable(enabled = !vm.intelligenceLoading) {
-                                        vm.playIntelligenceMode()
-                                    }
-                                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                if (vm.intelligenceLoading) {
-                                    CircularProgressIndicator(
-                                        color = Color.White,
-                                        strokeWidth = 1.5.dp,
-                                        modifier = Modifier.size(10.dp)
-                                    )
-                                } else {
-                                    Icon(
-                                        imageVector = SonanceIcons.HeartFilled,
-                                        contentDescription = "心动模式",
-                                        tint = Color.White,
-                                        modifier = Modifier.size(10.dp)
+                                Box(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(Color.White.copy(alpha = 0.15f))
+                                        .padding(horizontal = 9.dp, vertical = 3.dp)
+                                ) {
+                                    Text(
+                                        text = "FAVORITES",
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        letterSpacing = 0.7.sp,
+                                        color = Color.White.copy(alpha = 0.94f)
                                     )
                                 }
-                                Text(
-                                    text = if (vm.intelligenceLoading) "开启中" else "心动",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = Color.White,
-                                    maxLines = 1
-                                )
+                                Row(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(Color.White.copy(alpha = 0.94f))
+                                        .clickable(enabled = !vm.intelligenceLoading) {
+                                            vm.playIntelligenceMode()
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    if (vm.intelligenceLoading) {
+                                        CircularProgressIndicator(
+                                            color = Color(0xFFB8293D),
+                                            strokeWidth = 1.5.dp,
+                                            modifier = Modifier.size(10.dp)
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = SonanceIcons.HeartFilled,
+                                            contentDescription = "心动模式",
+                                            tint = Color(0xFFB8293D),
+                                            modifier = Modifier.size(11.dp)
+                                        )
+                                    }
+                                    Text(
+                                        text = if (vm.intelligenceLoading) "开启中" else "心动模式",
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color(0xFFB8293D)
+                                    )
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.Bottom,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        text = "我喜欢的音乐",
+                                        fontSize = 17.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White,
+                                        maxLines = 1
+                                    )
+                                    Spacer(Modifier.height(3.dp))
+                                    Text(
+                                        text = likedPlaylist?.let { "${it.trackCount} 首红心单曲" }
+                                            ?: if (vm.onlineHomeLoading) "同步歌单中…" else "点击同步歌单",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.White.copy(alpha = 0.74f),
+                                        maxLines = 1
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .clip(CircleShape)
+                                        .background(Color.White.copy(alpha = 0.94f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = SonanceIcons.Play,
+                                        contentDescription = "打开我喜欢",
+                                        tint = Color(0xFF1C1215),
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
                             }
                         }
                     }
+                }
 
+                // Card 3: 私人 FM
+                item(key = "spot_fm") {
                     Box(
                         modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .tvFocusHighlight(shape = RoundedCornerShape(14.dp), borderWidth = 2.5.dp, focusedScale = 1.02f)
+                            .width(268.dp)
+                            .height(148.dp)
+                            .tvFocusHighlight(shape = RoundedCornerShape(22.dp), borderWidth = 2.5.dp, focusedScale = 1.02f)
+                            .clip(RoundedCornerShape(22.dp))
                             .background(
                                 Brush.linearGradient(
-                                    listOf(
-                                        Color(0xFF1D2C3F),
-                                        skin.surface2
-                                    )
+                                    listOf(Color(0xFF1B3B54), Color(0xFF101720))
                                 )
                             )
-                            .border(1.dp, skin.accentDim.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
+                            .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(22.dp))
                             .clickable { vm.playPersonalFm() }
-                            .padding(11.dp)
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.TopStart)
-                                .clip(RoundedCornerShape(4.dp))
-                                .background(Color.Black.copy(alpha = 0.30f))
-                                .padding(horizontal = 5.dp, vertical = 1.dp)
+                        Column(
+                            modifier = Modifier.fillMaxSize().padding(15.dp),
+                            verticalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Text(
-                                text = "FM RADIO",
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontFamily = FontFamily.Monospace,
-                                    fontSize = 9.sp
-                                ),
-                                fontWeight = FontWeight.Bold,
-                                color = Color(0xFF9AC9FF)
-                            )
-                        }
-                        Icon(
-                            imageVector = SonanceIcons.Waveform,
-                            contentDescription = null,
-                            tint = Color(0xFF7BB8FF).copy(alpha = 0.85f),
-                            modifier = Modifier
-                                .size(20.dp)
-                                .align(Alignment.TopEnd)
-                        )
-                        Column(Modifier.align(Alignment.BottomStart)) {
-                            Text(
-                                text = "私人 FM",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = Color.White,
-                                maxLines = 1
-                            )
-                            Spacer(Modifier.height(2.dp))
-                            Text(
-                                text = "无限漫游 · 顺耳电台",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color.White.copy(alpha = 0.72f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(Color.White.copy(alpha = 0.14f))
+                                        .padding(horizontal = 9.dp, vertical = 3.dp)
+                                ) {
+                                    Text(
+                                        text = "FM RADIO",
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        letterSpacing = 0.7.sp,
+                                        color = Color.White.copy(alpha = 0.94f)
+                                    )
+                                }
+                                Icon(
+                                    imageVector = SonanceIcons.Waveform,
+                                    contentDescription = null,
+                                    tint = Color(0xFF85D1FF),
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.Bottom,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        text = "私人 FM",
+                                        fontSize = 17.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White,
+                                        maxLines = 1
+                                    )
+                                    Spacer(Modifier.height(3.dp))
+                                    Text(
+                                        text = "无限漫游 · 顺耳电台",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.White.copy(alpha = 0.74f),
+                                        maxLines = 1
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .clip(CircleShape)
+                                        .background(Color.White.copy(alpha = 0.94f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = SonanceIcons.Play,
+                                        contentDescription = "开启私人 FM",
+                                        tint = Color(0xFF101720),
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
                         }
                     }
                 }
             }
         }
 
-        // 2. 我的云歌单横向卷轴
+        // 2. 我的云歌单横向卷轴（全宽无边缘裁切）
         item(key = "user_playlists_section") {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
@@ -1222,7 +1278,7 @@ private fun LoggedInHeroHome(
                     )
                     Text(
                         text = if (vm.onlineHomeLoading) "同步中…"
-                        else if (userPlaylists.isNotEmpty()) "${userPlaylists.size} 个歌单"
+                        else if (userPlaylists.isNotEmpty()) "${userPlaylists.size} 个歌单 ▸"
                         else "点击刷新",
                         style = MaterialTheme.typography.labelSmall,
                         color = if (!vm.onlineHomeLoading && userPlaylists.isEmpty()) skin.accent else skin.textMuted,
@@ -1235,6 +1291,7 @@ private fun LoggedInHeroHome(
 
                 if (userPlaylists.isNotEmpty()) {
                     LazyRow(
+                        contentPadding = PaddingValues(horizontal = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         items(items = userPlaylists, key = { it.remoteId }) { pl ->
@@ -1251,6 +1308,7 @@ private fun LoggedInHeroHome(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .padding(horizontal = 16.dp)
                             .clip(RoundedCornerShape(12.dp))
                             .background(skin.surface2)
                             .padding(horizontal = 14.dp, vertical = 14.dp)
@@ -1265,38 +1323,44 @@ private fun LoggedInHeroHome(
             }
         }
 
-        // 3. 精选探索广场（榜单紧凑横卡 + 推荐双列网格）
+        // 3. 官方榜单（2x2 极简毛玻璃索引块）+ 精选探索（无框双列）
         if (toplists.isNotEmpty() || recommends.isNotEmpty()) {
-            item(key = "explore_header") {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = "精选探索广场",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = skin.text
-                    )
-                    Text(
-                        text = "热歌榜 · 每日精选",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = skin.textMuted
-                    )
-                }
-            }
-
             if (toplists.isNotEmpty()) {
-                items(toplists.chunked(2), key = { "toplist_" + it.first().remoteId }) { rowItems ->
+                item(key = "boards_header") {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "官方榜单",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = skin.text
+                        )
+                        Text(
+                            text = "每日更新",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = skin.textMuted
+                        )
+                    }
+                }
+
+                itemsIndexed(toplists.chunked(2), key = { idx, row -> "toplist_${idx}_${row.first().remoteId}" }) { rowIdx, rowItems ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        rowItems.forEach { p ->
+                        rowItems.forEachIndexed { colIdx, p ->
+                            val dotColor = when ((rowIdx * 2 + colIdx) % 4) {
+                                0 -> Color(0xFF9D7BFF)
+                                1 -> Color(0xFF4ADE80)
+                                2 -> Color(0xFF38BDF8)
+                                else -> Color(0xFFFB7185)
+                            }
                             ToplistCompactCard(
                                 playlist = p,
-                                thumbUrl = vm.playlistThumbUrl(p, THUMB_PX),
+                                dotColor = dotColor,
                                 modifier = Modifier.weight(1f),
                                 onClick = { onOpenPlaylist(p) }
                             )
@@ -1306,9 +1370,31 @@ private fun LoggedInHeroHome(
                 }
             }
 
+            if (recommends.isNotEmpty()) {
+                item(key = "explore_header") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "精选探索",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = skin.text
+                        )
+                        Text(
+                            text = "每日精选",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = skin.textMuted
+                        )
+                    }
+                }
+            }
+
             items(recommends.chunked(gridCols), key = { "explore_" + it.first().remoteId }) { rowItems ->
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
                     rowItems.forEach { p ->
@@ -1324,13 +1410,15 @@ private fun LoggedInHeroHome(
             }
 
             item(key = "explore_footer") {
-                OnlineListFooter(
-                    loadingMore = vm.recommendedLoadingMore,
-                    loadMoreFailed = vm.recommendedLoadMoreFailed,
-                    hasMore = vm.recommendedHasMore,
-                    endLabel = "已展示全部精选歌单 · 共 ${recommends.size} 个",
-                    onRetry = { vm.retryLoadMoreRecommendedPlaylists() }
-                )
+                Box(Modifier.padding(horizontal = 16.dp)) {
+                    OnlineListFooter(
+                        loadingMore = vm.recommendedLoadingMore,
+                        loadMoreFailed = vm.recommendedLoadMoreFailed,
+                        hasMore = vm.recommendedHasMore,
+                        endLabel = "已展示全部精选歌单 · 共 ${recommends.size} 个",
+                        onRetry = { vm.retryLoadMoreRecommendedPlaylists() }
+                    )
+                }
             }
         } else if (vm.recommendedLoading || vm.onlineHomeLoading) {
             item(key = "explore_loading") {
@@ -1467,61 +1555,52 @@ private fun HomeRecommend(
 @Composable
 private fun ToplistCompactCard(
     playlist: RemotePlaylist,
-    thumbUrl: String?,
+    dotColor: Color,
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
     val skin = LocalSkin.current
-    val cover = rememberRemoteCover(thumbUrl, THUMB_PX)
     Row(
         modifier = modifier
-            .tvFocusHighlight(shape = RoundedCornerShape(12.dp), borderWidth = 2.5.dp, focusedScale = 1.02f)
-            .clip(RoundedCornerShape(12.dp))
-            .background(skin.surface2.copy(alpha = 0.82f))
-            .border(1.dp, skin.border, RoundedCornerShape(12.dp))
+            .tvFocusHighlight(shape = RoundedCornerShape(16.dp), borderWidth = 2.5.dp, focusedScale = 1.02f)
+            .clip(RoundedCornerShape(16.dp))
+            .background(skin.surface2.copy(alpha = 0.72f))
+            .border(1.dp, skin.border, RoundedCornerShape(16.dp))
             .clickable(onClick = onClick)
-            .padding(8.dp),
-        verticalAlignment = Alignment.CenterVertically
+            .padding(horizontal = 13.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        Box(
-            Modifier
-                .size(46.dp)
-                .clip(RoundedCornerShape(8.dp))
-        ) {
-            if (cover != null) {
-                Image(
-                    bitmap = cover,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-            } else {
-                PlaceholderCover(
-                    seed = playlist.name,
-                    showMark = false,
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
-        }
-        Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
+            Box(
+                modifier = Modifier
+                    .size(8.dp)
+                    .clip(CircleShape)
+                    .background(dotColor)
+            )
+            Spacer(Modifier.height(6.dp))
             Text(
                 text = playlist.name,
                 style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.SemiBold,
+                fontWeight = FontWeight.Bold,
                 color = skin.text,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
             Spacer(Modifier.height(2.dp))
             Text(
-                text = if (playlist.trackCount > 0) "TOP · ${playlist.trackCount} 首" else "官方榜",
+                text = if (playlist.trackCount > 0) "TOP ${playlist.trackCount}" else "官方榜",
                 style = MaterialTheme.typography.labelSmall,
                 color = skin.textMuted,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
         }
+        Text(
+            text = "▸",
+            style = MaterialTheme.typography.bodyMedium,
+            color = skin.textMuted
+        )
     }
 }
 
