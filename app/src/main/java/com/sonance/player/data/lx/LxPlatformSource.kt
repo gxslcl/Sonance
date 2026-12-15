@@ -65,7 +65,28 @@ class LxPlatformSource(
     override suspend fun resolveStream(remoteId: String): String? =
         resolveStream(remoteId, expectedDurationMs = 0L)
 
-    override suspend fun resolveStream(remoteId: String, expectedDurationMs: Long): String? {
+    override suspend fun resolveStream(remoteId: String, expectedDurationMs: Long): String? =
+        resolveStreamInternal(
+            remoteId = remoteId,
+            expectedDurationMs = expectedDurationMs,
+            requestedQuality = prefs.lxQuality,
+            forDownload = false
+        )
+
+    override suspend fun resolveDownloadStream(remoteId: String, expectedDurationMs: Long): String? =
+        resolveStreamInternal(
+            remoteId = remoteId,
+            expectedDurationMs = expectedDurationMs,
+            requestedQuality = prefs.effectiveLxDownloadQuality,
+            forDownload = true
+        )
+
+    private suspend fun resolveStreamInternal(
+        remoteId: String,
+        expectedDurationMs: Long,
+        requestedQuality: String,
+        forDownload: Boolean
+    ): String? {
         val hint = repo.getTrackHint(platform.id, remoteId)
         val title = hint?.title.orEmpty()
         val artist = hint?.artist.orEmpty()
@@ -74,13 +95,13 @@ class LxPlatformSource(
 
         val active = repo.activeScript()
         if (active == null) {
-            fallbackToNetease(remoteId, title, artist, durationMs)?.let { return it }
+            fallbackToNetease(remoteId, title, artist, durationMs, forDownload)?.let { return it }
             lastRepoErrors[remoteId] = "请先在设置中导入洛雪音源脚本"
             return null
         }
         val raw = repo.readRawScript(active.id)
         if (raw.isNullOrBlank()) {
-            fallbackToNetease(remoteId, title, artist, durationMs)?.let { return it }
+            fallbackToNetease(remoteId, title, artist, durationMs, forDownload)?.let { return it }
             lastRepoErrors[remoteId] = "找不到洛雪脚本文件，请重新导入"
             return null
         }
@@ -95,7 +116,7 @@ class LxPlatformSource(
             artist = artist,
             album = album,
             durationMs = durationMs,
-            requestedQuality = prefs.lxQuality,
+            requestedQuality = requestedQuality,
             supportedQualitys = active.platforms[platform.id]?.qualitys.orEmpty()
         )
         val url = res.url
@@ -123,7 +144,7 @@ class LxPlatformSource(
                     artist = match.artist,
                     album = match.album,
                     durationMs = match.durationMs.takeIf { it > 0L } ?: durationMs,
-                    requestedQuality = prefs.lxQuality,
+                    requestedQuality = requestedQuality,
                     supportedQualitys = active.platforms[p.id]?.qualitys.orEmpty()
                 )
                 val altUrl = alt.url
@@ -135,13 +156,13 @@ class LxPlatformSource(
                         toPlatform = platform.id,
                         toRemoteId = remoteId,
                         scriptId = active.id,
-                        requestedQuality = prefs.lxQuality
+                        requestedQuality = requestedQuality
                     )
                     neteaseFallbackIds.remove(remoteId)
                     return altUrl
                 }
             }
-            fallbackToNetease(remoteId, title, artist, durationMs)?.let { return it }
+            fallbackToNetease(remoteId, title, artist, durationMs, forDownload)?.let { return it }
             lastRepoErrors[remoteId] = "所有音源都没有「$title」的播放地址"
         }
         return null
@@ -151,14 +172,19 @@ class LxPlatformSource(
         remoteId: String,
         title: String,
         artist: String,
-        durationMs: Long
+        durationMs: Long,
+        forDownload: Boolean = false
     ): String? {
         if (title.isBlank()) return null
         val query = if (artist.isNotBlank()) "$title $artist" else title
         val page = NeteaseSource.search(query, limit = 10, offset = 0) ?: return null
         val match = pickLxFallbackMatch(page.tracks, title, artist, durationMs) ?: return null
-        val resolved = NeteaseSource.resolveStream(match.remoteId, match.durationMs.takeIf { it > 0L } ?: durationMs)
-            ?: return null
+        val dur = match.durationMs.takeIf { it > 0L } ?: durationMs
+        val resolved = if (forDownload) {
+            NeteaseSource.resolveDownloadStream(match.remoteId, dur)
+        } else {
+            NeteaseSource.resolveStream(match.remoteId, dur)
+        } ?: return null
         neteaseFallbackIds[remoteId] = match.remoteId
         lastRepoErrors.remove(remoteId)
         return resolved

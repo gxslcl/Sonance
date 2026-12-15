@@ -505,8 +505,8 @@ private fun MasterGalleryHall(
                 ),
                 MasterCardSpec(
                     preset = SoundPresets.VIPER_BASS,
-                    badge = "LR4 零浑浊",
-                    subtitle = "4阶分频独立动态压缩，低频下潜澎湃绝不糊人声",
+                    badge = "LR4 零毛刺",
+                    subtitle = "4阶带限偶次下潜与听觉防刺调校，澎湃深沉久听不累",
                     artType = MasterArtType.VIPER_VORTEX,
                     bgTop = Color(0xFF3C1990), bgMid = Color(0xFF160C3B), bgBottom = Color(0xFF080614),
                     borderColor = Color(0x2AFFFFFF)
@@ -698,7 +698,7 @@ private fun MasterGalleryHall(
                 )
                 Spacer(Modifier.height(2.dp))
                 Text(
-                    text = if (oriental) "四阶相位分频 · 下潜强劲且人声零浑浊" else "全频段通透还原，细腻高频空气感与精准结像",
+                    text = if (oriental) "四阶带限分频 · 澎湃下潜且丝滑不刺耳" else "全频段通透还原，细腻高频空气感与精准结像",
                     fontSize = 11.sp,
                     color = Color(0xCCD7E8FF),
                     maxLines = 1,

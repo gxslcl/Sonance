@@ -315,6 +315,26 @@ class TransitionEffectsTest {
     }
 
     @Test
+    fun `non gapless auto transition survives deferred ExoPlayer onPlayWhenReadyChanged echo`() {
+        val scheduler = FakeScheduler()
+        val config = MutableTransitionConfig(crossfadeEnabled = false, crossfadeSec = 3, gaplessEnabled = false)
+        val harness = FakePlayerHarness(initialVolume = 1.0f, deferPlayWhenReadyEvents = true)
+        val fx = TransitionEffects(harness.player, config, scheduler)
+        harness.listeners.add(fx)
+        fx.start()
+
+        harness.playbackState = Player.STATE_READY
+        harness.simulateAutoTransition(1)
+
+        assertFalse("gap must pause during hold window", harness.playWhenReady)
+        assertTrue("deferred echo must not cancel gap holding", fx.isGapHoldingNow())
+
+        scheduler.advanceBy(TransitionEffects.GAP_MS)
+        assertTrue("player must auto-resume playWhenReady=true after gap", harness.playWhenReady)
+        assertFalse(fx.isGapHoldingNow())
+    }
+
+    @Test
     fun `focus duck multiplier scales output without corrupting userVolume across fades`() {
         val scheduler = FakeScheduler()
         val config = MutableTransitionConfig(crossfadeEnabled = true, crossfadeSec = 2, gaplessEnabled = true)
@@ -387,7 +407,10 @@ class TransitionEffectsTest {
         }
     }
 
-    private class FakePlayerHarness(initialVolume: Float = 1f) {
+    private class FakePlayerHarness(
+        initialVolume: Float = 1f,
+        private val deferPlayWhenReadyEvents: Boolean = false
+    ) {
         var volume: Float = initialVolume
         var playWhenReady: Boolean = true
         var playbackState: Int = Player.STATE_READY
@@ -503,9 +526,17 @@ class TransitionEffectsTest {
                     val changed = playWhenReady
                     playWhenReady = false
                     if (changed) {
-                        flushListeners {
-                            listeners.forEach {
-                                it.onPlayWhenReadyChanged(false, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
+                        if (deferPlayWhenReadyEvents && flushDepth > 0) {
+                            deferredEvents.addLast {
+                                listeners.forEach {
+                                    it.onPlayWhenReadyChanged(false, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
+                                }
+                            }
+                        } else {
+                            flushListeners {
+                                listeners.forEach {
+                                    it.onPlayWhenReadyChanged(false, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
+                                }
                             }
                         }
                     }

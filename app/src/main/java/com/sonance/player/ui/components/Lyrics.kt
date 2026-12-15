@@ -167,6 +167,10 @@ fun LyricsOverlay(
     /** 改「隐藏状态栏」开关 */
     onHideStatusBarChange: (Boolean) -> Unit = {},
     positionMsProvider: () -> Long = { state.positionMs },
+    /** 与播放页第一页共用根背景：左右切页时背景静止不动，只切换前景控件 */
+    sharedBackdrop: Boolean = false,
+    /** 横向切页偏移读取器：驱动歌词页顶栏 / 歌词主体 / 底控逐层错峰甩入甩出 */
+    layerOffsetProvider: () -> Float = { 0f },
     modifier: Modifier = Modifier
 ) {
     val skin = LocalSkin.current
@@ -307,9 +311,9 @@ fun LyricsOverlay(
 
     // 自动适配档位。和字号不一样，它是**全局设置**、和当前这首歌无关，
     // 所以不用 song.id 当 key（换歌时不该重新读一遍、也不该丢掉页面里的改动）。
-    var adaptMode by remember { mutableStateOf(prefs.lyricsAdaptMode) }
+    var adaptMode by rememberLyricsAdaptMode(prefs)
     // 全屏歌词手动颜色（0 = 自动，默认跟随皮肤与背景自适应；非 0 为用户手动指定色）
-    var manualColorArgb by remember { mutableIntStateOf(prefs.lyricsTextColorArgb) }
+    var manualColorArgb by rememberLyricsTextColorArgb(prefs)
 
     // 全屏展现模式：全局设置，页内切换即时生效
     var style by remember { mutableStateOf(prefs.lyricsStyle) }
@@ -428,7 +432,11 @@ fun LyricsOverlay(
         }
     }
 
-    BoxWithConstraints(modifier.fillMaxSize().background(skin.bg)) {
+    BoxWithConstraints(
+        modifier
+            .fillMaxSize()
+            .then(if (sharedBackdrop) Modifier else Modifier.background(skin.bg))
+    ) {
 
         // ===== 歌词自动适配背景 =====
         // 把「封面 + 遮罩」折算成一条自上而下的等效背景色带；取不到（没有封面，
@@ -466,17 +474,7 @@ fun LyricsOverlay(
         }
         val effectiveBgProfile = if (manualColorArgb != 0) null else bgProfile
         val effectiveLyricSkin = remember(skin, manualColorArgb) {
-            if (manualColorArgb == 0) {
-                skin
-            } else {
-                val c = Color(manualColorArgb)
-                skin.copy(
-                    accent = c,
-                    text = c,
-                    textDim = c.copy(alpha = 0.62f),
-                    textMuted = c.copy(alpha = 0.42f)
-                )
-            }
+            applyManualLyricColor(skin, manualColorArgb)
         }
         val effectiveInkPalette = remember(inkPalette, manualColorArgb) {
             if (inkPalette == null || manualColorArgb == 0) {
@@ -505,7 +503,7 @@ fun LyricsOverlay(
                     .fillMaxSize()
                     .clipToBounds()
             )
-        } else {
+        } else if (!sharedBackdrop) {
             GlassBackdrop(
                 art = art,
                 style = glassStyle,
@@ -527,6 +525,12 @@ fun LyricsOverlay(
                 modifier = Modifier
                     .fillMaxWidth()
                     .statusBarsPadding()
+                    .layerFling(
+                        offsetProvider = layerOffsetProvider,
+                        extraShiftDp = 44.dp,
+                        liftDp = 10.dp,
+                        fadeSpeed = 1.40f
+                    )
                     .graphicsLayer { alpha = if (chromeDimmed) 0.15f else 1f }
                     .padding(horizontal = 8.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -612,6 +616,12 @@ fun LyricsOverlay(
                 Modifier
                     .weight(1f)
                     .fillMaxWidth()
+                    .layerFling(
+                        offsetProvider = layerOffsetProvider,
+                        extraShiftDp = 34.dp,
+                        scaleDrop = 0.05f,
+                        fadeSpeed = 1.15f
+                    )
             ) {
                 when {
                     searching -> Text(
@@ -828,6 +838,12 @@ fun LyricsOverlay(
                     modifier = Modifier
                         .fillMaxWidth()
                         .navigationBarsPadding()
+                        .layerFling(
+                            offsetProvider = layerOffsetProvider,
+                            extraShiftDp = 132.dp,
+                            scaleDrop = 0.05f,
+                            fadeSpeed = 1.50f
+                        )
                         .padding(horizontal = 28.dp, vertical = 16.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(3.dp)
@@ -1251,7 +1267,7 @@ internal fun SliderLine(
 ) {
     val skin = LocalSkin.current
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-        Text(label, style = MaterialTheme.typography.labelSmall, color = skin.textMuted, modifier = Modifier.width(28.dp))
+        Text(label, style = MaterialTheme.typography.labelSmall, color = skin.textMuted, modifier = Modifier.widthIn(min = 28.dp))
         SonanceSlider(
             value = value,
             onValueChange = onChange,
@@ -2238,7 +2254,10 @@ internal fun KaraokeLineText(
         mutableStateOf<TextLayoutResult?>(null)
     }
 
-    Box {
+    Box(
+        modifier = Modifier.fillMaxWidth(),
+        contentAlignment = Alignment.Center
+    ) {
         Text(
             text = displayText,
             fontSize = fontSize,
@@ -2247,6 +2266,7 @@ internal fun KaraokeLineText(
             color = unsungColor,
             textAlign = textAlign,
             style = style,
+            modifier = Modifier.fillMaxWidth(),
             onTextLayout = { layoutResult = it }
         )
         Text(
@@ -2258,6 +2278,7 @@ internal fun KaraokeLineText(
             textAlign = textAlign,
             style = style,
             modifier = Modifier
+                .fillMaxWidth()
                 .graphicsLayer()
                 .drawWithContent {
                     val layout = layoutResult ?: return@drawWithContent
@@ -2390,14 +2411,27 @@ fun InlineLyrics(
 
     val lyrics = result?.lyrics
 
-    // 字体大小、调色档位都跟全屏歌词页的设置走。这里的背景是晕染层不是封面模糊，
-    // 色带从晕染烘焙位图直接采样（见 [buildInlineBgProfile]），档位关了就不调。
-    val adaptMode = prefs.lyricsAdaptMode
-    val binaryPalette = remember(binaryContrast, glowImage, skin) {
-        if (binaryContrast) binaryLyricPaletteForBg(sampleInlineBackdropAreaColor(glowImage, skin)) else null
+    // 字体大小、调色档位、手动歌词颜色都与全屏歌词页的设置统一实时联动。
+    // 这里的背景是晕染层不是封面模糊，色带从晕染烘焙位图直接采样（见 [buildInlineBgProfile]），
+    // 手动选色或关闭自适应时不再叠加自动调色。
+    val adaptMode by rememberLyricsAdaptMode(prefs)
+    val manualColorArgb by rememberLyricsTextColorArgb(prefs)
+    val effectiveLyricSkin = remember(skin, manualColorArgb) {
+        applyManualLyricColor(skin, manualColorArgb)
     }
-    val bgProfile = remember(binaryContrast, glowImage, skin, adaptMode) {
-        if (binaryContrast || adaptMode == LyricAdaptMode.OFF) null else buildInlineBgProfile(glowImage, skin)
+    val binaryPalette = remember(binaryContrast, manualColorArgb, glowImage, effectiveLyricSkin) {
+        if (binaryContrast && manualColorArgb == 0) {
+            binaryLyricPaletteForBg(sampleInlineBackdropAreaColor(glowImage, effectiveLyricSkin))
+        } else {
+            null
+        }
+    }
+    val bgProfile = remember(binaryContrast, manualColorArgb, glowImage, effectiveLyricSkin, adaptMode) {
+        if (manualColorArgb != 0 || binaryContrast || adaptMode == LyricAdaptMode.OFF) {
+            null
+        } else {
+            buildInlineBgProfile(glowImage, effectiveLyricSkin)
+        }
     }
     // 歌词偏移同样跟全屏歌词页按歌记忆的值走。直接读 prefs（走内存缓存）：
     // positionMs 每 500ms 驱动重组，在歌词页调完关掉这里最多半秒就跟上
@@ -2411,60 +2445,62 @@ fun InlineLyrics(
                     lyrics.lines,
                     (positionMsProvider?.invoke() ?: positionMs) - offsetMs,
                     coverLyricFontSize,
-                    skin
+                    effectiveLyricSkin
                 )
-                is Lyrics.Plain -> ThreeLinePlain(lyrics.lines, coverLyricFontSize, skin)
+                is Lyrics.Plain -> ThreeLinePlain(lyrics.lines, coverLyricFontSize, effectiveLyricSkin)
                 else -> Unit
             }
         }
         return
     }
 
-    Box(modifier.fillMaxSize()) {
-        when {
-            loading -> Text(
-                "正在读取歌词…",
-                style = MaterialTheme.typography.bodyMedium,
-                color = binaryPalette?.inactive ?: skin.textMuted,
-                modifier = Modifier.align(Alignment.Center)
-            )
-
-            lyrics == null -> Column(
-                modifier = Modifier.align(Alignment.Center),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Text(
-                    "这首歌还没有歌词",
+    CompositionLocalProvider(LocalSkin provides effectiveLyricSkin) {
+        Box(modifier.fillMaxSize()) {
+            when {
+                loading -> Text(
+                    "正在读取歌词…",
                     style = MaterialTheme.typography.bodyMedium,
-                    color = binaryPalette?.inactive ?: skin.textMuted
+                    color = binaryPalette?.inactive ?: effectiveLyricSkin.textMuted,
+                    modifier = Modifier.align(Alignment.Center)
                 )
-                if (onlineEnabled) {
+
+                lyrics == null -> Column(
+                    modifier = Modifier.align(Alignment.Center),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
                     Text(
-                        "打开歌词页可以按歌名搜索",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = binaryPalette?.inactive ?: skin.textDim
+                        "这首歌还没有歌词",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = binaryPalette?.inactive ?: effectiveLyricSkin.textMuted
                     )
+                    if (onlineEnabled) {
+                        Text(
+                            "打开歌词页可以按歌名搜索",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = binaryPalette?.inactive ?: effectiveLyricSkin.textDim
+                        )
+                    }
                 }
+
+                lyrics is Lyrics.Synced -> SyncedLyrics(
+                    lines = lyrics.lines,
+                    positionMs = (positionMsProvider?.invoke() ?: positionMs) - offsetMs,
+                    isPlaying = isPlaying,
+                    fontSizeSp = fontSize,
+                    onSeek = onSeek,
+                    bgProfile = bgProfile,
+                    adaptMode = adaptMode,
+                    seekEnabled = seekEnabled,
+                    timelineOffsetMs = offsetMs,
+                    scrollHaptic = scrollHaptic,
+                    binaryPalette = binaryPalette,
+                    anchorFraction = anchorFraction,
+                    horizontalPadding = horizontalPadding
+                )
+
+                else -> PlainLyrics((lyrics as Lyrics.Plain).lines, fontSize, bgProfile, adaptMode, binaryPalette = binaryPalette)
             }
-
-            lyrics is Lyrics.Synced -> SyncedLyrics(
-                lines = lyrics.lines,
-                positionMs = (positionMsProvider?.invoke() ?: positionMs) - offsetMs,
-                isPlaying = isPlaying,
-                fontSizeSp = fontSize,
-                onSeek = onSeek,
-                bgProfile = bgProfile,
-                adaptMode = adaptMode,
-                seekEnabled = seekEnabled,
-                timelineOffsetMs = offsetMs,
-                scrollHaptic = scrollHaptic,
-                binaryPalette = binaryPalette,
-                anchorFraction = anchorFraction,
-                horizontalPadding = horizontalPadding
-            )
-
-            else -> PlainLyrics((lyrics as Lyrics.Plain).lines, fontSize, bgProfile, adaptMode, binaryPalette = binaryPalette)
         }
     }
 }
@@ -2515,6 +2551,49 @@ private fun rememberLyricsScrollHaptic(prefs: Prefs): MutableState<Boolean> {
         onDispose { prefs.unregisterChangeListener(listener) }
     }
     return enabled
+}
+
+@Composable
+private fun rememberLyricsAdaptMode(prefs: Prefs): MutableState<LyricAdaptMode> {
+    val mode = remember(prefs) { mutableStateOf(prefs.lyricsAdaptMode) }
+    DisposableEffect(prefs) {
+        mode.value = prefs.lyricsAdaptMode
+        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == null || Prefs.isLyricsAdaptModeKey(key)) {
+                mode.value = prefs.lyricsAdaptMode
+            }
+        }
+        prefs.registerChangeListener(listener)
+        onDispose { prefs.unregisterChangeListener(listener) }
+    }
+    return mode
+}
+
+@Composable
+private fun rememberLyricsTextColorArgb(prefs: Prefs): MutableState<Int> {
+    val colorArgb = remember(prefs) { mutableIntStateOf(prefs.lyricsTextColorArgb) }
+    DisposableEffect(prefs) {
+        colorArgb.intValue = prefs.lyricsTextColorArgb
+        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == null || Prefs.isLyricsTextColorKey(key)) {
+                colorArgb.intValue = prefs.lyricsTextColorArgb
+            }
+        }
+        prefs.registerChangeListener(listener)
+        onDispose { prefs.unregisterChangeListener(listener) }
+    }
+    return colorArgb
+}
+
+private fun applyManualLyricColor(skin: Skin, manualColorArgb: Int): Skin {
+    if (manualColorArgb == 0) return skin
+    val c = Color(manualColorArgb)
+    return skin.copy(
+        accent = c,
+        text = c,
+        textDim = c.copy(alpha = 0.62f),
+        textMuted = c.copy(alpha = 0.42f)
+    )
 }
 
 /** 紧凑三行：上一句 / 当前句 / 下一句，字号与透明度向两侧递减，行距 6dp。 */
@@ -2593,7 +2672,7 @@ private fun ThreeLinePlain(lines: List<String>, fontSizeSp: Int, skin: Skin) {
  *  - 首尾两句也能滚到偏中间来（上下留白）；
  *  - 每行歌词换算"自己在屏幕哪一段"时的锚点（见 [SyncedLyrics] 的 `bgProfile`）。
  */
-private const val LYRIC_ANCHOR_FRACTION = 0.34f
+private const val LYRIC_ANCHOR_FRACTION = 0.42f
 
 /** 触摸后多久恢复自动跟随（毫秒）。与 FLUID / VINYL / SPATIAL 三种主题保持一致，都是 5 秒。 */
 private const val LYRIC_SCROLL_HOLD_MS = 5_000L
@@ -2743,7 +2822,7 @@ internal fun SyncedLyrics(
     ) {
         val isLandscape = maxWidth > maxHeight * 1.15f
         val effectiveFontSizeSp = if (isLandscape) (fontSizeSp * 1.15f).roundToInt() else fontSizeSp
-        val clampedAnchor = anchorFraction.coerceIn(0.18f, 0.45f)
+        val clampedAnchor = anchorFraction.coerceIn(0.18f, 0.48f)
         val effectiveAnchor = if (isLandscape) minOf(0.32f, clampedAnchor) else clampedAnchor
         val centerPad = maxHeight * effectiveAnchor
 
@@ -2854,7 +2933,8 @@ internal fun SyncedLyrics(
                             fontWeight = lineWeight,
                             color = color,
                             textAlign = TextAlign.Center,
-                            style = lineStyle
+                            style = lineStyle,
+                            modifier = Modifier.fillMaxWidth()
                         )
                     }
                     // 译文：网易云 tlyric 拆出来的（见 LyricLine.translation），
@@ -2867,7 +2947,8 @@ internal fun SyncedLyrics(
                             fontWeight = if (isCurrent) FontWeight.Medium else FontWeight.Normal,
                             color = color.copy(alpha = if (isCurrent) 0.85f else 0.55f),
                             textAlign = TextAlign.Center,
-                            style = lineStyle
+                            style = lineStyle,
+                            modifier = Modifier.fillMaxWidth()
                         )
                     }
                 }
@@ -3966,8 +4047,34 @@ fun CoverInlineLyrics(
 ) {
     val context = LocalContext.current
     val skin = LocalSkin.current
-    val binaryPalette = remember(backdropColor, skin) {
-        binaryLyricPaletteForBg(backdropColor ?: skin.bg)
+    val adaptMode by rememberLyricsAdaptMode(prefs)
+    val manualColorArgb by rememberLyricsTextColorArgb(prefs)
+    val binaryPalette = remember(backdropColor, skin, adaptMode, manualColorArgb) {
+        val effectiveSkin = applyManualLyricColor(skin, manualColorArgb)
+        if (manualColorArgb != 0 || backdropColor == null || adaptMode == LyricAdaptMode.OFF) {
+            BinaryLyricPalette(
+                active = effectiveSkin.accent,
+                inactive = effectiveSkin.textDim
+            )
+        } else {
+            val lighten = pickLighten(
+                listOf(effectiveSkin.textDim, effectiveSkin.accent),
+                listOf(backdropColor),
+                TARGET_OTHER
+            )
+            BinaryLyricPalette(
+                active = if (shouldAdapt(true, adaptMode)) {
+                    ensureReadable(effectiveSkin.accent, backdropColor, TARGET_CURRENT, lighten)
+                } else {
+                    effectiveSkin.accent
+                },
+                inactive = if (shouldAdapt(false, adaptMode)) {
+                    ensureReadable(effectiveSkin.textDim, backdropColor, TARGET_OTHER, lighten)
+                } else {
+                    effectiveSkin.textDim
+                }
+            )
+        }
     }
     var result by remember(song.id) { mutableStateOf<LyricsResult?>(null) }
     var loaded by remember(song.id) { mutableStateOf(false) }

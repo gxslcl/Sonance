@@ -256,6 +256,108 @@ class SoundFxViperBassTest {
         }
     }
 
+    @Test
+    fun `UltraBassEngine 4th-order band-limited harmonics prevent mid and treble harshness leakage`() {
+        val sr = 48_000
+        val frames = sr / 2
+        val subTone = FloatArray(frames * 2) { i ->
+            (0.36 * sin(2.0 * PI * 55.0 * (i / 2) / sr)).toFloat()
+        }
+        val probeHighFreqs = listOf(550.0, 935.0, 1650.0, 2750.0, 4400.0)
+        for (mode in 0..2) {
+            val buf = subTone.copyOf()
+            SoundChainDsp(sr, 2).apply {
+                setTarget(false, FloatArray(EQ_BAND_COUNT), SoundFxParams(viperBass = 0.85f, viperBassFreqHz = 52f, viperBassMode = mode))
+                process(buf, frames)
+            }
+            assertTrue("mode=$mode output must be finite & non-clipping", buf.all { it.isFinite() && abs(it) <= 1.0f })
+            for (hz in probeHighFreqs) {
+                val leakage = toneAmp(buf, sr, hz, frames / 2)
+                assertTrue(
+                    "mode=$mode 不得在 $hz Hz 泄漏刺耳高次谐波毛刺 (leakage=$leakage)",
+                    leakage < 0.0025
+                )
+            }
+        }
+    }
+
+    @Test
+    fun `VIPER_BASS preset delivers authoritative bass without harsh 4k-8k glare across intensities and migrates legacy`() {
+        val sr = 48_000
+        val frames = sr / 2
+        // 1) 频响曲线自检：杜绝 4k~8k 刺耳叠加，低频权重大于中高频
+        val resp = EqResponse(
+            SoundPresets.VIPER_BASS.eqDb,
+            sr,
+            SoundPresets.VIPER_BASS.fx.bassBoostDb,
+            SoundPresets.VIPER_BASS.fx.trebleBoostDb,
+            SoundPresets.VIPER_BASS.fx.peqBands
+        )
+        val auto = eqAutoPreampDb(resp.maxBoostDb() + effectPreampBudgetDb(SoundPresets.VIPER_BASS.fx, 2))
+        assertTrue("VIPER_BASS 不应再叠加高音搁架推刺高频", SoundPresets.VIPER_BASS.fx.trebleBoostDb <= 0f)
+        assertTrue("VIPER_BASS 4 kHz 应保持顺滑不刺耳", resp.dbAt(4000.0) + auto <= 0f)
+        assertTrue("VIPER_BASS 8 kHz 应保持顺滑防齿音", resp.dbAt(8000.0) + auto <= 0f)
+        assertTrue(
+            "VIPER_BASS 62 Hz 相对 4 kHz 应具备充足低频权威感",
+            resp.dbAt(62.0) - resp.dbAt(4000.0) >= 3.0f
+        )
+
+        // 2) 多音实战验证（中/强两档）：52 Hz 强劲下潜，1 kHz 人声稳健，4.5k / 7.5k 不被刺耳拉爆
+        val music = FloatArray(frames * 2) { i ->
+            val t = (i / 2).toDouble() / sr
+            (
+                0.24 * sin(2.0 * PI * 52.0 * t) +
+                    0.18 * sin(2.0 * PI * 1000.0 * t) +
+                    0.12 * sin(2.0 * PI * 4500.0 * t) +
+                    0.10 * sin(2.0 * PI * 7500.0 * t)
+                ).toFloat()
+        }
+        val dry52 = toneAmp(music, sr, 52.0, frames / 2)
+        val dry4500 = toneAmp(music, sr, 4500.0, frames / 2)
+        val dry7500 = toneAmp(music, sr, 7500.0, frames / 2)
+
+        for (intensity in listOf(PresetIntensity.MEDIUM, PresetIntensity.HIGH)) {
+            val (eq, fx) = SoundPresets.VIPER_BASS.scaled(intensity)
+            val out = music.copyOf()
+            SoundChainDsp(sr, 2).apply {
+                setTarget(true, eq, fx)
+                process(out, frames)
+            }
+            assertTrue("VIPER_BASS $intensity must not clip", out.all { it.isFinite() && abs(it) <= 1.0f })
+            val wet52 = toneAmp(out, sr, 52.0, frames / 2)
+            val wet4500 = toneAmp(out, sr, 4500.0, frames / 2)
+            val wet7500 = toneAmp(out, sr, 7500.0, frames / 2)
+            assertTrue("VIPER_BASS $intensity 必须显著增强 52 Hz 低音 ($wet52 vs $dry52)", wet52 > dry52 * 1.25)
+            assertTrue("VIPER_BASS $intensity 4.5 kHz 不得过度刺耳 ($wet4500 vs $dry4500)", wet4500 <= dry4500 * 1.08)
+            assertTrue("VIPER_BASS $intensity 7.5 kHz 齿音区不得过度刺耳 ($wet7500 vs $dry7500)", wet7500 <= dry7500 * 1.05)
+        }
+
+        // 3) 旧版刺耳配方（含中/强档缩放）自动无感迁移到新配方
+        val oldViperMedium = SoundFxParams(
+            virtualBass = 0f, stereoWidth = 1.20f, bassBoostDb = 1.2f, trebleBoostDb = 1.2f,
+            viperBass = 0.78f, viperBassFreqHz = 50f, viperBassMode = 1, clarity = 0.48f
+        )
+        val migratedMed = SoundPresets.restoreFx(
+            SoundPresets.VIPER_BASS,
+            SoundFxParams.toStore(oldViperMedium),
+            PresetIntensity.MEDIUM
+        )
+        assertTrue(!migratedMed.custom)
+        assertEquals(SoundPresets.VIPER_BASS.fx, migratedMed.params)
+
+        val oldViperHigh = SoundPreset(
+            id = "old", name = "", category = SoundPresetCategory.SONANCE, description = "", character = "",
+            eqDb = FloatArray(EQ_BAND_COUNT), fx = oldViperMedium
+        ).scaled(PresetIntensity.HIGH).second
+        val migratedHigh = SoundPresets.restoreFx(
+            SoundPresets.VIPER_BASS,
+            SoundFxParams.toStore(oldViperHigh),
+            PresetIntensity.HIGH
+        )
+        assertTrue(!migratedHigh.custom)
+        assertEquals(SoundPresets.VIPER_BASS.scaled(PresetIntensity.HIGH).second, migratedHigh.params)
+    }
+
     private fun toneAmp(stereo: FloatArray, sr: Int, freqHz: Double, skipFrames: Int): Double {
         val totalFrames = stereo.size / 2
         var re = 0.0

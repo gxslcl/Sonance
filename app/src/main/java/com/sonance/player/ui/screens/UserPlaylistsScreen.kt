@@ -31,6 +31,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -61,6 +62,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -73,9 +75,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.sonance.player.SonanceViewModel
+import com.sonance.player.data.INDEXABLE_SORT_FIELDS
 import com.sonance.player.data.ImportMatchResult
+import com.sonance.player.data.IndexKey
+import com.sonance.player.data.IndexKeys
+import com.sonance.player.data.MediaRepository
 import com.sonance.player.data.PlaylistEntry
 import com.sonance.player.data.Song
+import com.sonance.player.data.SortField
 import com.sonance.player.data.UrlImportPreview
 import com.sonance.player.data.UserPlaylist
 import com.sonance.player.data.formatDuration
@@ -87,6 +94,8 @@ import com.sonance.player.ui.components.IconAction
 import com.sonance.player.ui.components.PillButton
 import com.sonance.player.ui.components.RowActionSheet
 import com.sonance.player.ui.components.RowSheetAction
+import com.sonance.player.ui.components.SortButton
+import com.sonance.player.ui.isCompactLandscapePhone
 import com.sonance.player.ui.icon.SonanceIcons
 import com.sonance.player.ui.theme.LocalSkin
 import com.sonance.player.ui.theme.solidSurface
@@ -172,7 +181,12 @@ private fun PlaylistListPage(
                 columns = GridCells.Fixed(2),
                 state = gridState ?: rememberLazyGridState(),
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 16.dp),
+                contentPadding = PaddingValues(
+                    start = 16.dp,
+                    end = 16.dp,
+                    top = 4.dp,
+                    bottom = 16.dp + com.sonance.player.ui.components.LocalBottomOverlayReserve.current
+                ),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
@@ -365,6 +379,21 @@ private fun UserPlaylistDetailScreen(
     val scope = rememberCoroutineScope()
     val songs = remember(playlist, vm.songs, vm.userPlaylists) { vm.userPlaylistSongs(playlist) }
 
+    var sortField by remember(playlist.id) { mutableStateOf<SortField?>(null) }
+    var sortAscending by remember(playlist.id) { mutableStateOf(true) }
+    val playlistSortKeys = remember(songs, vm.sortKeys) {
+        buildMap<Long, IndexKeys>(songs.size) {
+            for (s in songs) {
+                put(s.id, vm.sortKeys[s.id] ?: IndexKey.keysOf(s))
+            }
+        }
+    }
+    val sortedSongs = remember(songs, sortField, sortAscending, playlistSortKeys) {
+        val f = sortField
+        if (f == null) songs
+        else MediaRepository.sortSongs(songs, f, sortAscending, vm.songStats(), playlistSortKeys)
+    }
+
     // 详情页内的返回：先回歌单列表，而不是退出整个 tab
     BackHandler { vm.closeUserPlaylist() }
 
@@ -488,7 +517,7 @@ private fun UserPlaylistDetailScreen(
                         .pressSpring(enabled = motion.touchSpringFeedback && songs.isNotEmpty(), pressedScale = 0.96f)
                         .clip(CircleShape)
                         .background(skin.accent)
-                        .clickable(enabled = songs.isNotEmpty()) { vm.playAll(songs) },
+                        .clickable(enabled = sortedSongs.isNotEmpty()) { vm.playAll(sortedSongs) },
                     contentAlignment = Alignment.Center
                 ) {
                     Row(
@@ -520,7 +549,7 @@ private fun UserPlaylistDetailScreen(
                         .clip(CircleShape)
                         .background(secondaryBg)
                         .border(0.8.dp, secondaryBorder, CircleShape)
-                        .clickable(enabled = songs.isNotEmpty()) { vm.playAll(songs, shuffled = true) },
+                        .clickable(enabled = sortedSongs.isNotEmpty()) { vm.playAll(sortedSongs, shuffled = true) },
                     contentAlignment = Alignment.Center
                 ) {
                     Row(
@@ -546,54 +575,77 @@ private fun UserPlaylistDetailScreen(
 
             Spacer(Modifier.height(10.dp))
 
-            // 轻量次级动作行：只保留高频「添加歌曲」与按需出现的「批量下载」，导出/重命名/删除收归右上角 ⋮
+            // 轻量次级动作行：「添加歌曲」与「批量下载」+ 右侧歌单排序（与全部歌曲一致）
             Row(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Box(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(secondaryBg.copy(alpha = 0.72f))
-                        .border(0.7.dp, secondaryBorder.copy(alpha = 0.75f), CircleShape)
-                        .clickable { showAddSongs = true }
-                        .padding(horizontal = 14.dp, vertical = 6.dp)
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = "＋ 添加歌曲",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = skin.textDim,
-                        fontWeight = FontWeight.Medium
-                    )
-                }
-                if (hasRemoteSongs) {
-                    val activeDownload = downloadSelectMode
                     Box(
                         modifier = Modifier
                             .clip(CircleShape)
-                            .background(if (activeDownload) skin.accentGlow else secondaryBg.copy(alpha = 0.72f))
-                            .border(
-                                0.7.dp,
-                                if (activeDownload) skin.accent else secondaryBorder.copy(alpha = 0.75f),
-                                CircleShape
-                            )
-                            .clickable {
-                                if (downloadSelectMode) {
-                                    exitDownloadSelect()
-                                } else {
-                                    selectedDownloadIds = downloadableRemoteSongs.mapTo(HashSet()) { it.id }
-                                    downloadSelectMode = true
-                                }
-                            }
+                            .background(secondaryBg.copy(alpha = 0.72f))
+                            .border(0.7.dp, secondaryBorder.copy(alpha = 0.75f), CircleShape)
+                            .clickable { showAddSongs = true }
                             .padding(horizontal = 14.dp, vertical = 6.dp)
                     ) {
                         Text(
-                            text = if (activeDownload) "退出下载" else "↓ 批量下载",
+                            text = "＋ 添加歌曲",
                             style = MaterialTheme.typography.labelMedium,
-                            color = if (activeDownload) skin.accent else skin.textDim,
+                            color = skin.textDim,
                             fontWeight = FontWeight.Medium
                         )
                     }
+                    if (hasRemoteSongs) {
+                        val activeDownload = downloadSelectMode
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(if (activeDownload) skin.accentGlow else secondaryBg.copy(alpha = 0.72f))
+                                .border(
+                                    0.7.dp,
+                                    if (activeDownload) skin.accent else secondaryBorder.copy(alpha = 0.75f),
+                                    CircleShape
+                                )
+                                .clickable {
+                                    if (downloadSelectMode) {
+                                        exitDownloadSelect()
+                                    } else {
+                                        selectedDownloadIds = downloadableRemoteSongs.mapTo(HashSet()) { it.id }
+                                        downloadSelectMode = true
+                                    }
+                                }
+                                .padding(horizontal = 14.dp, vertical = 6.dp)
+                        ) {
+                            Text(
+                                text = if (activeDownload) "退出下载" else "↓ 批量下载",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (activeDownload) skin.accent else skin.textDim,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                    }
+                }
+                if (songs.isNotEmpty()) {
+                    SortButton(
+                        field = sortField ?: SortField.TITLE,
+                        ascending = sortAscending,
+                        isDefaultOrder = sortField == null,
+                        onResetDefault = { sortField = null },
+                        onSelect = { f ->
+                            if (sortField == f) {
+                                sortAscending = !sortAscending
+                            } else {
+                                sortField = f
+                                sortAscending = f != SortField.PLAY_COUNT && f != SortField.RECENT_PLAYED
+                            }
+                        },
+                        height = 32.dp
+                    )
                 }
             }
 
@@ -817,14 +869,60 @@ private fun UserPlaylistDetailScreen(
                 }
             }
         } else {
-            SongList(
-                songs = songs,
+            val listState = rememberLazyListState()
+            val config = LocalConfiguration.current
+            val activeField = sortField
+            val useLetters = vm.rightRailLetters &&
+                activeField != null &&
+                activeField in INDEXABLE_SORT_FIELDS &&
+                playlistSortKeys.isNotEmpty() &&
+                !isCompactLandscapePhone(config)
+            val sections = rememberLetterSections(
+                songs = sortedSongs,
                 vm = vm,
-                playerState = playerState,
-                showIndex = true,
-                onRemoveFromLibrary = { song -> vm.removeUserPlaylistSongs(playlist.id, listOf(song.id)) },
-                headerContent = playlistHeroHeader
+                field = activeField ?: SortField.TITLE,
+                keys = playlistSortKeys
             )
+            val headerOffset = 1
+            Box(Modifier.fillMaxSize()) {
+                SongList(
+                    songs = sortedSongs,
+                    vm = vm,
+                    playerState = playerState,
+                    showIndex = true,
+                    contentPadding = if (useLetters) PaddingValues(
+                        start = 16.dp,
+                        end = 30.dp,
+                        top = 4.dp,
+                        bottom = 4.dp
+                    ) else null,
+                    onRemoveFromLibrary = { song -> vm.removeUserPlaylistSongs(playlist.id, listOf(song.id)) },
+                    listState = listState,
+                    headerContent = playlistHeroHeader
+                )
+                if (useLetters) {
+                    LetterIndexBar(
+                        sections = sections,
+                        firstIndex = { (listState.firstVisibleItemIndex - headerOffset).coerceAtLeast(0) },
+                        hapticEnabled = vm.scrollHaptic,
+                        onSeek = { index -> scope.launch { listState.scrollToItem(index + headerOffset) } },
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .padding(end = 2.dp)
+                    )
+                } else {
+                    FastScrollBar(
+                        itemCount = { sortedSongs.size + headerOffset },
+                        visibleCount = { listState.layoutInfo.visibleItemsInfo.size },
+                        firstIndex = { listState.firstVisibleItemIndex },
+                        hapticEnabled = vm.scrollHaptic,
+                        onSeek = { index -> scope.launch { listState.scrollToItem(index) } },
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .padding(end = 2.dp)
+                    )
+                }
+            }
         }
     }
 

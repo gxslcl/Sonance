@@ -95,7 +95,8 @@ class PcmRing(val capacity: Int) {
  * 不再需要 audio session：我们直接取自己播放链路上的 PCM。
  */
 object PcmBus {
-    val ring = PcmRing(65536)
+    /** 512K 单声道 float（约 2MB）：即使在 192kHz Hi-Res 下也能覆盖 >2.7s，满足 0..2.0s 律动同步延迟补偿 */
+    val ring = PcmRing(524288)
 
     @Volatile
     var sampleRate: Int = 0

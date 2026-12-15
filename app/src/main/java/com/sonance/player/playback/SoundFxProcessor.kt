@@ -913,13 +913,13 @@ internal class SoundFxDsp(private val sampleRate: Int, private val channels: Int
  *    分频点重合幅度严格为 0 dB，彻底消除 90~130 Hz 胸口鼓点区的反相抵消；
  * 2. **仅在 `Low` 支路执行增强 + 专属动态限幅**：中高频人声 `MidHigh` 100% 隔离不受低频峰值拖累，
  *    底鼓再猛也绝不把人声压小；
- * 3. **瞬态弹性塑形（Transient Shaper）**：快包络（2.5 ms / 55 ms）vs 慢包络（190 ms）强化鼓点起音、
- *    收紧尾音余震，做到“拳拳到肉、收放干脆”；
- * 4. **三种专业低音风味**：
- *    - 0 自然重低音：温暖偶次电子管微饱和（去直流）+ 紧实弹性下潜；
- *    - 1 蝰蛇炮震：中心谐振 + 猛烈瞬态鼓点冲击 + 心理声学 2f/3f 轮廓谐波衬托；
- *    - 2 超潜次低音：窄带带通 + 施密特滞回过零二分频（f/2）彻底消灭乱拍“噗噗”杂音；
- * 5. **温和 235 Hz 清浊滤波（仅 -1.6 dB）**：清理低频上沿微浊的同时完整保住男声与原声乐器胸腔厚度。
+ * 3. **平滑瞬态弹性塑形（Transient Shaper）**：4 ms 柔顺起音包络 vs 210 ms 慢包络强化鼓点弹性、
+ *    避免过冲尖刺冲顶限幅器，做到“拳拳到肉、收放干脆”；
+ * 4. **三种专业低音风味（4 阶带限谐波，杜绝高频毛刺与互调失真）**：
+ *    - 0 自然醇厚：纯 2 次偶次谐波（无奇次毛刺，4 阶 68~195 Hz 严格带限）+ 柔和弹性下潜；
+ *    - 1 蝰蛇动感：Pultec 式宽润中心聚焦 + 紧致鼓点弹性 + 4 阶带限纯偶次与微饱和轮廓，澎湃不刺耳；
+ *    - 2 深潜低音炮：施密特滞回锁相二分频（f/2）+ 2.5 ms 边沿柔化 + 4 阶 58~82 Hz 深度低通，纯正影院级正弦次低频；
+ * 5. **轻柔 230 Hz 清浊微调（仅 -0.8 dB）**：疏通上沿微浊的同时完整保留男声与原声乐器胸腔暖度，杜绝干冷 V 型听感。
  */
 @VisibleForTesting
 internal class UltraBassEngine(private val sampleRate: Int, channels: Int) {
@@ -931,58 +931,62 @@ internal class UltraBassEngine(private val sampleRate: Int, channels: Int) {
     private val xoverHp1 = DoubleBiquad(chCount)
     private val xoverHp2 = DoubleBiquad(chCount)
 
-    // Low 支路专用滤波：24 Hz 超次声安全高通 + 音乐性谐振峰（克制在 +4.5 dB，宽润不嗡）
+    // Low 支路专用线性滤波：24 Hz 超次声安全高通 + Pultec 式宽润音乐性聚焦（+3.6 dB, Q=0.90）
     private val subsonicHpf = DoubleBiquad(1).apply {
         setCoeffs(BiquadDesign.highPass(24.0, sampleRate, BUTTERWORTH_Q))
     }
     private val subFocusPeak = DoubleBiquad(1)
 
-    // 心理声学谐波带通（仅在炮震/自然模式补足 80~240 Hz 轮廓厚度，不污染人声）
+    // 4 阶心理声学谐波带通（68~195 Hz，-24 dB/oct 陡峭滚降，确保所有非线性谐波绝不泄漏到中高频产生刺耳毛刺）
     private val harmHpf = DoubleBiquad(1).apply {
-        setCoeffs(BiquadDesign.highPass(78.0, sampleRate, BUTTERWORTH_Q))
+        setCoeffs(BiquadDesign.highPass(68.0, sampleRate, BUTTERWORTH_Q))
     }
-    private val harmLpf = DoubleBiquad(1).apply {
-        setCoeffs(BiquadDesign.lowPass(230.0, sampleRate, BUTTERWORTH_Q))
+    private val harmLpf1 = DoubleBiquad(1).apply {
+        setCoeffs(BiquadDesign.lowPass(195.0, sampleRate, BUTTERWORTH_Q))
+    }
+    private val harmLpf2 = DoubleBiquad(1).apply {
+        setCoeffs(BiquadDesign.lowPass(195.0, sampleRate, BUTTERWORTH_Q))
     }
 
-    // Mode 2 超潜次低音：窄带基频提取 + 26~78 Hz 次谐波纯净塑形
+    // Mode 2 深潜低音炮：窄带基频提取 + 4 阶陡峭次谐波纯化低通（消除方波 3f/5f 杂音）
     private val octDriverHpf = DoubleBiquad(1).apply {
         setCoeffs(BiquadDesign.highPass(52.0, sampleRate, BUTTERWORTH_Q))
     }
     private val octDriverLpf = DoubleBiquad(1).apply {
-        setCoeffs(BiquadDesign.lowPass(118.0, sampleRate, BUTTERWORTH_Q))
+        setCoeffs(BiquadDesign.lowPass(115.0, sampleRate, BUTTERWORTH_Q))
     }
-    private val subOctLpf = DoubleBiquad(1).apply {
-        setCoeffs(BiquadDesign.lowPass(78.0, sampleRate, BUTTERWORTH_Q))
-    }
+    private val subOctLpf1 = DoubleBiquad(1)
+    private val subOctLpf2 = DoubleBiquad(1)
     private val subOctHpf = DoubleBiquad(1).apply {
         setCoeffs(BiquadDesign.highPass(26.0, sampleRate, BUTTERWORTH_Q))
     }
 
-    // MidHigh 支路温和清浊（-1.6 dB @ 235 Hz，避免与 EQ 250 Hz 形成双重挖坑）
+    // MidHigh 支路极温和清浊（-0.8 dB @ 230 Hz，避免与前台 250 Hz EQ 双重挖空导致声音单薄发刺）
     private val antiMudEq = DoubleBiquad(chCount).apply {
-        setCoeffs(BiquadDesign.peaking(235.0, -1.6, sampleRate, 1.25))
+        setCoeffs(BiquadDesign.peaking(230.0, -0.8, sampleRate, 1.15))
     }
 
-    // 瞬态塑形与低频专属动态压缩包络系数
-    private val fastAttack = 1.0 - exp(-1.0 / (sampleRate * 0.0025).coerceAtLeast(1.0))
-    private val fastRelease = 1.0 - exp(-1.0 / (sampleRate * 0.055).coerceAtLeast(1.0))
-    private val slowRelease = 1.0 - exp(-1.0 / (sampleRate * 0.190).coerceAtLeast(1.0))
-    private val compAttack = 1.0 - exp(-1.0 / (sampleRate * 0.003).coerceAtLeast(1.0))
-    private val compRelease = 1.0 - exp(-1.0 / (sampleRate * 0.090).coerceAtLeast(1.0))
-    private val octAttack = 1.0 - exp(-1.0 / (sampleRate * 0.004).coerceAtLeast(1.0))
-    private val octRelease = 1.0 - exp(-1.0 / (sampleRate * 0.080).coerceAtLeast(1.0))
+    // 瞬态塑形、低频专属动态压缩与方波边沿柔化系数
+    private val fastAttack = 1.0 - exp(-1.0 / (sampleRate * 0.0040).coerceAtLeast(1.0))
+    private val fastRelease = 1.0 - exp(-1.0 / (sampleRate * 0.060).coerceAtLeast(1.0))
+    private val slowRelease = 1.0 - exp(-1.0 / (sampleRate * 0.210).coerceAtLeast(1.0))
+    private val compAttack = 1.0 - exp(-1.0 / (sampleRate * 0.0035).coerceAtLeast(1.0))
+    private val compRelease = 1.0 - exp(-1.0 / (sampleRate * 0.105).coerceAtLeast(1.0))
+    private val octAttack = 1.0 - exp(-1.0 / (sampleRate * 0.0045).coerceAtLeast(1.0))
+    private val octRelease = 1.0 - exp(-1.0 / (sampleRate * 0.085).coerceAtLeast(1.0))
+    private val octSlew = 1.0 - exp(-1.0 / (sampleRate * 0.0025).coerceAtLeast(1.0))
     private val dcAlpha = 1.0 - exp(-2.0 * PI * 18.0 / sampleRate.coerceAtLeast(1))
 
     private var envFast = 0.0
     private var envSlow = 0.0
     private var lowCompEnv = 0.0
-    private var tubeDc = 0.0
+    private var harmSqDc = 0.0
 
-    // Mode 2 施密特滞回锁相状态
+    // Mode 2 施密特滞回锁相与边沿柔化状态
     private var octEnv = 0.0
     private var octSchmittHigh = false
     private var octSign = 1.0
+    private var octSignSmooth = 1.0
 
     init {
         configure(52.0)
@@ -997,8 +1001,13 @@ internal class UltraBassEngine(private val sampleRate: Int, channels: Int) {
         xoverLp2.setCoeffs(lpCoeffs)
         xoverHp1.setCoeffs(hpCoeffs)
         xoverHp2.setCoeffs(hpCoeffs)
-        // 4.5 dB 宽润音乐性聚焦，告别 +11 dB 的窄带嗡鸣与长振铃
-        subFocusPeak.setCoeffs(BiquadDesign.peaking(f, 4.5, sampleRate, 1.05))
+        // +3.6 dB 宽润音乐性聚焦（Q=0.90）：浑厚深沉且不发嗡，给动态和人声留足余量
+        subFocusPeak.setCoeffs(BiquadDesign.peaking(f, 3.6, sampleRate, 0.90))
+        // Mode 2 4 阶次谐波低通跟随中心频点（58~82 Hz），把方波翻转彻底纯化为圆润正弦潜震
+        val subCutoff = (f * 1.48).coerceIn(58.0, 82.0)
+        val subLpCoeffs = BiquadDesign.lowPass(subCutoff, sampleRate, BUTTERWORTH_Q)
+        subOctLpf1.setCoeffs(subLpCoeffs)
+        subOctLpf2.setCoeffs(subLpCoeffs)
     }
 
     fun processFrame(buf: FloatArray, index: Int, frameChannels: Int, amount: Float, mode: Int) {
@@ -1029,33 +1038,35 @@ internal class UltraBassEngine(private val sampleRate: Int, channels: Int) {
         val cleanSub = subsonicHpf.processSample(lowMono, 0)
         val focused = subFocusPeak.processSample(cleanSub, 0)
 
-        // 3) 双包络瞬态塑形：鼓点起音强化弹性，持续低音平滑收紧不拖尾
+        // 3) 平滑双包络瞬态塑形：强化底鼓弹性与下潜体感，不产生尖锐调制边带
         val mag = abs(focused)
         envFast += (mag - envFast) * (if (mag > envFast) fastAttack else fastRelease)
         envSlow += (mag - envSlow) * (if (mag > envSlow) fastAttack else slowRelease)
-        val transientPunch = (envFast - envSlow).coerceIn(0.0, 0.45)
+        val transientPunch = (envFast - envSlow).coerceIn(0.0, 0.32)
 
-        // 4) 三种风味核心处理（仅作用于 Low 支路）
-        var shapedLow: Double
-        var harmonicAir = 0.0
+        // 4) 三种风味并行架构：线性基频（保持 LR4 相位连贯、零失真）+ 4 阶严格带限谐波/次谐波（零中高频毛刺泄漏）
+        val linearLow: Double
+        var bandLimitedHarm = 0.0
         when (mode) {
-            // 1: 蝰蛇炮震 — 扎实下潜 + 猛烈瞬态冲击 + 细腻 2f/3f 心理声学厚度
+            // 1: 蝰蛇动感 — 扎实下潜 + 紧致鼓点弹性 + 4 阶带限纯 2 次偶次谐波与丝滑微饱和
             1 -> {
-                val boost = 1.0 + amt * (0.42 + transientPunch * 2.10)
-                val sat = tanh(focused * (1.35 + amt * 0.65)) * 0.74
-                shapedLow = focused * boost + (sat - focused * 0.55) * (0.42 * amt)
-                // 温和偶次谐波轮廓（去直流后带通到 78~230 Hz，让小耳机也听出澎湃空气感）
-                val norm = (envFast + 0.04)
-                val xn = (cleanSub / norm).coerceIn(-1.4, 1.4)
-                val rawHarm = (abs(xn) - 0.63661977) * envFast * 0.32
-                harmonicAir = harmLpf.processSample(harmHpf.processSample(rawHarm, 0), 0) * amt
+                val boost = 1.0 + amt * (0.40 + transientPunch * 1.40)
+                linearLow = focused * boost
+                val norm = envFast + 0.05
+                val xn = (cleanSub / norm).coerceIn(-1.25, 1.25)
+                val xnSq = xn * xn
+                harmSqDc += dcAlpha * (xnSq - harmSqDc)
+                val pureH2 = (xnSq - harmSqDc) * envFast * 0.28
+                val warmSatDelta = (tanh(cleanSub * (1.15 + amt * 0.35)) - cleanSub) * 0.32
+                val rawHarm = pureH2 + warmSatDelta
+                val hpHarm = harmHpf.processSample(rawHarm, 0)
+                bandLimitedHarm = harmLpf2.processSample(harmLpf1.processSample(hpHarm, 0), 0) * amt
             }
-            // 2: 超潜次低音 — 施密特滞回锁相二分频（f/2）+ 平滑门控，彻底消除杂音乱拍
+            // 2: 深潜低音炮 — 施密特滞回锁相二分频（f/2）+ 边沿柔化 + 4 阶深度低通纯化
             2 -> {
                 val driver = octDriverLpf.processSample(octDriverHpf.processSample(cleanSub, 0), 0)
                 val dMag = abs(driver)
                 octEnv += (dMag - octEnv) * (if (dMag > octEnv) octAttack else octRelease)
-                // 动态施密特滞回阈值：过滤波形微小毛刺，只在真实基频周期翻转
                 val hyst = max(0.012, octEnv * 0.18)
                 if (!octSchmittHigh && driver > hyst) {
                     octSchmittHigh = true
@@ -1063,53 +1074,59 @@ internal class UltraBassEngine(private val sampleRate: Int, channels: Int) {
                 } else if (octSchmittHigh && driver < -hyst) {
                     octSchmittHigh = false
                 }
+                octSignSmooth += (octSign - octSignSmooth) * octSlew
                 val gate = (octEnv / (octEnv + 0.015)).let { it * it }
-                val rawSub = octSign * octEnv * gate * 0.92
-                val subHarmonic = subOctHpf.processSample(subOctLpf.processSample(rawSub, 0), 0)
-                val boost = 1.0 + amt * (0.30 + transientPunch * 1.65)
-                shapedLow = focused * boost + subHarmonic * (0.95 * amt)
+                val rawSub = octSignSmooth * octEnv * gate * 0.96
+                val subLp = subOctLpf2.processSample(subOctLpf1.processSample(rawSub, 0), 0)
+                bandLimitedHarm = subOctHpf.processSample(subLp, 0) * (0.98 * amt)
+                val boost = 1.0 + amt * (0.28 + transientPunch * 1.05)
+                linearLow = focused * boost
             }
-            // 0: 自然重低音 — 电子管偶次暖饱和（零直流）+ 紧致弹性收放
+            // 0: 自然醇厚 — 纯 2 次偶次谐波润泽（4 阶 68~195 Hz 严格带限）+ 柔和弹性下潜
             else -> {
-                val asym = focused + 0.18 * focused * focused
-                tubeDc += dcAlpha * (asym - tubeDc)
-                val warm = tanh((asym - tubeDc) * (1.25 + amt * 0.50)) * 0.80
-                val boost = 1.0 + amt * (0.32 + transientPunch * 1.55)
-                shapedLow = focused * boost + (warm - focused * 0.65) * (0.36 * amt)
+                val boost = 1.0 + amt * (0.30 + transientPunch * 0.95)
+                linearLow = focused * boost
+                val norm = envFast + 0.05
+                val xn = (cleanSub / norm).coerceIn(-1.25, 1.25)
+                val xnSq = xn * xn
+                harmSqDc += dcAlpha * (xnSq - harmSqDc)
+                val pureH2 = (xnSq - harmSqDc) * envFast * 0.24
+                val hpHarm = harmHpf.processSample(pureH2, 0)
+                bandLimitedHarm = harmLpf2.processSample(harmLpf1.processSample(hpHarm, 0), 0) * amt
             }
         }
 
-        // 5) 低频支路专属动态压缩 + 软限幅天花板：确保低音能量再澎湃也绝不踩死全局 Limiter、不压人声
-        val shapedMag = abs(shapedLow)
+        // 5) 低频支路专属软拐点动态压缩：确保低音能量充沛饱满的同时绝不顶死全局 SoftLimiter 产生高频互调失真
+        val shapedMag = abs(linearLow)
         lowCompEnv += (shapedMag - lowCompEnv) * (if (shapedMag > lowCompEnv) compAttack else compRelease)
         val compGain = if (lowCompEnv > LOW_COMP_THRESH) {
             val over = lowCompEnv / LOW_COMP_THRESH
-            // 软拐点 3.2:1 低频独立压缩
-            over.pow(-0.68)
+            over.pow(-0.62)
         } else {
             1.0
         }
-        val controlledLow = softCeiling(shapedLow * compGain, LOW_SOFT_CEIL)
+        val controlledLinear = linearLow * compGain
+        val controlledLow = softCeiling(controlledLinear + bandLimitedHarm, LOW_SOFT_CEIL)
 
         // 干湿按 amt 平滑混合（amt 趋近 0 时严格回归 LR4 原生低频，零跳变）
         val finalLowMono = lowMono + (controlledLow - lowMono) * amt
 
-        // 6) MidHigh 支路仅做极温和的 235 Hz 清浊，随后与相位对齐的 Low 支路无缝合并
-        val mudMix = (amt * 0.85).coerceIn(0.0, 1.0)
+        // 6) MidHigh 支路轻柔 230 Hz 清浊，随后与相位对齐的 Low 支路无缝合并
+        val mudMix = (amt * 0.75).coerceIn(0.0, 1.0)
         val hiClean0 = antiMudEq.processSample(hi0, 0)
         val finalHi0 = hi0 + (hiClean0 - hi0) * mudMix
-        buf[index] = (finalHi0 + finalLowMono + lowSide + harmonicAir).toFloat()
+        buf[index] = (finalHi0 + finalLowMono + lowSide).toFloat()
 
         if (nCh == 2) {
             val hiClean1 = antiMudEq.processSample(hi1, 1)
             val finalHi1 = hi1 + (hiClean1 - hi1) * mudMix
-            buf[index + 1] = (finalHi1 + finalLowMono - lowSide + harmonicAir).toFloat()
+            buf[index + 1] = (finalHi1 + finalLowMono - lowSide).toFloat()
         }
     }
 
     private fun softCeiling(x: Double, ceil: Double): Double {
         val ax = abs(x)
-        val knee = ceil * 0.82
+        val knee = ceil * 0.84
         if (ax <= knee) return x
         val room = ceil - knee
         val mag = knee + room * tanh((ax - knee) / room)
@@ -1124,25 +1141,28 @@ internal class UltraBassEngine(private val sampleRate: Int, channels: Int) {
         subsonicHpf.reset()
         subFocusPeak.reset()
         harmHpf.reset()
-        harmLpf.reset()
+        harmLpf1.reset()
+        harmLpf2.reset()
         octDriverHpf.reset()
         octDriverLpf.reset()
-        subOctLpf.reset()
+        subOctLpf1.reset()
+        subOctLpf2.reset()
         subOctHpf.reset()
         antiMudEq.reset()
         envFast = 0.0
         envSlow = 0.0
         lowCompEnv = 0.0
-        tubeDc = 0.0
+        harmSqDc = 0.0
         octEnv = 0.0
         octSchmittHigh = false
         octSign = 1.0
+        octSignSmooth = 1.0
     }
 
     private companion object {
         const val BUTTERWORTH_Q = 0.7071067811865476
-        const val LOW_COMP_THRESH = 0.44
-        const val LOW_SOFT_CEIL = 0.74
+        const val LOW_COMP_THRESH = 0.42
+        const val LOW_SOFT_CEIL = 0.76
     }
 }
 
@@ -1150,51 +1170,51 @@ internal class UltraBassEngine(private val sampleRate: Int, channels: Int) {
  * 旗舰级高频明晰度与动态去齿音引擎（LR4 相位对齐分频 + 零混叠偶次空气泛音 + Dynamic De-Esser）：
  *
  * 彻底告别传统高频裸 `tanh` 导致的数码混叠毛刺与并行高通相位涂抹：
- * 1. **LR4 3.2 kHz 相位对齐分频**：将输入无损拆分为 `Body`（<3.2 kHz 人声主干，100% 原样透传）
- *    与 `Air`（>3.2 kHz 乐器质感与空气泛音），合并时零相位抵消；
+ * 1. **LR4 3.6 kHz 相位对齐分频**：将输入无损拆分为 `Body`（<3.6 kHz 人声主干与 2~3.5 kHz 听觉敏感区 100% 原样透传）
+ *    与 `Air`（>3.6 kHz 乐器质感与极高频空气泛音），合并时零相位抵消；
  * 2. **瞬态微动态清晰度（Micro-Transient Clarity）**：1.2 ms 快起瞬态追踪，温和托起被淹没的
- *    吉他拨弦、钢琴触键、唇齿气息与镲片细节，宛如“揭开一层薄纱”；
- * 3. **零混叠中高频偶次空气映射**：仅从 1.5~3.2 kHz 安全频带提取极轻量的平方偶次泛音（2f 落于
- *    3~6.4 kHz 听觉空气区，远低于奈奎斯特频率，100% 零混叠），丝滑透亮无滋滋毛刺；
- * 4. **7.5 kHz 动态去齿音（Dynamic De-Esser）**：侧链实时对比齿音尖峰与宽带高频能量，
- *    平时 0 dB 无损透亮，仅在齿音爆发瞬间自动柔化衰减，高解析且久听不累。
+ *    吉他拨弦、钢琴触键与镲片空气细节，宛如“揭开一层薄纱”；
+ * 3. **零混叠高空偶次空气映射**：仅从 3.6 kHz 安全频带提取极轻量的平方偶次泛音并高通至 6.8 kHz 以上
+ *    （严格避开 4 kHz 人耳刺耳区，远低于奈奎斯特频率，100% 零混叠），丝滑透亮无滋滋毛刺；
+ * 4. **7.2 kHz 宽带动态去齿音（Dynamic De-Esser）**：覆盖 5.5~9.5 kHz 人声齿音与亮镲尖峰，
+ *    平时 0 dB 无损透亮，仅在齿音或刺耳尖峰爆发瞬间自动柔化衰减，高解析且久听不累。
  */
 @VisibleForTesting
 internal class ClarityExciter(sampleRate: Int, channels: Int) {
     private val chCount = channels.coerceIn(1, 2)
 
-    // LR4 3.2 kHz 相位对齐分频：保证 200~1500 Hz 人声主干零染色、零相位失真
+    // LR4 3.6 kHz 相位对齐分频：保护 200~3500 Hz 人声主干与中高频敏感区不被过度刺激
     private val splitLp1 = DoubleBiquad(chCount).apply {
-        setCoeffs(BiquadDesign.lowPass(3200.0, sampleRate, BUTTERWORTH_Q))
+        setCoeffs(BiquadDesign.lowPass(3600.0, sampleRate, BUTTERWORTH_Q))
     }
     private val splitLp2 = DoubleBiquad(chCount).apply {
-        setCoeffs(BiquadDesign.lowPass(3200.0, sampleRate, BUTTERWORTH_Q))
+        setCoeffs(BiquadDesign.lowPass(3600.0, sampleRate, BUTTERWORTH_Q))
     }
     private val splitHp1 = DoubleBiquad(chCount).apply {
-        setCoeffs(BiquadDesign.highPass(3200.0, sampleRate, BUTTERWORTH_Q))
+        setCoeffs(BiquadDesign.highPass(3600.0, sampleRate, BUTTERWORTH_Q))
     }
     private val splitHp2 = DoubleBiquad(chCount).apply {
-        setCoeffs(BiquadDesign.highPass(3200.0, sampleRate, BUTTERWORTH_Q))
+        setCoeffs(BiquadDesign.highPass(3600.0, sampleRate, BUTTERWORTH_Q))
     }
 
-    // 零混叠中高频安全区提取（1.5~3.2 kHz）→ 平方生成 3~6.4 kHz 干净偶次空气泛音
+    // 零混叠高空偶次空气映射（3.6 kHz 带通 → 平方 → 6.8 kHz 高通，严格避开 3.5~6.5 kHz 刺耳咬字区）
     private val harmonicSourceBp = DoubleBiquad(chCount).apply {
-        setCoeffs(BiquadDesign.bandPass(2200.0, sampleRate, 1.15))
+        setCoeffs(BiquadDesign.bandPass(3600.0, sampleRate, 1.35))
     }
     private val harmonicAirHpf = DoubleBiquad(chCount).apply {
-        setCoeffs(BiquadDesign.highPass(4000.0, sampleRate, BUTTERWORTH_Q))
+        setCoeffs(BiquadDesign.highPass(6800.0, sampleRate, BUTTERWORTH_Q))
     }
 
-    // 动态去齿音侧链（7.5 kHz Q=2.2 带通精准锁定人声 s/sh/ch 齿音区）
+    // 动态去齿音与高频柔化侧链（7.2 kHz Q=1.6 覆盖 5.5~9.5 kHz 齿音与尖刺镲片区）
     private val sibBandBp = DoubleBiquad(chCount).apply {
-        setCoeffs(BiquadDesign.bandPass(7500.0, sampleRate, 2.2))
+        setCoeffs(BiquadDesign.bandPass(7200.0, sampleRate, 1.6))
     }
 
     private val fastAttack = 1.0 - exp(-1.0 / (sampleRate * 0.0012).coerceAtLeast(1.0))
     private val fastRelease = 1.0 - exp(-1.0 / (sampleRate * 0.025).coerceAtLeast(1.0))
     private val slowRelease = 1.0 - exp(-1.0 / (sampleRate * 0.075).coerceAtLeast(1.0))
     private val deEssAttack = 1.0 - exp(-1.0 / (sampleRate * 0.0015).coerceAtLeast(1.0))
-    private val deEssRelease = 1.0 - exp(-1.0 / (sampleRate * 0.035).coerceAtLeast(1.0))
+    private val deEssRelease = 1.0 - exp(-1.0 / (sampleRate * 0.038).coerceAtLeast(1.0))
     private val dcAlpha = 1.0 - exp(-2.0 * PI * 30.0 / sampleRate.coerceAtLeast(1))
 
     private val envFast = DoubleArray(chCount)
@@ -1211,7 +1231,7 @@ internal class ClarityExciter(sampleRate: Int, channels: Int) {
         for (ch in 0 until nCh) {
             val dry = buf[index + ch].toDouble()
 
-            // 1) LR4 3.2 kHz 分频：Body 100% 保持原味，仅雕琢 Air 频段
+            // 1) LR4 3.6 kHz 分频：Body 100% 保持原味，仅精致雕琢高空 Air 频段
             val body = splitLp2.processSample(splitLp1.processSample(dry, ch), ch)
             val air = splitHp2.processSample(splitHp1.processSample(dry, ch), ch)
 
@@ -1219,28 +1239,27 @@ internal class ClarityExciter(sampleRate: Int, channels: Int) {
             val airMag = abs(air)
             envFast[ch] += (airMag - envFast[ch]) * (if (airMag > envFast[ch]) fastAttack else fastRelease)
             envSlow[ch] += (airMag - envSlow[ch]) * (if (airMag > envSlow[ch]) fastAttack else slowRelease)
-            val microTransient = (envFast[ch] - envSlow[ch]).coerceIn(0.0, 0.30)
+            val microTransient = (envFast[ch] - envSlow[ch]).coerceIn(0.0, 0.26)
 
-            // 3) 动态去齿音（Dynamic De-Esser）：仅当 7.5 kHz 齿音相对宽带高频冒头时平滑压低
+            // 3) 动态去齿音（Dynamic De-Esser）：5.5~9.5 kHz 尖峰冒头时平滑柔化压低，最大约 -5.5 dB
             val sib = sibBandBp.processSample(air, ch)
             val sibMag = abs(sib)
             sibEnv[ch] += (sibMag - sibEnv[ch]) * (if (sibMag > sibEnv[ch]) deEssAttack else deEssRelease)
             airEnv[ch] += (airMag - airEnv[ch]) * (if (airMag > airEnv[ch]) deEssAttack else deEssRelease)
             val sibRatio = sibEnv[ch] / (airEnv[ch] + 0.015)
-            // 仅当齿音能量占比显著高于自然乐器分布时介入，最大衰减约 -4.5 dB
-            val excessSib = (sibRatio - 0.42).coerceAtLeast(0.0)
-            val sibCut = (excessSib * 1.15).coerceIn(0.0, 0.42) * amt
+            val excessSib = (sibRatio - 0.36).coerceAtLeast(0.0)
+            val sibCut = (excessSib * 1.18).coerceIn(0.0, 0.48) * amt
             val smoothAir = air - sib * sibCut
 
-            // 4) 零混叠中高频偶次空气泛音（1.5~3.2 kHz → 3~6.4 kHz，极轻量润泽感）
-            val midSrc = harmonicSourceBp.processSample(body, ch)
+            // 4) 零混叠高空偶次空气泛音（>6.8 kHz 极轻量润泽空气感，绝不堆叠 4 kHz 刺耳泛音）
+            val midSrc = harmonicSourceBp.processSample(dry, ch)
             val sq = midSrc * midSrc
             harmDc[ch] += dcAlpha * (sq - harmDc[ch])
-            val evenHarm = harmonicAirHpf.processSample((sq - harmDc[ch]) * 0.45, ch)
+            val evenHarm = harmonicAirHpf.processSample((sq - harmDc[ch]) * 0.42, ch)
 
-            // 5) 丝滑合成：静态解析微提 + 微瞬态边缘清晰 + 偶次空气光泽
-            val airGain = 1.0 + amt * (0.38 + microTransient * 1.15)
-            val finalAir = smoothAir * airGain + evenHarm * (0.16 * amt)
+            // 5) 克制丝滑合成：柔和解析微提 + 微瞬态边缘清晰 + 极高频空气光泽
+            val airGain = 1.0 + amt * (0.28 + microTransient * 0.85)
+            val finalAir = smoothAir * airGain + evenHarm * (0.14 * amt)
             buf[index + ch] = (body + finalAir).toFloat()
         }
     }

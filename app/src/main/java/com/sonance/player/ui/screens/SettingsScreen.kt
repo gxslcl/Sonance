@@ -69,6 +69,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.ScrollState
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -85,8 +86,11 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -142,6 +146,7 @@ import com.sonance.player.ui.theme.ListRowStyle
 import com.sonance.player.ui.theme.LocalSkin
 import com.sonance.player.ui.theme.MiniPlayerStyle
 import com.sonance.player.ui.theme.MiniProgressStyle
+import com.sonance.player.ui.theme.MiniHorizontalGesture
 import com.sonance.player.ui.theme.MiniSwipeStyle
 import com.sonance.player.ui.theme.Skin
 import com.sonance.player.ui.theme.Skins
@@ -228,7 +233,7 @@ private val SETTINGS_MODULES = listOf(
         "主界面背景 切歌背景过渡 背景过渡 滑动切换 渐变切换 渐变过渡时长 过渡时长 主界面封面玻璃 " +
             "封面玻璃 玻璃样式 液态玻璃 毛玻璃 磨砂 模糊 模糊度 可见度 不透明度 透出浓度 沉浸式背景 封面 晕染 关闭玻璃"),
     SettingsModule("visual", SettingsCategory.APPEARANCE, "播放页视觉与黑胶",
-        "播放页视觉 播放页样式 封面墙样式 经典样式 真实封面 替代封面 艺术封面 封面颜色晕染 晕染 晕染强度 浓度 方向 换歌晕染过渡 渐变时长 黑碟播放器 黑胶模式 黑胶机械音效 " +
+        "播放页视觉 播放页样式 封面墙样式 经典样式 封面大小 小中大 经典封面 独立背景 共用背景 错峰甩开 跟随列表 列表背景 真实封面 替代封面 艺术封面 封面颜色晕染 晕染 晕染强度 浓度 方向 换歌晕染过渡 渐变时长 黑碟播放器 黑胶模式 黑胶机械音效 " +
             "机械音效 炒豆 音效音量 Hi-Res 小金标 金标 金标大小 隐藏音量条 音量条 视觉"),
     SettingsModule("control", SettingsCategory.APPEARANCE, "播放按钮与触感",
         "播放按钮 形状 水滴 水滴按钮 普通按钮 播放主界面 悬浮卡片 迷你播放条 颜色 图标样式 图标大小 光晕 震动反馈 触感 随机 续播 队列 单曲循环 列表循环 播放模式"),
@@ -248,7 +253,7 @@ private val SETTINGS_MODULES = listOf(
     SettingsModule("iconSet", SettingsCategory.APPEARANCE, "应用内图标风格",
         "应用内图标 图标风格 图标 圆润 线性 填充 双色 图标家族"),
     SettingsModule("motion", SettingsCategory.APPEARANCE, "流体动效与手感",
-        "流体 动效 动画 流畅 手感 灵动 极速 舒缓 播放页展开 景深浮层 焦点缩放 页面切换 过渡 封面圆角 圆角 触控微弹 迷你条上滑 Poweramp"),
+        "流体 动效 动画 流畅 手感 灵动 极速 舒缓 播放页展开 景深浮层 焦点缩放 页面切换 过渡 封面圆角 圆角 触控微弹 迷你条上滑 Poweramp 播放页共用背景 错峰甩开 律动柱背景 歌词页切换 列表切歌 封面翻转 光晕 涟漪"),
 
     // ---- 二、曲库与音源 ----
     SettingsModule("scan", SettingsCategory.LIBRARY_ONLINE, "本地扫描与文件夹管理",
@@ -465,7 +470,10 @@ private fun SettingsCategoryPage(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(scrollState)
-            .padding(top = 2.dp, bottom = 12.dp),
+            .padding(
+                top = 2.dp,
+                bottom = 12.dp + com.sonance.player.ui.components.LocalBottomOverlayReserve.current
+            ),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         SettingsPaneHeader(category = category, moduleCount = modules.size)
@@ -1109,7 +1117,10 @@ private fun SettingsSearchResults(
             Modifier
                 .fillMaxSize()
                 .verticalScroll(scrollState)
-                .padding(top = 2.dp, bottom = 12.dp),
+                .padding(
+                    top = 2.dp,
+                    bottom = 12.dp + com.sonance.player.ui.components.LocalBottomOverlayReserve.current
+                ),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             if (matched.isEmpty()) {
@@ -1655,6 +1666,14 @@ private fun FluidMotionSettingsSection(vm: SonanceViewModel) {
         }
 
         Spacer(Modifier.height(14.dp))
+        SettingsSwitchRow(
+            title = "播放页共用背景与错峰甩开",
+            subtitle = "开启后封面、歌词、律动柱三页共用无缝背景，滑切时控件错峰甩开；关闭则恢复原有各页独立背景平滑切换",
+            checked = vm.playerSharedBackdropFling,
+            onCheckedChange = { vm.changePlayerSharedBackdropFling(it) }
+        )
+
+        Spacer(Modifier.height(14.dp))
         Text(
             "播放页封面圆角：${vm.playerCoverCornerDp} dp",
             style = MaterialTheme.typography.bodySmall,
@@ -1688,6 +1707,254 @@ private fun FluidMotionSettingsSection(vm: SonanceViewModel) {
             checked = vm.miniSwipeUpToOpen,
             onCheckedChange = vm::changeMiniSwipeUpToOpen
         )
+
+        Spacer(Modifier.height(14.dp))
+        SettingsGroupLabel("列表切歌动效")
+        SettingsSwitchRow(
+            title = "封面翻转与全页白光晕涟漪",
+            subtitle = "点击歌曲列表切歌时，封面立体翻面并从封面中心荡开一圈纯白光晕",
+            checked = vm.listSwitchEffectEnabled,
+            onCheckedChange = vm::changeListSwitchEffectEnabled
+        )
+        if (vm.listSwitchEffectEnabled) {
+            val previewRipple = com.sonance.player.ui.components.LocalSongSwitchRipple.current
+            val previewCenterRef = remember { FloatArray(2) }
+            var previewFlipNonce by remember { mutableIntStateOf(0) }
+            val previewFlip = remember { androidx.compose.animation.core.Animatable(1f) }
+            LaunchedEffect(previewFlipNonce) {
+                if (previewFlipNonce <= 0) return@LaunchedEffect
+                previewFlip.snapTo(0f)
+                previewFlip.animateTo(
+                    targetValue = 1f,
+                    animationSpec = androidx.compose.animation.core.tween(
+                        durationMillis = vm.listSwitchFlipMs,
+                        easing = androidx.compose.animation.core.LinearEasing
+                    )
+                )
+            }
+
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "光晕样式：${vm.listSwitchRippleStyle.label}",
+                style = MaterialTheme.typography.bodySmall,
+                color = skin.textMuted
+            )
+            Text(
+                vm.listSwitchRippleStyle.hint,
+                style = MaterialTheme.typography.labelSmall,
+                color = skin.textDim
+            )
+            Spacer(Modifier.height(6.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                com.sonance.player.ui.components.ListSwitchRippleStyle.entries.forEach { st ->
+                    val on = vm.listSwitchRippleStyle == st
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (on) skin.accentGlow else skin.surface2)
+                            .border(
+                                width = if (on) 1.dp else 0.dp,
+                                color = if (on) skin.accent else Color.Transparent,
+                                shape = RoundedCornerShape(10.dp)
+                            )
+                            .clickable { vm.changeListSwitchRippleStyle(st) }
+                            .padding(vertical = 8.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            st.label,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (on) skin.accent else skin.textMuted
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+            Text(
+                "封面翻转时长：${vm.listSwitchFlipMs} ms",
+                style = MaterialTheme.typography.bodySmall,
+                color = skin.textMuted
+            )
+            SonanceSlider(
+                value = (vm.listSwitchFlipMs - 260) / 940f,
+                onValueChange = { f ->
+                    val raw = 260 + (f * 940f).toInt()
+                    vm.changeListSwitchFlipMs((raw / 20) * 20)
+                },
+                modifier = Modifier.fillMaxWidth(),
+                activeColor = skin.accent,
+                inactiveColor = skin.surface3
+            )
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("260 ms · 利落", style = MaterialTheme.typography.labelSmall, color = skin.textDim)
+                Text("1200 ms · 舒缓", style = MaterialTheme.typography.labelSmall, color = skin.textDim)
+            }
+
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "涟漪扩散时长：${vm.listSwitchRippleMs} ms",
+                style = MaterialTheme.typography.bodySmall,
+                color = skin.textMuted
+            )
+            SonanceSlider(
+                value = (vm.listSwitchRippleMs - 450) / 1350f,
+                onValueChange = { f ->
+                    val raw = 450 + (f * 1350f).toInt()
+                    vm.changeListSwitchRippleMs((raw / 50) * 50)
+                },
+                modifier = Modifier.fillMaxWidth(),
+                activeColor = skin.accent,
+                inactiveColor = skin.surface3
+            )
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("450 ms · 轻快", style = MaterialTheme.typography.labelSmall, color = skin.textDim)
+                Text("1800 ms · 慢漾", style = MaterialTheme.typography.labelSmall, color = skin.textDim)
+            }
+
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "涟漪光晕宽度：${vm.listSwitchRippleWidthDp} dp",
+                style = MaterialTheme.typography.bodySmall,
+                color = skin.textMuted
+            )
+            SonanceSlider(
+                value = (vm.listSwitchRippleWidthDp - 24) / 136f,
+                onValueChange = { f ->
+                    val raw = 24 + (f * 136f).toInt()
+                    vm.changeListSwitchRippleWidthDp((raw / 4) * 4)
+                },
+                modifier = Modifier.fillMaxWidth(),
+                activeColor = skin.accent,
+                inactiveColor = skin.surface3
+            )
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("24 dp · 纤细", style = MaterialTheme.typography.labelSmall, color = skin.textDim)
+                Text("160 dp · 宽雾", style = MaterialTheme.typography.labelSmall, color = skin.textDim)
+            }
+
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "白光晕浓度：${vm.listSwitchRippleAlphaPct}%",
+                style = MaterialTheme.typography.bodySmall,
+                color = skin.textMuted
+            )
+            SonanceSlider(
+                value = (vm.listSwitchRippleAlphaPct - 15) / 85f,
+                onValueChange = { f ->
+                    val raw = 15 + (f * 85f).toInt()
+                    vm.changeListSwitchRippleAlphaPct((raw / 2) * 2)
+                },
+                modifier = Modifier.fillMaxWidth(),
+                activeColor = skin.accent,
+                inactiveColor = skin.surface3
+            )
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("15% · 极淡", style = MaterialTheme.typography.labelSmall, color = skin.textDim)
+                Text("100% · 高亮", style = MaterialTheme.typography.labelSmall, color = skin.textDim)
+            }
+
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "扩散渐淡强度：${vm.listSwitchRippleFadePct}%",
+                style = MaterialTheme.typography.bodySmall,
+                color = skin.textMuted
+            )
+            SonanceSlider(
+                value = (vm.listSwitchRippleFadePct - 20) / 80f,
+                onValueChange = { f ->
+                    val raw = 20 + (f * 80f).toInt()
+                    vm.changeListSwitchRippleFadePct((raw / 5) * 5)
+                },
+                modifier = Modifier.fillMaxWidth(),
+                activeColor = skin.accent,
+                inactiveColor = skin.surface3
+            )
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("20% · 缓淡留光", style = MaterialTheme.typography.labelSmall, color = skin.textDim)
+                Text("100% · 速淡轻散", style = MaterialTheme.typography.labelSmall, color = skin.textDim)
+            }
+
+            Spacer(Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(skin.accentGlow)
+                        .border(1.dp, skin.accent.copy(alpha = 0.6f), RoundedCornerShape(10.dp))
+                        .clickable {
+                            previewFlipNonce++
+                            val cx = previewCenterRef[0]
+                            val cy = previewCenterRef[1]
+                            if (cx > 0f || cy > 0f) {
+                                previewRipple?.invoke(androidx.compose.ui.geometry.Offset(cx, cy))
+                            }
+                        }
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(24.dp)
+                            .onGloballyPositioned { coords ->
+                                val pos = coords.positionInRoot()
+                                previewCenterRef[0] = pos.x + coords.size.width * 0.5f
+                                previewCenterRef[1] = pos.y + coords.size.height * 0.5f
+                            }
+                            .graphicsLayer {
+                                val rawP = previewFlip.value
+                                if (rawP < 0.999f) {
+                                    val s = (0.5 - 0.5 * kotlin.math.cos(kotlin.math.PI * rawP)).toFloat()
+                                    val theta = 180f * s
+                                    rotationY = if (theta <= 90f) theta else theta - 180f
+                                    val midArc = kotlin.math.sin(kotlin.math.PI * s).toFloat()
+                                    val lift = 1f + 0.08f * midArc
+                                    scaleX = lift
+                                    scaleY = lift
+                                    cameraDistance = 14f * density
+                                }
+                            }
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(skin.accent),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = SonanceIcons.Music,
+                            contentDescription = null,
+                            tint = skin.onAccent,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        "点击预览当前效果",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = skin.accent
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(skin.surface2)
+                        .clickable { vm.resetListSwitchEffectDefaults() }
+                        .padding(horizontal = 14.dp, vertical = 11.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        "恢复默认",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = skin.textMuted
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -1700,22 +1967,28 @@ private fun MiniPlayerSettingsSection(vm: SonanceViewModel) {
     val float = vm.miniPlayerStyle == MiniPlayerStyle.FLOAT
     val summary = buildString {
         append("当前：").append(vm.miniPlayerStyle.label)
-        if (float && vm.miniGlassStyle != GlassStyle.OFF) {
-            append(" · ").append(vm.miniGlassStyle.label)
-        }
         if (float) {
-            val prog = when (vm.miniProgressStyle) {
-                MiniProgressStyle.RING -> "圆环进度"
-                MiniProgressStyle.BAR -> "长条进度"
-                MiniProgressStyle.BOTH -> "圆环+长条"
+            if (vm.miniBackdropMaterial.isLiveBackdrop) {
+                append(" · ").append(vm.miniBackdropMaterial.label)
+            } else if (vm.miniGlassStyle != GlassStyle.OFF) {
+                append(" · ").append(vm.miniGlassStyle.label)
             }
-            val swipe = when (vm.miniSwipeStyle) {
-                MiniSwipeStyle.WHOLE_CARD -> "整卡滑动"
-                MiniSwipeStyle.INNER_SLOT -> "槽内滑动"
+            val prog = when {
+                vm.miniVisualizerEnabled -> "丝绸声浪"
+                vm.miniProgressStyle == MiniProgressStyle.RING -> "圆环进度"
+                vm.miniProgressStyle == MiniProgressStyle.BAR -> "长条进度"
+                else -> "圆环+长条"
+            }
+            val gestureSummary = when (vm.miniHorizontalGesture) {
+                MiniHorizontalGesture.SWIPE_TRACK -> when (vm.miniSwipeStyle) {
+                    MiniSwipeStyle.WHOLE_CARD -> "横滑切歌·整卡"
+                    MiniSwipeStyle.INNER_SLOT -> "横滑切歌·槽内"
+                }
+                MiniHorizontalGesture.SCRUB_PROGRESS -> "横滑拖进度"
             }
             append(" · ").append(prog)
             append(if (vm.miniShowTime) " · 数字时间" else " · 无数字时间")
-            append(" · ").append(swipe)
+            append(" · ").append(gestureSummary)
         }
     }
     SettingsSectionCard(
@@ -1757,28 +2030,78 @@ private fun MiniPlayerSettingsSection(vm: SonanceViewModel) {
         }
 
         if (float) {
+            // ---- 悬浮卡片材质风格（柔光玻璃 / 轻透磨砂 / 原有样式）----
             Spacer(Modifier.height(14.dp))
-            GlassControls(
-                style = vm.miniGlassStyle,
-                blurDp = vm.miniGlassBlur,
-                visibility = vm.miniGlassVisibility,
-                onStyleChange = vm::applyMiniGlassStyle,
-                onBlurChange = vm::changeMiniGlassBlur,
-                onVisibilityChange = vm::changeMiniGlassVisibility,
-                modifier = Modifier.fillMaxWidth()
+            Text("材质风格", style = MaterialTheme.typography.titleSmall, color = skin.text)
+            Spacer(Modifier.height(2.dp))
+            Text(
+                vm.miniBackdropMaterial.hint,
+                style = MaterialTheme.typography.bodySmall,
+                color = skin.textMuted
             )
-            SliderLine(
-                label = "不透明度",
-                valueText = "${vm.miniCardOpacity}%",
-                value = vm.miniCardOpacity / 100f
-            ) { f -> vm.changeMiniCardOpacity((f * 100).roundToInt()) }
+            Spacer(Modifier.height(8.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                com.sonance.player.ui.theme.MiniBackdropMaterial.entries.forEach { mat ->
+                    val on = mat == vm.miniBackdropMaterial
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (on) skin.accentGlow else skin.surface2)
+                            .border(
+                                width = if (on) 1.dp else 0.dp,
+                                color = if (on) skin.accent else Color.Transparent,
+                                shape = RoundedCornerShape(10.dp)
+                            )
+                            .clickable { vm.changeMiniBackdropMaterial(mat) }
+                            .padding(vertical = 9.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            mat.label,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (on) skin.accent else skin.textMuted
+                        )
+                    }
+                }
+            }
 
-            // ---- 进度显示：环 / 线 / 两者 ----
+            if (vm.miniBackdropMaterial.isLiveBackdrop) {
+                Spacer(Modifier.height(8.dp))
+                SliderLine(
+                    label = "模糊程度",
+                    valueText = "${vm.miniGlassBlur} dp",
+                    value = (vm.miniGlassBlur / 40f).coerceIn(0f, 1f)
+                ) { f -> vm.changeMiniGlassBlur((f * 40f).roundToInt()) }
+                SliderLine(
+                    label = "玻璃染色浓度",
+                    valueText = "${vm.miniCardOpacity}%",
+                    value = vm.miniCardOpacity / 100f
+                ) { f -> vm.changeMiniCardOpacity((f * 100).roundToInt()) }
+            } else {
+                Spacer(Modifier.height(14.dp))
+                GlassControls(
+                    style = vm.miniGlassStyle,
+                    blurDp = vm.miniGlassBlur,
+                    visibility = vm.miniGlassVisibility,
+                    onStyleChange = vm::applyMiniGlassStyle,
+                    onBlurChange = vm::changeMiniGlassBlur,
+                    onVisibilityChange = vm::changeMiniGlassVisibility,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                SliderLine(
+                    label = "不透明度",
+                    valueText = "${vm.miniCardOpacity}%",
+                    value = vm.miniCardOpacity / 100f
+                ) { f -> vm.changeMiniCardOpacity((f * 100).roundToInt()) }
+            }
+
+            // ---- 进度显示：环 / 线 / 两者 + 丝绸声浪开关 ----
             Spacer(Modifier.height(14.dp))
             Text("进度显示", style = MaterialTheme.typography.titleSmall, color = skin.text)
             Spacer(Modifier.height(2.dp))
             Text(
-                "圆环贴在播放键上，长条贴在卡片下沿；同时开两者会重复。",
+                "圆环贴在播放键上，长条贴在卡片下沿；开启丝绸声浪后，底部线性进度会自动融入声浪效果。",
                 style = MaterialTheme.typography.bodySmall,
                 color = skin.textMuted
             )
@@ -1812,6 +2135,14 @@ private fun MiniPlayerSettingsSection(vm: SonanceViewModel) {
                     }
                 }
             }
+
+            Spacer(Modifier.height(10.dp))
+            SettingsSwitchRow(
+                title = "丝绸声浪",
+                subtitle = "在悬浮卡片底部叠画双层半透明实时丝绸声浪，随播放进度明暗推进（退后台自动休眠省电）",
+                checked = vm.miniVisualizerEnabled,
+                onCheckedChange = vm::changeMiniVisualizerEnabled
+            )
 
             // ---- 歌手名下方数字时间进度（当前进度 / 总时长）----
             Spacer(Modifier.height(10.dp))
@@ -1902,19 +2233,19 @@ private fun MiniPlayerSettingsSection(vm: SonanceViewModel) {
                 onValueChange = vm::changeMiniFloatSideMarginDp
             )
 
-            // ---- 滑动切歌动效（整卡 / 槽内）----
+            // ---- 悬浮卡片横向手势模式（横滑切歌+长按拖进度 / 横滑直接拖进度）----
             Spacer(Modifier.height(14.dp))
-            Text("滑动切歌动效", style = MaterialTheme.typography.titleSmall, color = skin.text)
+            Text("卡片横向手势", style = MaterialTheme.typography.titleSmall, color = skin.text)
             Spacer(Modifier.height(2.dp))
             Text(
-                "「整卡滑动」整张卡片带投影飞出；「槽内滑动」保留底座外框，卡片在槽内带圆角渐隐滑动。",
+                vm.miniHorizontalGesture.hint,
                 style = MaterialTheme.typography.bodySmall,
                 color = skin.textMuted
             )
             Spacer(Modifier.height(10.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                MiniSwipeStyle.entries.forEach { s ->
-                    val on = s == vm.miniSwipeStyle
+                MiniHorizontalGesture.entries.forEach { gm ->
+                    val on = gm == vm.miniHorizontalGesture
                     Box(
                         Modifier
                             .weight(1f)
@@ -1925,42 +2256,84 @@ private fun MiniPlayerSettingsSection(vm: SonanceViewModel) {
                                 color = if (on) skin.accent else Color.Transparent,
                                 shape = RoundedCornerShape(10.dp)
                             )
-                            .clickable { vm.changeMiniSwipeStyle(s) }
-                            .padding(vertical = 9.dp),
+                            .clickable { vm.changeMiniHorizontalGesture(gm) }
+                            .padding(vertical = 9.dp, horizontal = 6.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = when (s) {
-                                MiniSwipeStyle.WHOLE_CARD -> "整卡滑动（默认）"
-                                MiniSwipeStyle.INNER_SLOT -> "槽内滑动"
+                            text = when (gm) {
+                                MiniHorizontalGesture.SWIPE_TRACK -> "横滑切歌 · 长按拖进度"
+                                MiniHorizontalGesture.SCRUB_PROGRESS -> "横滑直接拖进度"
                             },
                             style = MaterialTheme.typography.labelMedium,
-                            color = if (on) skin.accent else skin.textMuted
+                            color = if (on) skin.accent else skin.textMuted,
+                            maxLines = 1
                         )
                     }
                 }
             }
 
-            // ---- 滑动切歌阈值（左右分开）----
-            Spacer(Modifier.height(14.dp))
-            Text("滑动切歌阈值", style = MaterialTheme.typography.titleSmall, color = skin.text)
-            Spacer(Modifier.height(2.dp))
-            Text(
-                "拖动多远才切歌（占卡片宽度的比例）。右手操作时把「右滑」调低会更好切。",
-                style = MaterialTheme.typography.bodySmall,
-                color = skin.textMuted
-            )
-            Spacer(Modifier.height(8.dp))
-            SliderLine(
-                label = "左滑",
-                valueText = "${vm.miniSwipeLeftPct}%",
-                value = (vm.miniSwipeLeftPct - 5) / 55f
-            ) { f -> vm.changeMiniSwipeLeftPct((5 + f * 55).roundToInt()) }
-            SliderLine(
-                label = "右滑",
-                valueText = "${vm.miniSwipeRightPct}%",
-                value = (vm.miniSwipeRightPct - 5) / 55f
-            ) { f -> vm.changeMiniSwipeRightPct((5 + f * 55).roundToInt()) }
+            if (vm.miniHorizontalGesture == MiniHorizontalGesture.SWIPE_TRACK) {
+                // ---- 滑动切歌动效（整卡 / 槽内）----
+                Spacer(Modifier.height(14.dp))
+                Text("滑动切歌动效", style = MaterialTheme.typography.titleSmall, color = skin.text)
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    "「整卡滑动」整张卡片带投影飞出；「槽内滑动」保留底座外框，卡片在槽内带圆角渐隐滑动。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = skin.textMuted
+                )
+                Spacer(Modifier.height(10.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    MiniSwipeStyle.entries.forEach { s ->
+                        val on = s == vm.miniSwipeStyle
+                        Box(
+                            Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (on) skin.accentGlow else skin.surface2)
+                                .border(
+                                    width = if (on) 1.dp else 0.dp,
+                                    color = if (on) skin.accent else Color.Transparent,
+                                    shape = RoundedCornerShape(10.dp)
+                                )
+                                .clickable { vm.changeMiniSwipeStyle(s) }
+                                .padding(vertical = 9.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = when (s) {
+                                    MiniSwipeStyle.WHOLE_CARD -> "整卡滑动（默认）"
+                                    MiniSwipeStyle.INNER_SLOT -> "槽内滑动"
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (on) skin.accent else skin.textMuted
+                            )
+                        }
+                    }
+                }
+
+                // ---- 滑动切歌阈值（左右分开）----
+                Spacer(Modifier.height(14.dp))
+                Text("滑动切歌阈值", style = MaterialTheme.typography.titleSmall, color = skin.text)
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    "拖动多远才切歌（占卡片宽度的比例）。右手操作时把「右滑」调低会更好切。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = skin.textMuted
+                )
+                Spacer(Modifier.height(8.dp))
+                SliderLine(
+                    label = "左滑",
+                    valueText = "${vm.miniSwipeLeftPct}%",
+                    value = (vm.miniSwipeLeftPct - 5) / 55f
+                ) { f -> vm.changeMiniSwipeLeftPct((5 + f * 55).roundToInt()) }
+                SliderLine(
+                    label = "右滑",
+                    valueText = "${vm.miniSwipeRightPct}%",
+                    value = (vm.miniSwipeRightPct - 5) / 55f
+                ) { f -> vm.changeMiniSwipeRightPct((5 + f * 55).roundToInt()) }
+            }
         }
     }
 }
@@ -2988,9 +3361,16 @@ private fun PlayControlSettingsSection(vm: SonanceViewModel) {
 private fun PlayerVisualsSettingsSection(vm: SonanceViewModel) {
     val skin = LocalSkin.current
     val summary = buildString {
-        append("晕染：").append(vm.glowMode.label)
+        append(vm.playerLayoutStyle.label)
+        if (vm.playerLayoutStyle == PlayerLayoutStyle.CLASSIC) {
+            append(" · 封面${vm.playerCoverSize.label}")
+        }
         append(" · ")
-        append(if (vm.vinylMode) "黑碟旋转已开启" else "标准方角封面")
+        append(if (vm.playerSharedBackdropFling) "共用背景错峰" else "独立背景滑切")
+        append(" · ")
+        append(if (vm.playerBgFollowList && vm.skin.immersive) "背景跟随列表" else "晕染${vm.glowMode.label}")
+        append(" · ")
+        append(if (vm.vinylMode) "黑碟旋转" else "方角封面")
         if (vm.vinylSfxEnabled) append(" · 机械音效")
         append(
             if (vm.hiResBadgeEnabled) " · 强制小金标（${vm.hiResBadgeSize.label}）"
@@ -3032,6 +3412,81 @@ private fun PlayerVisualsSettingsSection(vm: SonanceViewModel) {
         Spacer(Modifier.height(6.dp))
         Text(
             text = vm.playerLayoutStyle.hint,
+            style = MaterialTheme.typography.labelSmall,
+            color = skin.textDim
+        )
+        if (vm.playerLayoutStyle == PlayerLayoutStyle.CLASSIC) {
+            Spacer(Modifier.height(12.dp))
+            SettingsGroupLabel("经典样式封面大小")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                com.sonance.player.data.PlayerCoverSize.entries.forEach { sz ->
+                    val selected = sz == vm.playerCoverSize
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (selected) skin.accentGlow else skin.surface2)
+                            .border(
+                                width = if (selected) 1.dp else 0.dp,
+                                color = if (selected) skin.accent else Color.Transparent,
+                                shape = RoundedCornerShape(10.dp)
+                            )
+                            .clickable { vm.changePlayerCoverSize(sz) }
+                            .padding(vertical = 9.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = sz.label,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (selected) skin.accent else skin.textDim
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "仅对「经典样式」生效；小/中档位微调收窄以保持封面与下方歌词、控键区的协调比例",
+                style = MaterialTheme.typography.labelSmall,
+                color = skin.textDim
+            )
+        }
+        Spacer(Modifier.height(12.dp))
+        SettingsGroupLabel("播放页三层切换与背景模式")
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf(
+                true to "共用背景 · 错峰甩开",
+                false to "独立背景 · 原版平滑"
+            ).forEach { (isShared, label) ->
+                val selected = vm.playerSharedBackdropFling == isShared
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (selected) skin.accentGlow else skin.surface2)
+                        .border(
+                            width = if (selected) 1.dp else 0.dp,
+                            color = if (selected) skin.accent else Color.Transparent,
+                            shape = RoundedCornerShape(10.dp)
+                        )
+                        .clickable { vm.changePlayerSharedBackdropFling(isShared) }
+                        .padding(vertical = 9.dp, horizontal = 6.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (selected) skin.accent else skin.textDim
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = if (vm.playerSharedBackdropFling) {
+                "封面 / 歌词 / 律动柱共用同一张晕染底景，左右滑切时控件错峰甩开"
+            } else {
+                "封面 / 歌词 / 律动柱各自保留独立背景与模糊效果，左右滑切按原有整体平移切换"
+            },
             style = MaterialTheme.typography.labelSmall,
             color = skin.textDim
         )
@@ -3145,7 +3600,18 @@ private fun PlayerVisualsSettingsSection(vm: SonanceViewModel) {
         )
         Spacer(Modifier.height(16.dp))
 
-        // ---- 播放页的颜色晕染 ----
+        if (vm.skin.immersive) {
+            SettingsSwitchRow(
+                title = "播放页背景跟随列表",
+                subtitle = "封面铺底主题专属：开启后播放页直接使用主界面列表的铺底背景；切换至非封面铺底主题时自动关闭",
+                checked = vm.playerBgFollowList,
+                onCheckedChange = vm::changePlayerBgFollowList
+            )
+            Spacer(Modifier.height(12.dp))
+        }
+
+        // ---- 播放页的颜色晕染（非跟随列表背景时显示） ----
+        if (!(vm.skin.immersive && vm.playerBgFollowList)) {
         SettingsGroupLabel("封面颜色晕染")
         Row(
             Modifier.fillMaxWidth(),
@@ -3262,6 +3728,7 @@ private fun PlayerVisualsSettingsSection(vm: SonanceViewModel) {
                 valueRange = Prefs.MIN_GLOW_FADE_MS.toFloat()..Prefs.MAX_GLOW_FADE_MS.toFloat(),
                 modifier = Modifier.fillMaxWidth()
             )
+        }
         }
 
         // ===== 黑碟播放器与机械音效 =====
@@ -4112,6 +4579,12 @@ private fun MediaLibraryScanSection(
             subtitle = "默认关闭，重开应用直接秒开上次扫描缓存；开启后每次启动在后台静默检查新音乐",
             checked = vm.autoScanOnLaunch,
             onCheckedChange = { vm.changeAutoScanOnLaunch(it) }
+        )
+        SettingsSwitchRow(
+            title = "多艺术家拆分与合并",
+            subtitle = "默认开启：自动合并同名艺术家，并将合唱曲目（如「张杰和张碧晨」「A / B」）分别归入每位歌手详情",
+            checked = vm.artistMatchingEnabled,
+            onCheckedChange = { vm.changeArtistMatching(it) }
         )
         Spacer(Modifier.height(10.dp))
         SettingsGroupLabel("扫描自动过滤")

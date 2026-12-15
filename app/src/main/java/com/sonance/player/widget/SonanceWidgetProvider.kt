@@ -140,9 +140,9 @@ internal enum class WidgetStyle(
         showCover = true, hasMiniCover = true, hasAccentBar = false, hasHqBadge = false,
         showBrand = false, supportsLyricToggle = true, isCornerPillControls = true,
         isPillPlayButton = true, progressMode = WidgetProgressMode.NONE, triLineLyrics = false,
-        playBtnWdp = 48, playBtnHdp = 27, baseCoverDp = 74f, baseMiniDp = 26f,
-        coverPx = 222, miniCoverPx = 78,
-        coverRadiusRatio = 0.20f, defaultWidthDp = 156, defaultHeightDp = 152
+        playBtnWdp = 50, playBtnHdp = 28, baseCoverDp = 92f, baseMiniDp = 28f,
+        coverPx = 280, miniCoverPx = 84,
+        coverRadiusRatio = 0.18f, defaultWidthDp = 156, defaultHeightDp = 152
     ),
     WIDE_4(
         SonanceWidgetWide4::class.java, R.layout.widget_wide_4,

@@ -1410,13 +1410,136 @@ class MediaRepository(private val context: Context) {
                     }
             ) { it.name.lowercase(Locale.ROOT) }
 
-        fun groupArtists(songs: List<Song>): List<Artist> =
-            sortWithKeys(
-                songs.groupBy { it.artist }
-                    .map { (name, list) ->
-                        Artist(name = name, songs = list, albumCount = list.map { it.albumId }.distinct().size)
+        fun groupArtists(songs: List<Song>, splitAndMerge: Boolean = true): List<Artist> {
+            if (!splitAndMerge) {
+                return sortWithKeys(
+                    songs.groupBy { it.artist }
+                        .map { (name, list) ->
+                            Artist(name = name, songs = list, albumCount = list.map { it.albumId }.distinct().size)
+                        }
+                ) { it.name.lowercase(Locale.ROOT) }
+            }
+
+            // 先收集无歧义的独立歌手键（单人或强分隔符拆出的歌手），辅助“和/与/及”单字名消歧
+            val knownSingleKeys = HashSet<String>(songs.size)
+            for (s in songs) {
+                val quick = splitArtistNames(s.artist, knownSingleKeys = emptySet())
+                if (quick.size == 1 && !quick[0].any { it == '和' || it == '与' || it == '及' }) {
+                    knownSingleKeys.add(normalizeArtistKey(quick[0]))
+                } else if (quick.size > 1) {
+                    for (part in quick) knownSingleKeys.add(normalizeArtistKey(part))
+                }
+            }
+
+            // key -> (原始展示名计数表, 关联歌曲列表)
+            val buckets = LinkedHashMap<String, Pair<MutableMap<String, Int>, MutableList<Song>>>()
+            for (song in songs) {
+                val names = splitArtistNames(song.artist, knownSingleKeys)
+                val seenSongKeys = HashSet<String>(names.size)
+                for (rawName in names) {
+                    val key = normalizeArtistKey(rawName)
+                    if (key.isEmpty() || !seenSongKeys.add(key)) continue
+                    val bucket = buckets.getOrPut(key) {
+                        LinkedHashMap<String, Int>() to ArrayList<Song>(4)
                     }
-            ) { it.name.lowercase(Locale.ROOT) }
+                    bucket.first[rawName] = (bucket.first[rawName] ?: 0) + 1
+                    bucket.second.add(song)
+                }
+            }
+
+            val grouped = buckets.values.map { (nameCounts, songList) ->
+                val canonicalName = nameCounts.entries
+                    .maxWithOrNull(
+                        compareBy<Map.Entry<String, Int>> { it.value }
+                            .thenBy { it.key.count { ch -> ch.isUpperCase() } }
+                            .thenBy { it.key.length }
+                    )?.key ?: UNKNOWN_ARTIST
+                val distinctSongs = if (songList.size <= 1) songList else songList.distinctBy { it.id }
+                Artist(
+                    name = canonicalName,
+                    songs = distinctSongs,
+                    albumCount = distinctSongs.map { it.albumId }.distinct().size
+                )
+            }
+            return sortWithKeys(grouped) { it.name.lowercase(Locale.ROOT) }
+        }
+
+        private val PAREN_FEAT_REGEX = Regex(
+            pattern = "[\\(（\\[]\\s*(?:feat\\.?|ft\\.?|featuring|with)\\s+([^\\)）\\]]+)[\\)）\\]]",
+            option = RegexOption.IGNORE_CASE
+        )
+        private val HARD_ARTIST_DELIM_REGEX = Regex("[/／;；,，、&＆+×]+")
+        private val EN_COLLAB_REGEX = Regex(
+            pattern = "\\s+(?:feat\\.?|ft\\.?|featuring|with|vs\\.?|x)\\s+",
+            option = RegexOption.IGNORE_CASE
+        )
+        private val CN_SPACED_COLLAB_REGEX = Regex("\\s+[和与及]\\s+")
+        private val MULTI_SPACE_REGEX = Regex("\\s+")
+
+        /** 艺术家名称归一化键（去首尾空白、折叠连续空格、小写），用于同名合并匹配。 */
+        fun normalizeArtistKey(name: String): String =
+            name.trim().replace(MULTI_SPACE_REGEX, " ").lowercase(Locale.ROOT)
+
+        /**
+         * 将合辑/合唱歌手字符串拆分为独立歌手名称列表（例如 `"张杰和张碧晨"` -> `["张杰", "张碧晨"]`）。
+         * 对无空格的中文连接词「和/与/及」做了消歧保护：避免误拆 `"杨和苏"` 等人名。
+         */
+        fun splitArtistNames(raw: String, knownSingleKeys: Set<String> = emptySet()): List<String> {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty() || trimmed.equals("<unknown>", ignoreCase = true)) {
+                return listOf(UNKNOWN_ARTIST)
+            }
+            val expandedParens = PAREN_FEAT_REGEX.replace(trimmed) { mr -> ", ${mr.groupValues[1]}" }
+            val stage1 = expandedParens.split(HARD_ARTIST_DELIM_REGEX)
+            val stage2 = ArrayList<String>(stage1.size + 2)
+            for (seg in stage1) {
+                val parts = seg.split(EN_COLLAB_REGEX)
+                for (p in parts) stage2.add(p)
+            }
+            val stage3 = ArrayList<String>(stage2.size + 2)
+            for (seg in stage2) {
+                val spaced = seg.split(CN_SPACED_COLLAB_REGEX)
+                for (s in spaced) {
+                    splitCnCollabTight(s.trim().replace(MULTI_SPACE_REGEX, " "), knownSingleKeys, stage3)
+                }
+            }
+            val result = ArrayList<String>(stage3.size)
+            val seenKeys = HashSet<String>(stage3.size)
+            for (cand in stage3) {
+                val clean = cand.trim().replace(MULTI_SPACE_REGEX, " ")
+                if (clean.isEmpty()) continue
+                val key = normalizeArtistKey(clean)
+                if (seenKeys.add(key)) {
+                    result.add(clean)
+                }
+            }
+            return result.ifEmpty { listOf(trimmed) }
+        }
+
+        private fun splitCnCollabTight(
+            text: String,
+            knownSingleKeys: Set<String>,
+            out: MutableList<String>
+        ) {
+            if (text.isEmpty()) return
+            for (i in 1 until text.length - 1) {
+                val ch = text[i]
+                if (ch != '和' && ch != '与' && ch != '及') continue
+                val left = text.substring(0, i).trim()
+                val right = text.substring(i + 1).trim()
+                if (left.isEmpty() || right.isEmpty()) continue
+                val bothLong = left.length >= 2 && right.length >= 2
+                val bothKnown = knownSingleKeys.isNotEmpty() &&
+                    normalizeArtistKey(left) in knownSingleKeys &&
+                    normalizeArtistKey(right) in knownSingleKeys
+                if (bothLong || bothKnown) {
+                    splitCnCollabTight(left, knownSingleKeys, out)
+                    splitCnCollabTight(right, knownSingleKeys, out)
+                    return
+                }
+            }
+            out.add(text)
+        }
 
         fun groupFolders(songs: List<Song>): List<MusicFolder> =
             sortWithKeys(
@@ -1524,6 +1647,69 @@ class MediaRepository(private val context: Context) {
                 primaryLong = statsSortKey(id, field, stats),
                 secondaryText = title.lowercase(Locale.ROOT)
             )
+        }
+
+        internal fun collectionSortKey(
+            primaryName: String,
+            secondaryArtist: String,
+            songs: List<Song>,
+            field: SortField,
+            stats: SongStats
+        ): SongSortKey = when (field) {
+            SortField.TITLE,
+            SortField.ALBUM,
+            SortField.FILE_NAME -> SongSortKey(
+                primaryText = IndexKey.of(primaryName),
+                secondaryText = IndexKey.of(secondaryArtist)
+            )
+            SortField.ARTIST -> SongSortKey(
+                primaryText = IndexKey.of(secondaryArtist.ifBlank { primaryName }),
+                secondaryText = IndexKey.of(primaryName)
+            )
+            SortField.DURATION -> SongSortKey(
+                primaryLong = songs.sumOf { it.durationMs },
+                secondaryText = IndexKey.of(primaryName)
+            )
+            SortField.DATE_ADDED -> SongSortKey(
+                primaryLong = songs.maxOfOrNull { it.dateAddedSec } ?: 0L,
+                secondaryText = IndexKey.of(primaryName)
+            )
+            SortField.PLAY_COUNT -> SongSortKey(
+                primaryLong = songs.sumOf { (stats.playCounts[it.id] ?: 0).toLong() },
+                secondaryText = IndexKey.of(primaryName)
+            )
+            SortField.RECENT_PLAYED -> SongSortKey(
+                primaryLong = songs.minOfOrNull { (stats.recentOrder[it.id] ?: Int.MAX_VALUE).toLong() }
+                    ?: Int.MAX_VALUE.toLong(),
+                secondaryText = IndexKey.of(primaryName)
+            )
+        }
+
+        fun sortAlbums(
+            albums: List<Album>,
+            field: SortField,
+            ascending: Boolean,
+            stats: SongStats = SongStats()
+        ): List<Album> = sortWithKeys(albums, ascending) { a ->
+            collectionSortKey(a.name, a.artist, a.songs, field, stats)
+        }
+
+        fun sortArtists(
+            artists: List<Artist>,
+            field: SortField,
+            ascending: Boolean,
+            stats: SongStats = SongStats()
+        ): List<Artist> = sortWithKeys(artists, ascending) { a ->
+            collectionSortKey(a.name, a.name, a.songs, field, stats)
+        }
+
+        fun sortFolders(
+            folders: List<MusicFolder>,
+            field: SortField,
+            ascending: Boolean,
+            stats: SongStats = SongStats()
+        ): List<MusicFolder> = sortWithKeys(folders, ascending) { f ->
+            collectionSortKey(f.name, f.name, f.songs, field, stats)
         }
 
         internal fun sortDescriptors(

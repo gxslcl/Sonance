@@ -82,10 +82,17 @@ internal object WidgetSizing {
                 minOf(maxByH, maxByW).coerceIn(baseCoverDp, 88f)
             }
             WidgetCoverClass.CARD -> {
-                val pillReserve = if (isFourCol) 58f else 90f
-                val maxByW = w - pillReserve
-                val maxByH = h - 94f
-                minOf(maxByW, maxByH).coerceIn(baseCoverDp, 196f)
+                if (isFourCol) {
+                    // 2×2 纯封面卡已移除歌名与歌手，纵向仅预留顶部呼吸边距与底部播控栏
+                    val maxByW = w - 48f
+                    val maxByH = h - 64f
+                    minOf(maxByW, maxByH).coerceIn(baseCoverDp, 196f)
+                } else {
+                    val pillReserve = 90f
+                    val maxByW = w - pillReserve
+                    val maxByH = h - 94f
+                    minOf(maxByW, maxByH).coerceIn(baseCoverDp, 196f)
+                }
             }
             WidgetCoverClass.WIDE -> {
                 val maxByH = h - 24f

@@ -151,11 +151,13 @@ import com.sonance.player.ui.components.equalizeScrimAlphas
 import com.sonance.player.ui.components.IconAction
 import com.sonance.player.ui.components.LocalDenseLayout
 import com.sonance.player.ui.components.MiniPlayer
+import com.sonance.player.ui.components.captureBackdropForGlass
 import com.sonance.player.ui.components.MenuRow
 import com.sonance.player.ui.components.NowPlayingPanel
 import com.sonance.player.ui.components.PillButton
 import com.sonance.player.ui.components.PlayerBar
 import com.sonance.player.ui.components.PlayerLayer
+import com.sonance.player.ui.components.PlayerListBackdrop
 import com.sonance.player.ui.components.SideNavigation
 import com.sonance.player.ui.components.SongAudioSpecCard
 import com.sonance.player.ui.components.ToastHost
@@ -750,6 +752,25 @@ private fun Shell(vm: SonanceViewModel, playerState: PlayerUiState) {
     var dlnaCastSheetOpen by remember { mutableStateOf(false) }
     var detail by remember { mutableStateOf<Detail?>(null) }
     var returnToPlayerFromDetail by remember { mutableStateOf(false) }
+    var artistPickerState by remember { mutableStateOf<Pair<List<String>, Boolean>?>(null) }
+    val openArtistOrPick: (String, Boolean) -> Unit = { rawName, fromFullPlayer ->
+        val raw = rawName.trim()
+        if (raw.isNotEmpty()) {
+            val targets = vm.resolveArtistTargets(raw)
+            if (targets.size > 1) {
+                artistPickerState = targets to fromFullPlayer
+            } else {
+                val chosen = targets.firstOrNull() ?: raw
+                if (fromFullPlayer) {
+                    returnToPlayerFromDetail = true
+                    detail = Detail.ArtistDetail(chosen)
+                    fullPlayerOpen = false
+                } else {
+                    detail = Detail.ArtistDetail(chosen)
+                }
+            }
+        }
+    }
     val closeDetail: () -> Unit = {
         detail = null
         if (returnToPlayerFromDetail) {
@@ -955,12 +976,13 @@ private fun Shell(vm: SonanceViewModel, playerState: PlayerUiState) {
     // 启动种子只消费一次：同一张图不重复赋值（避免 GlassBackdrop 对同图做过渡），
     // 之后的正常切歌照常走滑动过渡
     var launchSeedConsumed by remember { mutableStateOf(false) }
-    LaunchedEffect(skin.immersive, suppressHomeUnderlay, currentSong?.albumId, currentSong?.id, currentSong?.title, currentSong?.artist) {
+    val keepListBackdropAlive = vm.playerBgFollowList && skin.immersive
+    LaunchedEffect(skin.immersive, suppressHomeUnderlay, keepListBackdropAlive, currentSong?.albumId, currentSong?.id, currentSong?.title, currentSong?.artist) {
         // 已有封面时才允许被「播放页覆盖」跳过（省解码）；**首帧还没封面时必须照加载**。
         // 否则重进应用直接落在播放页时 suppress 恒真，背景一直停在兜底色，
         // 等回到列表才第一次加载 → 用户看到「闪一下再渐变到封面」。
-        // 种子图只在「确实是当前这首歌」时才允许跳过加载
-        if (suppressHomeUnderlay && shellArt != null &&
+        // 种子图只在「确实是当前这首歌」时才允许跳过加载；若播放页背景跟随列表，同样保持实时更新。
+        if (suppressHomeUnderlay && !keepListBackdropAlive && shellArt != null &&
             (launchSeedConsumed || currentSong == null || LaunchCoverSnapshot.anySongId(context) == currentSong.id)
         ) return@LaunchedEffect
         val s = currentSong
@@ -971,6 +993,10 @@ private fun Shell(vm: SonanceViewModel, playerState: PlayerUiState) {
         }
         // 队列还没恢复出来时保留种子图，不清空 —— 清空会露出兜底色造成闪变
         if (s == null) return@LaunchedEffect
+        // 连续快速切歌时轻度防抖，避免 GPU 同时跑多次全屏高斯模糊与切歌动效抢帧
+        if (shellArt != null && launchSeedConsumed) {
+            kotlinx.coroutines.delay(90L)
+        }
         val bmp = ArtworkLoader.load(
             context = context,
             albumId = s.albumId,
@@ -1041,8 +1067,8 @@ private fun Shell(vm: SonanceViewModel, playerState: PlayerUiState) {
     var artSlideDir by remember { mutableStateOf(1) }
     var lastQueueIndex by remember { mutableStateOf(Int.MIN_VALUE) }
     var lastArtMediaId by remember { mutableStateOf(playerState.mediaId) }
-    LaunchedEffect(playerState.queueIndex, playerState.mediaId, suppressHomeUnderlay) {
-        if (suppressHomeUnderlay) return@LaunchedEffect
+    LaunchedEffect(playerState.queueIndex, playerState.mediaId, suppressHomeUnderlay, keepListBackdropAlive) {
+        if (suppressHomeUnderlay && !keepListBackdropAlive) return@LaunchedEffect
         val idx = playerState.queueIndex
         val sameTrackReordered = playerState.mediaId != 0L && playerState.mediaId == lastArtMediaId
         if (!sameTrackReordered && lastQueueIndex != Int.MIN_VALUE && idx >= 0 && idx != lastQueueIndex) {
@@ -1295,6 +1321,17 @@ private fun Shell(vm: SonanceViewModel, playerState: PlayerUiState) {
         // 画在根上 —— 列表 / 详情页 / 设置页都叠在它上面；下面那层 skin.bg 实底
         // 在沉浸模式下跳过，否则会把封面盖死。没有封面时只剩遮罩，仍然成立
         val shellCustomImg = customShellRendered
+        val rootLiveMiniGlass = !suppressHomeUnderlay &&
+            vm.miniPlayerStyle == MiniPlayerStyle.FLOAT &&
+            vm.miniBackdropMaterial.isLiveBackdrop &&
+            !skin.inkTheme &&
+            playerState.hasItem
+        val shellBgCapture = com.sonance.player.ui.components.rememberBackdropCaptureState()
+        Box(
+            Modifier
+                .matchParentSize()
+                .captureBackdropForGlass(shellBgCapture, enabled = rootLiveMiniGlass)
+        ) {
         if (shellCustomImg != null && !suppressHomeUnderlay) {
             Box(
                 Modifier
@@ -1353,6 +1390,7 @@ private fun Shell(vm: SonanceViewModel, playerState: PlayerUiState) {
                 modifier = Modifier.matchParentSize()
             )
         }
+        }
         // 沉浸模式或宣纸国风主题下由底层画卷负责铺底，自定义列表图启用时跳过实底以露出自定义图片
         Box(
             Modifier.fillMaxSize().then(
@@ -1400,7 +1438,31 @@ private fun Shell(vm: SonanceViewModel, playerState: PlayerUiState) {
                 )
                 .then(if (suppressHomeUnderlay) Modifier.clearAndSetSemantics {} else Modifier)
         ) {
-        CompositionLocalProvider(LocalSkin provides activeShellAdaptedSkin) {
+        CompositionLocalProvider(
+            LocalSkin provides activeShellAdaptedSkin,
+            com.sonance.player.ui.components.LocalHomeVisible provides !suppressHomeUnderlay,
+            com.sonance.player.ui.components.LocalShellBgCapture provides shellBgCapture
+        ) {
+        val switchEffectConfig = remember(
+            vm.listSwitchEffectEnabled,
+            vm.listSwitchFlipMs,
+            vm.listSwitchRippleMs,
+            vm.listSwitchRippleWidthDp,
+            vm.listSwitchRippleAlphaPct,
+            vm.listSwitchRippleStyle,
+            vm.listSwitchRippleFadePct
+        ) {
+            com.sonance.player.ui.components.SongSwitchEffectConfig(
+                enabled = vm.listSwitchEffectEnabled,
+                flipDurationMs = vm.listSwitchFlipMs,
+                rippleDurationMs = vm.listSwitchRippleMs,
+                rippleWidthDp = vm.listSwitchRippleWidthDp,
+                rippleAlphaPct = vm.listSwitchRippleAlphaPct,
+                rippleStyle = vm.listSwitchRippleStyle,
+                rippleFadePct = vm.listSwitchRippleFadePct
+            )
+        }
+        com.sonance.player.ui.components.SongSwitchRippleHost(config = switchEffectConfig) {
         when (layout) {
             LayoutMode.COMPACT -> CompactLayout(
                 vm = vm,
@@ -1453,6 +1515,7 @@ private fun Shell(vm: SonanceViewModel, playerState: PlayerUiState) {
                 onOpenEqualizer = openEqualizer,
                 onOpenCoverWall = openCoverWall
             )
+        }
         }
         }
         }
@@ -1537,12 +1600,7 @@ private fun Shell(vm: SonanceViewModel, playerState: PlayerUiState) {
                 onOpenCover = remember(vm, structuralPlayerState.mediaId) { { vm.openCoverPicker(structuralPlayerState.mediaId) } },
                 onOpenArtist = remember {
                     { artistName ->
-                        val target = artistName.trim()
-                        if (target.isNotEmpty()) {
-                            returnToPlayerFromDetail = true
-                            detail = Detail.ArtistDetail(target)
-                            fullPlayerOpen = false
-                        }
+                        openArtistOrPick(artistName, true)
                     }
                 },
                 onOpenEqualizer = openEqualizer,
@@ -1563,6 +1621,7 @@ private fun Shell(vm: SonanceViewModel, playerState: PlayerUiState) {
                 onLyricsHideStatusBarChange = remember(vm) { { hide -> vm.changeLyricsHideStatusBar(hide) } },
                 visualizerHideStatusBar = vm.visualizerHideStatusBar,
                 onVisualizerHideStatusBarChange = remember(vm) { { hide -> vm.changeVisualizerHideStatusBar(hide) } },
+                sharedBackdropStaggeredFling = vm.playerSharedBackdropFling,
                 visualizerShowControls = vm.vizShowControls,
                 onVisualizerShowControlsChange = remember(vm) { { show -> vm.changeVizShowControls(show) } },
                 onImmersiveChange = remember { { im -> immersiveByLayer = im } },
@@ -1576,6 +1635,24 @@ private fun Shell(vm: SonanceViewModel, playerState: PlayerUiState) {
                 coverWallUseRealCover = vm.coverWallUseRealCover,
                 motionFeel = vm.motionFeel,
                 coverCornerDp = vm.playerCoverCornerDp.dp,
+                coverSizeScale = vm.playerCoverSize.scale,
+                followListBackdrop = keepListBackdropAlive,
+                onFollowListBackdropChange = remember(vm) { { on -> vm.changePlayerBgFollowList(on) } },
+                listBackdrop = if (keepListBackdropAlive) {
+                    PlayerListBackdrop(
+                        customImage = shellCustomImg,
+                        customDimPct = vm.customShellBgDimPct,
+                        art = shellArt,
+                        glassStyle = vm.shellGlassStyle,
+                        blurDp = vm.shellGlassBlur,
+                        visibility = vm.shellGlassVisibility,
+                        transitionMode = vm.artTransitionMode,
+                        fadeMs = vm.artFadeMs,
+                        slideDir = artSlideDir,
+                        equalScrims = equalScrims,
+                        adaptedSkin = adaptedSkin
+                    )
+                } else null,
                 onSheetDragStart = onSheetDragStart,
                 onSheetDragDelta = onSheetDragDelta,
                 onSheetDragEnd = onSheetDragEnd,
@@ -1752,6 +1829,55 @@ private fun Shell(vm: SonanceViewModel, playerState: PlayerUiState) {
         )
     }
 
+    artistPickerState?.let { (candidates, fromFullPlayer) ->
+        val pickerSkin = LocalSkin.current
+        AlertDialog(
+            onDismissRequest = { artistPickerState = null },
+            title = { Text("选择要查看的艺术家") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    candidates.forEach { artistName ->
+                        val artistObj = vm.artistByName(artistName)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    artistPickerState = null
+                                    if (fromFullPlayer) {
+                                        returnToPlayerFromDetail = true
+                                        detail = Detail.ArtistDetail(artistName)
+                                        fullPlayerOpen = false
+                                    } else {
+                                        detail = Detail.ArtistDetail(artistName)
+                                    }
+                                }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = artistName,
+                                style = androidx.compose.material3.MaterialTheme.typography.bodyMedium,
+                                color = pickerSkin.text
+                            )
+                            if (artistObj != null) {
+                                Text(
+                                    text = "${artistObj.songs.size} 首",
+                                    style = androidx.compose.material3.MaterialTheme.typography.labelSmall,
+                                    color = pickerSkin.textMuted
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { artistPickerState = null }) { Text("取消") }
+            }
+        )
+    }
+
     // 打开专辑详情时收起全屏播放页
     LaunchedEffect(detail) {
         if (detail != null) fullPlayerOpen = false
@@ -1828,6 +1954,9 @@ private fun CompactLayout(
     val miniBarHeight = with(density) { miniBarHeightPx.toDp() }
     // 还没测到之前先按老值垫着，避免第一帧内容跳动
     val miniReserve = if (miniBarHeightPx > 0) miniBarHeight + 8.dp else MINI_FLOAT_RESERVE
+    val liveGlassOn = floating && playerState.hasItem && vm.miniBackdropMaterial.isLiveBackdrop && !skin.inkTheme
+    val backdropCapture = com.sonance.player.ui.components.rememberBackdropCaptureState()
+    val bottomReserve = if (floating && playerState.hasItem) miniReserve else 0.dp
 
     Column(Modifier.fillMaxSize()) {
 
@@ -1835,11 +1964,25 @@ private fun CompactLayout(
             Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                // 沉浸模式或宣纸主题下不画实底：让根部的画卷背景透出来
-                .then(if (!skin.immersive && !skin.inkTheme) Modifier.background(skin.bg) else Modifier)
-                .navigationBarsPadding()
+                // 悬浮播放条叠在列表 Box 内：导航栏内边距挂在 Box；经典贴底移出到外层 Column 底部并自带延伸贴底背景与手势避让
+                .then(if (floating || !playerState.hasItem) Modifier.navigationBarsPadding() else Modifier)
         ) {
-            Column(Modifier.fillMaxSize()) {
+            val shellBg = com.sonance.player.ui.components.LocalShellBgCapture.current
+            CompositionLocalProvider(
+                com.sonance.player.ui.components.LocalBottomOverlayReserve provides bottomReserve
+            ) {
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    // 沉浸模式或宣纸主题下不画实底：让根部的画卷背景透出来；非沉浸模式把底色挂在录制层内，确保实时玻璃截取完整画面
+                    .then(if (!skin.immersive && !skin.inkTheme) Modifier.background(skin.bg) else Modifier)
+                    .captureBackdropForGlass(
+                        state = backdropCapture,
+                        enabled = liveGlassOn,
+                        underlayer = shellBg,
+                        fallbackBg = skin.bg
+                    )
+            ) {
             val inLxHome = detail == null && vm.tab == LibraryTab.ONLINE && vm.onlineMode == OnlineMode.LX
             AppTopBar(
                 // 主页面标题固定成**应用名**：原来跟着页签换（"全部歌曲 · 共 N 首 ·
@@ -2038,7 +2181,6 @@ private fun CompactLayout(
                     Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .padding(bottom = if (floating && playerState.hasItem) miniReserve else 0.dp)
                 ) {
                     val routeKey = ContentStageKey(
                         detail = detail,
@@ -2084,7 +2226,7 @@ private fun CompactLayout(
                         Box(
                             modifier = Modifier
                                 .align(Alignment.BottomEnd)
-                                .padding(end = 19.dp, bottom = if (floating) 5.dp else 13.dp)
+                                .padding(end = 19.dp, bottom = if (floating && playerState.hasItem) miniReserve + 5.dp else 13.dp)
                                 .size(42.dp)
                                 .clip(CircleShape)
                                 .background(skin.surface.copy(alpha = 0.68f))
@@ -2115,7 +2257,7 @@ private fun CompactLayout(
                         Column(
                             modifier = Modifier
                                 .align(Alignment.BottomEnd)
-                                .padding(end = 19.dp, bottom = if (floating) 5.dp else 13.dp),
+                                .padding(end = 19.dp, bottom = if (floating && playerState.hasItem) miniReserve + 5.dp else 13.dp),
                             horizontalAlignment = Alignment.End,
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
@@ -2129,10 +2271,13 @@ private fun CompactLayout(
                     }
                 }
             }
+            }
 
-            // 迷你播放条：悬浮时叠在内容上（Align.BottomCenter），
-            // 经典时由下方那条 navigationBarsPadding 的位置关系自然贴底
-            if (playerState.hasItem) {
+            // 悬浮播放条：叠在列表 Box 上（Align.BottomCenter），处于录制容器外部避免递归自采样
+            if (floating && playerState.hasItem) {
+                CompositionLocalProvider(
+                    com.sonance.player.ui.components.LocalBackdropCapture provides backdropCapture
+                ) {
                 MiniPlayer(
                     state = playerState,
                     song = null,
@@ -2159,6 +2304,10 @@ private fun CompactLayout(
                     coverCornerDp = vm.miniCoverCornerDp,
                     sideMarginDp = vm.miniFloatSideMarginDp,
                     positionMsProvider = positionMsProvider,
+                    onSeek = { vm.dispatchSeekTo(it) },
+                    backdropMaterial = vm.miniBackdropMaterial,
+                    visualizerEnabled = vm.miniVisualizerEnabled,
+                    horizontalGesture = vm.miniHorizontalGesture,
                     swipeUpToOpen = vm.miniSwipeUpToOpen,
                     onExpandDragStart = onExpandDragStart,
                     onExpandDragDelta = onExpandDragDelta,
@@ -2168,7 +2317,42 @@ private fun CompactLayout(
                         // 量出真实高度：内容让位、回到顶部按钮的避让都靠它
                         .onSizeChanged { miniBarHeightPx = it.height }
                 )
+                }
             }
+        }
+        // 经典贴底通栏：放在外层 Column 最底部，不遮挡列表底行，内部把底色延伸进系统导航栏并避开手势区
+        if (!floating && playerState.hasItem) {
+            MiniPlayer(
+                state = playerState,
+                song = null,
+                onOpen = onOpenFullPlayer,
+                onPlayPause = { vm.dispatchPlayPause() },
+                onNext = { vm.dispatchNext() },
+                onPrev = { vm.dispatchPrevious() },
+                style = vm.miniPlayerStyle,
+                glass = vm.miniGlassStyle,
+                glassBlur = vm.miniGlassBlur,
+                glassVisibility = vm.miniGlassVisibility,
+                cardOpacity = vm.miniCardOpacity,
+                progressStyle = vm.miniProgressStyle,
+                showTime = vm.miniShowTime,
+                swipeStyle = vm.miniSwipeStyle,
+                swipeLeftPct = vm.miniSwipeLeftPct,
+                swipeRightPct = vm.miniSwipeRightPct,
+                heightScale = vm.miniHeightScale / 100f,
+                coverScale = vm.miniCoverScale / 100f,
+                bottomDp = vm.miniFloatBottomDp,
+                cornerDp = vm.miniFloatCornerDp,
+                topCornerDp = if (vm.miniFloatCornerIndependent) vm.miniFloatTopCornerDp else vm.miniFloatCornerDp,
+                bottomCornerDp = if (vm.miniFloatCornerIndependent) vm.miniFloatBottomCornerDp else vm.miniFloatCornerDp,
+                coverCornerDp = vm.miniCoverCornerDp,
+                sideMarginDp = vm.miniFloatSideMarginDp,
+                positionMsProvider = positionMsProvider,
+                swipeUpToOpen = vm.miniSwipeUpToOpen,
+                onExpandDragStart = onExpandDragStart,
+                onExpandDragDelta = onExpandDragDelta,
+                onExpandDragEnd = onExpandDragEnd
+            )
         }
         // 底栏已移除：五个入口重新分层（三页滑动 / 视图弹层 / 右上角在线）
     }
@@ -2636,56 +2820,129 @@ private fun MediumLayout(
             Row(Modifier.width(1.dp).fillMaxHeight().background(skin.border)) {}
         }
 
+        val mediumFloating = vm.miniPlayerStyle == MiniPlayerStyle.FLOAT
+        var mediumMiniHeightPx by remember { mutableStateOf(0) }
+        val mediumDensity = LocalDensity.current
+        val mediumMiniReserve = if (mediumMiniHeightPx > 0) {
+            with(mediumDensity) { mediumMiniHeightPx.toDp() } + 8.dp
+        } else MINI_FLOAT_RESERVE
+        val mediumLiveGlass = mediumFloating && playerState.hasItem && vm.miniBackdropMaterial.isLiveBackdrop && !skin.inkTheme
+        val mediumBackdropCapture = com.sonance.player.ui.components.rememberBackdropCaptureState()
+
         Column(Modifier.weight(1f).fillMaxHeight()) {
-            Column(Modifier.weight(1f).fillMaxWidth()) {
-                AppTopBar(
-                    title = detail?.let { detailTitle(vm, it) } ?: vm.tab.label,
-                    subtitle = detail?.let { detailSubtitle(vm, it) } ?: tabSubtitle(vm),
-                    // 列表页把统计并进标题行（省一整行）；详情页标题可能是长专辑名，
-                    // 挤一行会把标题截没，所以保持两行
-                    subtitleInline = detail == null,
-                    modifier = Modifier.statusBarsPadding(),
-                    onBack = detail?.let { { onCloseDetail() } },
-                    // 同上：刷新不再占顶栏的位置；只留封面墙一个沉浸入口
-                    actions = {
-                        if (detail == null && vm.tab != LibraryTab.SETTINGS &&
-                            vm.tab != LibraryTab.ONLINE
-                        ) {
-                            IconAction(
-                                icon = SonanceIcons.CoverWall,
-                                contentDescription = "封面墙",
-                                onClick = onOpenCoverWall,
-                                iconSize = vm.topBarIconSize.actionIconDp.dp,
-                                tint = skin.textDim
+            Box(
+                Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .then(if (mediumFloating || !playerState.hasItem) Modifier.navigationBarsPadding() else Modifier)
+            ) {
+                val mediumShellBg = com.sonance.player.ui.components.LocalShellBgCapture.current
+                CompositionLocalProvider(
+                    com.sonance.player.ui.components.LocalBottomOverlayReserve provides
+                        if (mediumFloating && playerState.hasItem) mediumMiniReserve else 0.dp
+                ) {
+                    Column(
+                        Modifier
+                            .fillMaxSize()
+                            .captureBackdropForGlass(
+                                state = mediumBackdropCapture,
+                                enabled = mediumLiveGlass,
+                                underlayer = mediumShellBg,
+                                fallbackBg = skin.bg
                             )
+                    ) {
+                        AppTopBar(
+                            title = detail?.let { detailTitle(vm, it) } ?: vm.tab.label,
+                            subtitle = detail?.let { detailSubtitle(vm, it) } ?: tabSubtitle(vm),
+                            subtitleInline = detail == null,
+                            modifier = Modifier.statusBarsPadding(),
+                            onBack = detail?.let { { onCloseDetail() } },
+                            actions = {
+                                if (detail == null && vm.tab != LibraryTab.SETTINGS &&
+                                    vm.tab != LibraryTab.ONLINE
+                                ) {
+                                    IconAction(
+                                        icon = SonanceIcons.CoverWall,
+                                        contentDescription = "封面墙",
+                                        onClick = onOpenCoverWall,
+                                        iconSize = vm.topBarIconSize.actionIconDp.dp,
+                                        tint = skin.textDim
+                                    )
+                                }
+                            }
+                        )
+                        Box(Modifier.weight(1f).fillMaxWidth()) {
+                            val mediumRouteKey = ContentStageKey(detail = detail, nonPagerTab = vm.tab)
+                            AnimatedContent(
+                                targetState = mediumRouteKey,
+                                transitionSpec = {
+                                    val forward = targetState.detail != null && initialState.detail == null
+                                    pageTransitionSpec(vm.pageTransitionStyle, vm.motionFeel, forward = forward)
+                                },
+                                label = "mediumContentRoute",
+                                modifier = Modifier.fillMaxSize()
+                            ) { key ->
+                                ScreenBody(
+                                    vm = vm,
+                                    playerState = playerState,
+                                    detail = key.detail,
+                                    onOpenDetail = onOpenDetail,
+                                    onOpenEqualizer = onOpenEqualizer,
+                                    reportCurrentVisibility = key.detail == null,
+                                    tabOverride = key.nonPagerTab ?: vm.tab
+                                )
+                            }
                         }
                     }
-                )
-                Box(Modifier.weight(1f).fillMaxWidth()) {
-                    val mediumRouteKey = ContentStageKey(detail = detail, nonPagerTab = vm.tab)
-                    AnimatedContent(
-                        targetState = mediumRouteKey,
-                        transitionSpec = {
-                            val forward = targetState.detail != null && initialState.detail == null
-                            pageTransitionSpec(vm.pageTransitionStyle, vm.motionFeel, forward = forward)
-                        },
-                        label = "mediumContentRoute",
-                        modifier = Modifier.fillMaxSize()
-                    ) { key ->
-                        ScreenBody(
-                            vm = vm,
-                            playerState = playerState,
-                            detail = key.detail,
-                            onOpenDetail = onOpenDetail,
-                            onOpenEqualizer = onOpenEqualizer,
-                            reportCurrentVisibility = key.detail == null,
-                            tabOverride = key.nonPagerTab ?: vm.tab
+                }
+
+                if (mediumFloating && playerState.hasItem) {
+                    CompositionLocalProvider(
+                        com.sonance.player.ui.components.LocalBackdropCapture provides mediumBackdropCapture
+                    ) {
+                        MiniPlayer(
+                            state = playerState,
+                            song = null,
+                            onOpen = onOpenFullPlayer,
+                            onPlayPause = { vm.dispatchPlayPause() },
+                            onNext = { vm.dispatchNext() },
+                            onPrev = { vm.dispatchPrevious() },
+                            style = vm.miniPlayerStyle,
+                            glass = vm.miniGlassStyle,
+                            glassBlur = vm.miniGlassBlur,
+                            glassVisibility = vm.miniGlassVisibility,
+                            cardOpacity = vm.miniCardOpacity,
+                            progressStyle = vm.miniProgressStyle,
+                            showTime = vm.miniShowTime,
+                            swipeStyle = vm.miniSwipeStyle,
+                            swipeLeftPct = vm.miniSwipeLeftPct,
+                            swipeRightPct = vm.miniSwipeRightPct,
+                            heightScale = vm.miniHeightScale / 100f,
+                            coverScale = vm.miniCoverScale / 100f,
+                            bottomDp = vm.miniFloatBottomDp,
+                            cornerDp = vm.miniFloatCornerDp,
+                            topCornerDp = if (vm.miniFloatCornerIndependent) vm.miniFloatTopCornerDp else vm.miniFloatCornerDp,
+                            bottomCornerDp = if (vm.miniFloatCornerIndependent) vm.miniFloatBottomCornerDp else vm.miniFloatCornerDp,
+                            coverCornerDp = vm.miniCoverCornerDp,
+                            sideMarginDp = vm.miniFloatSideMarginDp,
+                            positionMsProvider = positionMsProvider,
+                            onSeek = { vm.dispatchSeekTo(it) },
+                            backdropMaterial = vm.miniBackdropMaterial,
+                            visualizerEnabled = vm.miniVisualizerEnabled,
+                            horizontalGesture = vm.miniHorizontalGesture,
+                            swipeUpToOpen = vm.miniSwipeUpToOpen,
+                            onExpandDragStart = onExpandDragStart,
+                            onExpandDragDelta = onExpandDragDelta,
+                            onExpandDragEnd = onExpandDragEnd,
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .onSizeChanged { mediumMiniHeightPx = it.height }
                         )
                     }
                 }
             }
 
-            if (playerState.hasItem) {
+            if (!mediumFloating && playerState.hasItem) {
                 MiniPlayer(
                     state = playerState,
                     song = null,
@@ -2715,11 +2972,8 @@ private fun MediumLayout(
                     swipeUpToOpen = vm.miniSwipeUpToOpen,
                     onExpandDragStart = onExpandDragStart,
                     onExpandDragDelta = onExpandDragDelta,
-                    onExpandDragEnd = onExpandDragEnd,
-                    modifier = Modifier.navigationBarsPadding()
+                    onExpandDragEnd = onExpandDragEnd
                 )
-            } else {
-                Box(Modifier.navigationBarsPadding())
             }
         }
     }
@@ -2829,14 +3083,22 @@ private fun ExpandedLayout(
                             }
                         }
                     )
+                    val expandedLiveGlass = floating && playerState.hasItem && vm.miniBackdropMaterial.isLiveBackdrop && !skin.inkTheme
+                    val expandedBackdropCapture = com.sonance.player.ui.components.rememberBackdropCaptureState()
+                    val expandedShellBg = com.sonance.player.ui.components.LocalShellBgCapture.current
                     Box(Modifier.weight(1f).fillMaxWidth()) {
+                        CompositionLocalProvider(
+                            com.sonance.player.ui.components.LocalBottomOverlayReserve provides
+                                if (floating && playerState.hasItem) miniReserve else 0.dp
+                        ) {
                         Box(
                             Modifier
                                 .fillMaxSize()
-                                // 悬浮卡叠在列表上：内容让出一条底边距，
-                                // 免得最后一行被卡片压住
-                                .padding(
-                                    bottom = if (floating && playerState.hasItem) miniReserve else 0.dp
+                                .captureBackdropForGlass(
+                                    state = expandedBackdropCapture,
+                                    enabled = expandedLiveGlass,
+                                    underlayer = expandedShellBg,
+                                    fallbackBg = skin.bg
                                 )
                         ) {
                             val expandedRouteKey = ContentStageKey(detail = detail, nonPagerTab = vm.tab)
@@ -2860,6 +3122,7 @@ private fun ExpandedLayout(
                                 )
                             }
                         }
+                        }
 
                         // 「定位到正在播放」：与手机布局同一个按钮、同一套滚动逻辑。
                         // 只在歌曲列表页（全部 / 最近 / 收藏）出现，浏览类网格没有歌曲定位。
@@ -2880,6 +3143,9 @@ private fun ExpandedLayout(
 
                         // 悬浮播放卡：设置里选了「悬浮」才出现（经典档仍是底部通栏）
                         if (floating && playerState.hasItem) {
+                            CompositionLocalProvider(
+                                com.sonance.player.ui.components.LocalBackdropCapture provides expandedBackdropCapture
+                            ) {
                             MiniPlayer(
                                 state = playerState,
                                 song = null,
@@ -2899,22 +3165,27 @@ private fun ExpandedLayout(
                                 swipeRightPct = vm.miniSwipeRightPct,
                                 heightScale = vm.miniHeightScale / 100f,
                                 coverScale = vm.miniCoverScale / 100f,
-                    bottomDp = vm.miniFloatBottomDp,
-                    cornerDp = vm.miniFloatCornerDp,
-                    topCornerDp = if (vm.miniFloatCornerIndependent) vm.miniFloatTopCornerDp else vm.miniFloatCornerDp,
-                    bottomCornerDp = if (vm.miniFloatCornerIndependent) vm.miniFloatBottomCornerDp else vm.miniFloatCornerDp,
-                    coverCornerDp = vm.miniCoverCornerDp,
-                    sideMarginDp = vm.miniFloatSideMarginDp,
-                    positionMsProvider = positionMsProvider,
-                    swipeUpToOpen = vm.miniSwipeUpToOpen,
-                    onExpandDragStart = onExpandDragStart,
-                    onExpandDragDelta = onExpandDragDelta,
-                    onExpandDragEnd = onExpandDragEnd,
+                                bottomDp = vm.miniFloatBottomDp,
+                                cornerDp = vm.miniFloatCornerDp,
+                                topCornerDp = if (vm.miniFloatCornerIndependent) vm.miniFloatTopCornerDp else vm.miniFloatCornerDp,
+                                bottomCornerDp = if (vm.miniFloatCornerIndependent) vm.miniFloatBottomCornerDp else vm.miniFloatCornerDp,
+                                coverCornerDp = vm.miniCoverCornerDp,
+                                sideMarginDp = vm.miniFloatSideMarginDp,
+                                positionMsProvider = positionMsProvider,
+                                onSeek = { vm.dispatchSeekTo(it) },
+                                backdropMaterial = vm.miniBackdropMaterial,
+                                visualizerEnabled = vm.miniVisualizerEnabled,
+                                horizontalGesture = vm.miniHorizontalGesture,
+                                swipeUpToOpen = vm.miniSwipeUpToOpen,
+                                onExpandDragStart = onExpandDragStart,
+                                onExpandDragDelta = onExpandDragDelta,
+                                onExpandDragEnd = onExpandDragEnd,
                                 modifier = Modifier
                                     .align(Alignment.BottomCenter)
                                     // 量出真实高度：内容让位靠它（设置里能把卡片调到 2 倍高）
                                     .onSizeChanged { miniBarHeightPx = it.height }
                             )
+                            }
                         }
                     }
                 }
@@ -2964,8 +3235,7 @@ private fun ExpandedLayout(
                     onVolume = { vm.player.setVolume(it) },
                     onSeek = { vm.dispatchSeekTo(it) },
                     onOpenQueue = onOpenQueue,
-                    positionMsProvider = positionMsProvider,
-                    modifier = Modifier.navigationBarsPadding()
+                    positionMsProvider = positionMsProvider
                 )
             } else {
                 // 没有通栏时也要给系统手势条留高度

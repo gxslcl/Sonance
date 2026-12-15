@@ -323,6 +323,25 @@ enum class PlayerLayoutStyle(val id: String, val label: String, val hint: String
     }
 }
 
+/**
+ * 经典播放页封面大小档位：小 / 中 / 大。
+ * 保持在「大」为主导视觉的前提下微调，保证与三行歌名、进度与播控区的协调比例。
+ */
+enum class PlayerCoverSize(
+    val id: String,
+    val label: String,
+    val scale: Float
+) {
+    SMALL("small", "小", 0.84f),
+    MEDIUM("medium", "中", 0.92f),
+    LARGE("large", "大", 1.00f);
+
+    companion object {
+        fun fromId(id: String?): PlayerCoverSize =
+            entries.firstOrNull { it.id == id } ?: LARGE
+    }
+}
+
 /** 时辰微意落款（按当前自然时间返回两字诗意提示）。 */
 fun poeticTimeOfDayLabel(): String {
     val hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)

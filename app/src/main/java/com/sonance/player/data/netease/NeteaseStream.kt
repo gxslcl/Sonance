@@ -131,6 +131,10 @@ object NeteaseStream {
         errors.clear()
     }
 
+    fun clearDownloadCache() {
+        downloadCache.clear()
+    }
+
     fun failureOf(remoteId: String): String? = errors[remoteId]
 
     /** 成功取过流就清掉失败记录，否则提示会一直挂着 */
@@ -731,4 +735,11 @@ object NeteaseStream {
 object NeteaseQuality {
     @Volatile
     var current: NeteaseLevel = NeteaseLevel.EXHIGH
+
+    /** 独立下载音质；为 null 时自动跟随 [current]（播放音质）。 */
+    @Volatile
+    var downloadOverride: NeteaseLevel? = null
+
+    val effectiveDownload: NeteaseLevel
+        get() = downloadOverride ?: current
 }

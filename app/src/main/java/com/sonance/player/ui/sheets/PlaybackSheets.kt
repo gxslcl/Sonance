@@ -210,13 +210,13 @@ fun EqualizerSheet(vm: SonanceViewModel, onDismiss: () -> Unit) {
                     FxSliderRow("虚拟低音", "无直流抽吸谐波增强，外放时在高通截止前提取基波", vm.soundFxParams.virtualBass, 0f, 1f, percent(vm.soundFxParams.virtualBass)) {
                         vm.updateSoundFx(vm.soundFxParams.copy(virtualBass = it))
                     }
-                    FxSliderRow("超重低音", "蝰蛇级共振下潜 + 瞬态拳感 + 215 Hz 去浊净声", vm.soundFxParams.viperBass, 0f, 1f, percent(vm.soundFxParams.viperBass)) {
+                    FxSliderRow("超重低音", "LR4 四阶带限纯偶次下潜 + 弹性鼓点 + 230 Hz 轻柔清浊", vm.soundFxParams.viperBass, 0f, 1f, percent(vm.soundFxParams.viperBass)) {
                         vm.updateSoundFx(vm.soundFxParams.copy(viperBass = it))
                     }
                     FxSliderRow("超重低音频率", "谐振与下潜中心（35~95 Hz）", vm.soundFxParams.viperBassFreqHz, 35f, 95f, "${vm.soundFxParams.viperBassFreqHz.roundToInt()} Hz") {
                         vm.updateSoundFx(vm.soundFxParams.copy(viperBassFreqHz = it))
                     }
-                    FxSliderRow("高频明晰度", "零混叠空气微细节与瞬态强化 + 7.5 kHz 动态去齿音", vm.soundFxParams.clarity, 0f, 1f, percent(vm.soundFxParams.clarity)) {
+                    FxSliderRow("高频明晰度", "3.6 kHz 零混叠高空空气微细节 + 7.2 kHz 宽带动态去齿音", vm.soundFxParams.clarity, 0f, 1f, percent(vm.soundFxParams.clarity)) {
                         vm.updateSoundFx(vm.soundFxParams.copy(clarity = it))
                     }
                     FxSliderRow("电子管胆味", "2× 过采样模拟电子管谐波 + 输出牛铁芯饱和与呼吸感", vm.soundFxParams.tubeDrive, 0f, 1f, percent(vm.soundFxParams.tubeDrive)) {

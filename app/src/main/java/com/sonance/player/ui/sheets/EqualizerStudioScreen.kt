@@ -1735,8 +1735,8 @@ internal fun EffectsTabContent(vm: SonanceViewModel) {
         )
     }
 
-    // 模块一B：超重低音引擎（ViPER 级多模式次低音强化）
-    FxModuleCard(title = "超重低音引擎", subtitle = "可调谐振下潜 · 瞬态鼓点增强 · 215 Hz 去浊净声") {
+    // 模块一B：超重低音引擎（LR4 四阶相位分频 + 4 阶带限零毛刺低音增强）
+    FxModuleCard(title = "超重低音引擎", subtitle = "四阶带限零毛刺 · 弹性瞬态下潜 · 230 Hz 轻柔清浊") {
         Text(
             text = "重低音模式",
             style = MaterialTheme.typography.labelLarge,
@@ -1747,9 +1747,9 @@ internal fun EffectsTabContent(vm: SonanceViewModel) {
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             listOf(
-                0 to "自然重低音",
-                1 to "蝰蛇炮震",
-                2 to "超潜次低音"
+                0 to "自然醇厚",
+                1 to "蝰蛇动感",
+                2 to "深潜低音炮"
             ).forEach { (modeId, title) ->
                 StudioMiniFilterChip(
                     label = title,
@@ -1761,9 +1761,9 @@ internal fun EffectsTabContent(vm: SonanceViewModel) {
         FxSliderControl(
             label = "超重低音强度",
             hint = when (fx.viperBassMode) {
-                1 -> "高能共振 + 瞬态冲击增强并自动抑浑，低音澎湃不遮人声"
-                2 -> "实时合成二分频次谐波（f/2），拉满极低频物理震感"
-                else -> "电子管温润染色 + 紧致鼓点下潜，清晰耐听"
+                1 -> "4 阶带限纯偶次轮廓 + 紧致鼓点弹性，澎湃深沉且不刺耳"
+                2 -> "4 阶纯净锁相二分频次谐波（f/2），拉满极低频影院潜震"
+                else -> "温润纯偶次低音润泽 + 柔和弹性下潜，饱满耐听"
             },
             value = fx.viperBass,
             min = 0f,
@@ -1773,7 +1773,7 @@ internal fun EffectsTabContent(vm: SonanceViewModel) {
         )
         FxSliderControl(
             label = "下潜谐振频率",
-            hint = "较低频率侧重胸腔潜震（35~50 Hz），较高侧重鼓点敲击感（55~95 Hz）",
+            hint = "35~50 Hz 侧重深沉胸腔潜震，50~70 Hz 饱满弹性，70~95 Hz 流行鼓点",
             value = fx.viperBassFreqHz,
             min = 35f,
             max = 95f,
@@ -1782,7 +1782,7 @@ internal fun EffectsTabContent(vm: SonanceViewModel) {
         )
         FxSliderControl(
             label = "高频明晰度与微细节",
-            hint = "LR4 3.2 kHz 相位对齐分频 + 零混叠空气泛音与 7.5 kHz 动态去齿音，提升解析力",
+            hint = "LR4 3.6 kHz 相位对齐分频 + 6.8 kHz+ 极高频空气泛音与 7.2 kHz 宽带动态去齿音",
             value = fx.clarity,
             min = 0f,
             max = 1f,

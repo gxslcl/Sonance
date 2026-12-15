@@ -24,6 +24,37 @@ enum class MiniProgressStyle(val label: String) {
 }
 
 /**
+ * 悬浮播放卡片的实时透底材质风格（对标柔光液态玻璃与轻透磨砂）。
+ * - [LIQUID_GLASS]：柔光玻璃（中心通透、胶囊圆角边缘 AGSL 透镜折射 + 对角线镜面高光）
+ * - [FROSTED]：轻透磨砂（全卡均匀实时高斯模糊 + 细腻柔边）
+ * - [OFF]：原有样式（纯色或封面模糊卡片，不实时透出列表）
+ */
+enum class MiniBackdropMaterial(val id: String, val label: String, val hint: String) {
+    LIQUID_GLASS(
+        id = "liquid_glass",
+        label = "柔光玻璃",
+        hint = "中心通透、边缘弧面透镜折射与镜面高光，实时透出后方列表"
+    ),
+    FROSTED(
+        id = "frosted",
+        label = "轻透磨砂",
+        hint = "全卡均匀实时高斯模糊，柔和透出后方列表色块与流动感"
+    ),
+    OFF(
+        id = "off",
+        label = "原有样式",
+        hint = "关闭实时透底，使用下方纯色或封面背景玻璃"
+    );
+
+    val isLiveBackdrop: Boolean get() = this != OFF
+
+    companion object {
+        fun fromId(id: String?): MiniBackdropMaterial =
+            entries.firstOrNull { it.id == id } ?: LIQUID_GLASS
+    }
+}
+
+/**
  * 悬浮播放卡片左右滑动切歌时的动效样式。
  * 默认 [WHOLE_CARD]：整张卡片带投影与圆角完整滑出；
  * [INNER_SLOT]：保留微暗外框底座，内层圆角卡片在槽内滑动并渐隐。
@@ -36,6 +67,29 @@ enum class MiniSwipeStyle(val label: String) {
     companion object {
         fun of(ordinal: Int): MiniSwipeStyle =
             entries.getOrElse(ordinal) { WHOLE_CARD }
+    }
+}
+
+/**
+ * 悬浮播放卡片横向手势模式（解决左右切歌与拖动进度冲突）。
+ * - [SWIPE_TRACK]：默认左右轻滑 1:1 切歌；按住卡片约 240ms 轻震后左右拖动即可精准调进度
+ * - [SCRUB_PROGRESS]：左右滑动直接拖动进度，切歌通过卡片右侧上一首 / 下一首按钮完成
+ */
+enum class MiniHorizontalGesture(val id: String, val label: String, val hint: String) {
+    SWIPE_TRACK(
+        id = "swipe_track",
+        label = "横滑切歌（长按拖进度）",
+        hint = "左右轻滑 1:1 切歌；按住卡片轻震后左右拖动即可微调进度"
+    ),
+    SCRUB_PROGRESS(
+        id = "scrub_progress",
+        label = "横滑直接拖进度",
+        hint = "在卡片上左右滑动直接拖动播放进度，松手立即定位"
+    );
+
+    companion object {
+        fun fromId(id: String?): MiniHorizontalGesture =
+            entries.firstOrNull { it.id == id } ?: SWIPE_TRACK
     }
 }
 

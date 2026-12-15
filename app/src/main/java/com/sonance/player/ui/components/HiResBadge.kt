@@ -29,6 +29,7 @@ import java.util.Locale
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -277,10 +278,17 @@ fun TieredAudioQualityBadge(
         )
     }
 
+    val outerShape = RoundedCornerShape((4.5f * scale).dp)
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape((4.5f * scale).dp))
-            .background(Color(0xFF100B0F).copy(alpha = 0.42f))
+            .shadow(
+                elevation = (3f * scale).dp,
+                shape = outerShape,
+                ambientColor = Color.Black.copy(alpha = 0.30f),
+                spotColor = Color.Black.copy(alpha = 0.42f)
+            )
+            .clip(outerShape)
+            .background(Color(0xFF100B0F).copy(alpha = 0.54f))
             .padding((2f * scale).dp)
     ) {
         Column(
@@ -378,8 +386,14 @@ fun UsbExclusiveDacBadge(
 
     Box(
         modifier = modifier
+            .shadow(
+                elevation = (3f * scale).dp,
+                shape = outerShape,
+                ambientColor = Color.Black.copy(alpha = 0.30f),
+                spotColor = Color.Black.copy(alpha = 0.42f)
+            )
             .clip(outerShape)
-            .background(Color(0xFF100B0F).copy(alpha = 0.48f))
+            .background(Color(0xFF100B0F).copy(alpha = 0.56f))
             .then(clickMod)
             .padding((2f * scale).dp)
     ) {
@@ -523,10 +537,17 @@ fun HiResGoldBadge(
     val scale = badgeSize.badgeDp / 24f
     val sealShape = RoundedCornerShape((3f * scale).dp)
 
+    val outerShape = RoundedCornerShape((4.5f * scale).dp)
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape((4.5f * scale).dp))
-            .background(Color(0xFF100B0F).copy(alpha = 0.45f))
+            .shadow(
+                elevation = (3f * scale).dp,
+                shape = outerShape,
+                ambientColor = Color.Black.copy(alpha = 0.30f),
+                spotColor = Color.Black.copy(alpha = 0.42f)
+            )
+            .clip(outerShape)
+            .background(Color(0xFF100B0F).copy(alpha = 0.54f))
             .padding((2f * scale).dp)
     ) {
         Box(

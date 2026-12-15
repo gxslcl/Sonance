@@ -264,7 +264,11 @@ fun SortButton(
     onSelect: (SortField) -> Unit,
     modifier: Modifier = Modifier,
     /** 与搜索框等高，圆角轮廓才接得上 */
-    height: Dp = 40.dp
+    height: Dp = 40.dp,
+    /** 是否处于「默认顺序」（歌单原序等未指定 SortField 场景） */
+    isDefaultOrder: Boolean = false,
+    /** 传入非空时在下拉菜单首行展示「默认顺序」重置项 */
+    onResetDefault: (() -> Unit)? = null
 ) {
     val skin = LocalSkin.current
     var open by remember { mutableStateOf(false) }
@@ -285,22 +289,34 @@ fun SortButton(
             Icon(
                 imageVector = SonanceIcons.Sort,
                 contentDescription = "排序方式",
-                tint = skin.textDim,
+                tint = if (isDefaultOrder) skin.textDim else skin.accent,
                 modifier = Modifier.size(15.dp)
             )
             Text(
-                text = if (ascending) "↑" else "↓",
+                text = if (isDefaultOrder) "默认" else if (ascending) "↑" else "↓",
                 style = MaterialTheme.typography.labelLarge,
-                color = skin.textDim
+                color = if (isDefaultOrder) skin.textDim else skin.accent
             )
         }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            SortField.entries.forEach { f ->
+            if (onResetDefault != null) {
                 DropdownMenuItem(
                     text = {
                         Text(
-                            text = if (f == field) "${f.label}  ${if (ascending) "↑" else "↓"}" else f.label,
-                            color = if (f == field) skin.accent else skin.text
+                            text = "默认顺序",
+                            color = if (isDefaultOrder) skin.accent else skin.text
+                        )
+                    },
+                    onClick = { open = false; onResetDefault() }
+                )
+            }
+            SortField.entries.forEach { f ->
+                val active = !isDefaultOrder && f == field
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = if (active) "${f.label}  ${if (ascending) "↑" else "↓"}" else f.label,
+                            color = if (active) skin.accent else skin.text
                         )
                     },
                     onClick = { open = false; onSelect(f) }

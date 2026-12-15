@@ -235,6 +235,47 @@ class Prefs(context: Context) {
         get() = sp.getString(KEY_PAGE_TRANSITION_STYLE, null) ?: PageTransitionStyle.FLUID_DEPTH.id
         set(v) = sp.edit().putString(KEY_PAGE_TRANSITION_STYLE, v).apply()
 
+    /** 播放页三层横向切换是否启用「共用背景 + 错峰甩开」动效；关闭则恢复原有各页独立背景平滑切换。 */
+    var playerSharedBackdropFling: Boolean
+        get() = sp.getBoolean(KEY_PLAYER_SHARED_BACKDROP_FLING, true)
+        set(v) = sp.edit().putBoolean(KEY_PLAYER_SHARED_BACKDROP_FLING, v).apply()
+
+    /** 列表切歌「封面翻转 + 全页白光晕涟漪」总开关 */
+    var listSwitchEffectEnabled: Boolean
+        get() = sp.getBoolean(KEY_LIST_SWITCH_EFFECT_ENABLED, true)
+        set(v) = sp.edit().putBoolean(KEY_LIST_SWITCH_EFFECT_ENABLED, v).apply()
+
+    /** 列表切歌封面翻转时长 (260..1200ms) */
+    var listSwitchFlipMs: Int
+        get() = sp.getInt(KEY_LIST_SWITCH_FLIP_MS, DEFAULT_LIST_SWITCH_FLIP_MS).coerceIn(260, 1200)
+        set(v) = sp.edit().putInt(KEY_LIST_SWITCH_FLIP_MS, v.coerceIn(260, 1200)).apply()
+
+    /** 列表切歌全页涟漪扩散时长 (450..1800ms) */
+    var listSwitchRippleMs: Int
+        get() = sp.getInt(KEY_LIST_SWITCH_RIPPLE_MS, DEFAULT_LIST_SWITCH_RIPPLE_MS).coerceIn(450, 1800)
+        set(v) = sp.edit().putInt(KEY_LIST_SWITCH_RIPPLE_MS, v.coerceIn(450, 1800)).apply()
+
+    /** 列表切歌涟漪光晕宽度 (24..160dp) */
+    var listSwitchRippleWidthDp: Int
+        get() = sp.getInt(KEY_LIST_SWITCH_RIPPLE_WIDTH_DP, DEFAULT_LIST_SWITCH_RIPPLE_WIDTH_DP).coerceIn(24, 160)
+        set(v) = sp.edit().putInt(KEY_LIST_SWITCH_RIPPLE_WIDTH_DP, v.coerceIn(24, 160)).apply()
+
+    /** 列表切歌白光晕浓度 (15..100%) */
+    var listSwitchRippleAlphaPct: Int
+        get() = sp.getInt(KEY_LIST_SWITCH_RIPPLE_ALPHA_PCT, DEFAULT_LIST_SWITCH_RIPPLE_ALPHA_PCT).coerceIn(15, 100)
+        set(v) = sp.edit().putInt(KEY_LIST_SWITCH_RIPPLE_ALPHA_PCT, v.coerceIn(15, 100)).apply()
+
+    /** 列表切歌光晕样式："clean_ring"(纯净光圈) | "soft_halo"(柔和光晕) */
+    var listSwitchRippleStyle: String
+        get() = sp.getString(KEY_LIST_SWITCH_RIPPLE_STYLE, DEFAULT_LIST_SWITCH_RIPPLE_STYLE)
+            ?: DEFAULT_LIST_SWITCH_RIPPLE_STYLE
+        set(v) = sp.edit().putString(KEY_LIST_SWITCH_RIPPLE_STYLE, v).apply()
+
+    /** 列表切歌光晕扩散变淡强度 (20..100%，越大衰减越快) */
+    var listSwitchRippleFadePct: Int
+        get() = sp.getInt(KEY_LIST_SWITCH_RIPPLE_FADE_PCT, DEFAULT_LIST_SWITCH_RIPPLE_FADE_PCT).coerceIn(20, 100)
+        set(v) = sp.edit().putInt(KEY_LIST_SWITCH_RIPPLE_FADE_PCT, v.coerceIn(20, 100)).apply()
+
     /** 触控微弹反馈（按钮/卡片按压轻盈回弹） */
     var touchSpringFeedback: Boolean
         get() = sp.getBoolean(KEY_TOUCH_SPRING_FEEDBACK, true)
@@ -244,6 +285,16 @@ class Prefs(context: Context) {
     var playerCoverCornerDp: Int
         get() = sp.getInt(KEY_PLAYER_COVER_CORNER_DP, 20).coerceIn(8, 32)
         set(v) = sp.edit().putInt(KEY_PLAYER_COVER_CORNER_DP, v.coerceIn(8, 32)).apply()
+
+    /** 经典播放页封面大小档位（小 / 中 / 大） */
+    var playerCoverSize: PlayerCoverSize
+        get() = PlayerCoverSize.fromId(sp.getString(KEY_PLAYER_COVER_SIZE, null))
+        set(v) = sp.edit().putString(KEY_PLAYER_COVER_SIZE, v.id).apply()
+
+    /** 播放页背景是否跟随列表（封面铺底主题专属；非封面铺底主题下强制关闭） */
+    var playerBgFollowList: Boolean
+        get() = sp.getBoolean(KEY_PLAYER_BG_FOLLOW_LIST, false)
+        set(v) = sp.edit().putBoolean(KEY_PLAYER_BG_FOLLOW_LIST, v).apply()
 
     /** 底部迷你播放条上滑跟手展开播放页 */
     var miniSwipeUpToOpen: Boolean
@@ -533,6 +584,16 @@ class Prefs(context: Context) {
     var vizEmaAlpha: Float
         get() = sp.getFloat(KEY_VIZ_EMA, 0.55f).coerceIn(0.1f, 1f)
         set(v) = sp.edit().putFloat(KEY_VIZ_EMA, v.coerceIn(0.1f, 1f)).apply()
+
+    /** 律动柱是否自动匹配当前输出设备延迟（扬声器 / 耳机 / 蓝牙 / USB DAC） */
+    var vizLatencyAutoSync: Boolean
+        get() = sp.getBoolean(KEY_VIZ_LATENCY_AUTO, true)
+        set(v) = sp.edit().putBoolean(KEY_VIZ_LATENCY_AUTO, v).apply()
+
+    /** 手动设置的律动柱延迟补偿（ms，0..2000，步幅 100ms = 0.1s） */
+    var vizLatencyMs: Long
+        get() = sp.getLong(KEY_VIZ_LATENCY_MS, 200L).coerceIn(0L, MAX_VIZ_LATENCY_MS)
+        set(v) = sp.edit().putLong(KEY_VIZ_LATENCY_MS, v.coerceIn(0L, MAX_VIZ_LATENCY_MS)).apply()
 
     /** 在律动柱左下角显示实时帧率（排查性能用） */
     var vizShowFps: Boolean
@@ -1026,6 +1087,21 @@ class Prefs(context: Context) {
         get() = sp.getBoolean(KEY_MINI_SHOW_TIME, true)
         set(v) = sp.edit().putBoolean(KEY_MINI_SHOW_TIME, v).apply()
 
+    /** 悬浮卡片丝绸声浪律动开关。默认关闭（省电）。 */
+    var miniVisualizerEnabled: Boolean
+        get() = sp.getBoolean(KEY_MINI_VISUALIZER_ENABLED, false)
+        set(v) = sp.edit().putBoolean(KEY_MINI_VISUALIZER_ENABLED, v).apply()
+
+    /** 悬浮卡片横向手势模式（横滑切歌+长按拖进度 / 横滑直接拖进度）。 */
+    var miniHorizontalGesture: String
+        get() = sp.getString(KEY_MINI_HORIZONTAL_GESTURE, "swipe_track") ?: "swipe_track"
+        set(v) = sp.edit().putString(KEY_MINI_HORIZONTAL_GESTURE, v).apply()
+
+    /** 悬浮卡片实时透底材质风格（柔光玻璃 / 轻透磨砂 / 原有样式）。默认柔光玻璃。 */
+    var miniBackdropMaterial: String
+        get() = sp.getString(KEY_MINI_BACKDROP_MATERIAL, "liquid_glass") ?: "liquid_glass"
+        set(v) = sp.edit().putString(KEY_MINI_BACKDROP_MATERIAL, v).apply()
+
     /**
      * 悬浮卡片左右滑动切歌时的动效样式：[MiniSwipeStyle] 的 ordinal。
      * 默认整卡滑动；也支持保留外圈底座槽、内卡在槽内带圆角滑动渐隐。
@@ -1315,6 +1391,13 @@ class Prefs(context: Context) {
         get() = sp.getString(KEY_ONLINE_QUALITY, null).orEmpty().ifBlank { "exhigh" }
         set(v) = sp.edit().putString(KEY_ONLINE_QUALITY, v).apply()
 
+    /**
+     * 独立下载音质（内置网易云）；空字符串表示「未单独设置，跟随播放音质 [onlineQuality]」。
+     */
+    var onlineDownloadQuality: String
+        get() = sp.getString(KEY_ONLINE_DOWNLOAD_QUALITY, null).orEmpty()
+        set(v) = sp.edit().putString(KEY_ONLINE_DOWNLOAD_QUALITY, v).apply()
+
     // ===== 在线搜索历史 =====
 
     /**
@@ -1368,6 +1451,17 @@ class Prefs(context: Context) {
     var lxQuality: String
         get() = sp.getString(KEY_LX_QUALITY, null).orEmpty().ifBlank { "320k" }
         set(v) = sp.edit().putString(KEY_LX_QUALITY, v).apply()
+
+    /**
+     * 洛雪模式独立下载音质；空字符串表示「未单独设置，跟随播放音质 [lxQuality]」。
+     */
+    var lxDownloadQuality: String
+        get() = sp.getString(KEY_LX_DOWNLOAD_QUALITY, null).orEmpty()
+        set(v) = sp.edit().putString(KEY_LX_DOWNLOAD_QUALITY, v).apply()
+
+    /** 实际生效的洛雪下载音质（未单独设置时跟随 [lxQuality]）。 */
+    val effectiveLxDownloadQuality: String
+        get() = lxDownloadQuality.ifBlank { lxQuality }
 
     /** 洛雪在线乐库视觉风格（暗夜流光画廊 / 宣纸雾光空间） */
     var lxVisualStyle: com.sonance.player.data.lx.LxVisualStyle
@@ -1699,6 +1793,11 @@ class Prefs(context: Context) {
     var autoScanOnLaunch: Boolean
         get() = sp.getBoolean(KEY_AUTO_SCAN_ON_LAUNCH, false)
         set(v) = sp.edit().putBoolean(KEY_AUTO_SCAN_ON_LAUNCH, v).apply()
+
+    /** 多艺术家拆分与同名合并匹配（默认开启） */
+    var artistMatchingEnabled: Boolean
+        get() = sp.getBoolean(KEY_ARTIST_MATCHING_ENABLED, true)
+        set(v) = sp.edit().putBoolean(KEY_ARTIST_MATCHING_ENABLED, v).apply()
 
     /**
      * 列表长按提示是否已经看过。
@@ -2116,11 +2215,13 @@ class Prefs(context: Context) {
         private const val KEY_ONLINE_SOURCE = "online_music_source"
         private const val KEY_ONLINE_HIDE_UNPLAYABLE = "online_hide_unplayable"
         private const val KEY_ONLINE_QUALITY = "online_music_quality"
+        private const val KEY_ONLINE_DOWNLOAD_QUALITY = "online_download_quality"
         private const val KEY_ONLINE_HISTORY = "online_search_history"
         private const val KEY_ONLINE_MODE = "online_music_mode"
         private const val KEY_LX_ACTIVE_SOURCE = "lx_active_source_id"
         private const val KEY_LX_PLATFORM = "lx_platform"
         private const val KEY_LX_QUALITY = "lx_quality"
+        private const val KEY_LX_DOWNLOAD_QUALITY = "lx_download_quality"
         private const val KEY_LX_VISUAL_STYLE = "lx_visual_style"
         private const val KEY_LX_DOWNLOAD_ENABLED = "lx_download_enabled"
         private const val KEY_LX_AUTO_FALLBACK = "lx_auto_fallback"
@@ -2164,9 +2265,15 @@ class Prefs(context: Context) {
         private const val KEY_LYRICS_PLAYBAR_STYLE = "lyrics_playbar_style"
         private const val KEY_LYRICS_OFFSETS = "lyrics_offsets"
 
-        /** 歌词偏移的步进与上限。0.1 秒的细步长（0.5 太粗，副歌前奏常常就差两三拍）；±10 秒之外基本是歌词匹配错了，调也没用 */
+        /** 歌词偏移的步进与上限（±30 秒） */
         const val LYRICS_OFFSET_STEP_MS = 500L
-        const val MAX_LYRICS_OFFSET_MS = 10_000L
+        const val MAX_LYRICS_OFFSET_MS = 30_000L
+
+        /** 律动柱延迟补偿步进与上限（0.0s .. 2.0s，步幅 0.1s） */
+        const val VIZ_LATENCY_STEP_MS = 100L
+        const val MAX_VIZ_LATENCY_MS = 2000L
+        private const val KEY_VIZ_LATENCY_AUTO = "viz_latency_auto_sync"
+        private const val KEY_VIZ_LATENCY_MS = "viz_latency_ms"
 
         private const val KEY_GLASS_CLEARED = "glass_cleared"
         private const val KEY_GLASS_STYLE = "glass_style"
@@ -2185,6 +2292,9 @@ class Prefs(context: Context) {
         private const val KEY_MINI_OPACITY = "mini_card_opacity"
         private const val KEY_MINI_PROGRESS = "mini_progress_style"
         private const val KEY_MINI_SHOW_TIME = "mini_show_time"
+        private const val KEY_MINI_VISUALIZER_ENABLED = "mini_visualizer_enabled"
+        private const val KEY_MINI_HORIZONTAL_GESTURE = "mini_horizontal_gesture"
+        private const val KEY_MINI_BACKDROP_MATERIAL = "mini_backdrop_material"
         private const val KEY_MINI_SWIPE_STYLE = "mini_swipe_style"
         private const val KEY_LOCK_LYRICS = "lock_screen_lyrics"
         private const val KEY_DESKTOP_LYRICS_ENABLED = "desktop_lyrics_enabled"
@@ -2218,6 +2328,22 @@ class Prefs(context: Context) {
         private const val KEY_PROGRESS_BAR_GLOW = "progress_bar_glow_enabled"
         private const val KEY_PROGRESS_GLOW_STYLE = "progress_glow_style"
         private const val KEY_TOP_BAR_LOGO = "top_bar_logo_id"
+        private const val KEY_PLAYER_SHARED_BACKDROP_FLING = "player_shared_backdrop_fling"
+        private const val KEY_LIST_SWITCH_EFFECT_ENABLED = "list_switch_effect_enabled"
+        private const val KEY_LIST_SWITCH_FLIP_MS = "list_switch_flip_ms"
+        private const val KEY_LIST_SWITCH_RIPPLE_MS = "list_switch_ripple_ms"
+        private const val KEY_LIST_SWITCH_RIPPLE_WIDTH_DP = "list_switch_ripple_width_dp"
+        private const val KEY_LIST_SWITCH_RIPPLE_ALPHA_PCT = "list_switch_ripple_alpha_pct"
+        private const val KEY_LIST_SWITCH_RIPPLE_STYLE = "list_switch_ripple_style"
+        private const val KEY_LIST_SWITCH_RIPPLE_FADE_PCT = "list_switch_ripple_fade_pct"
+        const val DEFAULT_LIST_SWITCH_FLIP_MS = 620
+        const val DEFAULT_LIST_SWITCH_RIPPLE_MS = 1050
+        const val DEFAULT_LIST_SWITCH_RIPPLE_WIDTH_DP = 76
+        const val DEFAULT_LIST_SWITCH_RIPPLE_ALPHA_PCT = 56
+        const val DEFAULT_LIST_SWITCH_RIPPLE_STYLE = "clean_ring"
+        const val DEFAULT_LIST_SWITCH_RIPPLE_FADE_PCT = 55
+        private const val KEY_PLAYER_COVER_SIZE = "player_cover_size"
+        private const val KEY_PLAYER_BG_FOLLOW_LIST = "player_bg_follow_list"
         private const val KEY_SCROLL_HAPTIC = "scroll_haptic_enabled"
         private const val KEY_RIGHT_RAIL_LETTERS = "right_rail_letters"
 
@@ -2268,6 +2394,7 @@ class Prefs(context: Context) {
         private const val KEY_LIBRARY_INDEX = "library_index_json"
         private const val KEY_SCAN_AT = "last_scan_at"
         private const val KEY_AUTO_SCAN_ON_LAUNCH = "auto_scan_on_launch"
+        private const val KEY_ARTIST_MATCHING_ENABLED = "artist_matching_enabled"
         private const val FILE_SONGS_CACHE = "library_songs_cache.json"
         private const val FILE_LIBRARY_INDEX = "library_index_cache.json"
         private const val KEY_COMPAT_TREE = "compat_tree_uri"
@@ -2304,6 +2431,10 @@ class Prefs(context: Context) {
             key == KEY_PLAY_BTN_HAPTICS
 
         fun isLyricsScrollHapticKey(key: String?): Boolean = key == KEY_LYRICS_SCROLL_HAPTIC
+
+        fun isLyricsAdaptModeKey(key: String?): Boolean = key == KEY_LYRICS_ADAPT
+
+        fun isLyricsTextColorKey(key: String?): Boolean = key == KEY_LYRICS_TEXT_COLOR
     }
 }
 

@@ -237,8 +237,8 @@ internal fun VerticalSyncedLyrics(
 
             val a = stage.floatValue
             val anchorCenter = lyricStageAnchor(centers, a)
-            // 当前句停在屏幕偏右 0.62 处（传统右起竖排视觉重心），左侧留出更多空间给未唱列
-            val anchorX = w * 0.60f
+            // 当前句停在水平正中央，保证竖屏阅读视线居中平衡
+            val anchorX = w * 0.50f
             val from = maxOf(0, floor(a).toInt() - 5)
             val to = minOf(tokenizedLines.lastIndex, ceil(a).toInt() + 5)
 
@@ -287,12 +287,13 @@ internal fun VerticalSyncedLyrics(
 
                         val slotWidthDp = with(density) { slotWidths[index].toDp() }
 
+                        val topStagePad = (this@BoxWithConstraints.maxHeight * 0.14f).coerceIn(32.dp, 96.dp)
                         Box(
                             contentAlignment = Alignment.TopCenter,
                             modifier = Modifier
                                 .width(slotWidthDp)
                                 .fillMaxHeight()
-                                .padding(top = 24.dp, bottom = 20.dp)
+                                .padding(top = topStagePad, bottom = 24.dp)
                                 .graphicsLayer {
                                     translationX = xCenter - slotWidths[index] / 2f
                                     translationY = yShift
@@ -727,11 +728,11 @@ private fun VerticalStageGridDecoration(skin: Skin, anchorX: Float) {
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = listOf(skin.accent.copy(alpha = 0.10f), Color.Transparent),
-                    center = Offset(anchorX, size.height * 0.42f),
+                    center = Offset(anchorX, size.height * 0.48f),
                     radius = size.minDimension * 0.45f
                 ),
                 radius = size.minDimension * 0.45f,
-                center = Offset(anchorX, size.height * 0.42f)
+                center = Offset(anchorX, size.height * 0.48f)
             )
         }
     }

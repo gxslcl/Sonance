@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  STYLE A · 新增 4 列样式 3：封面方卡 2×2
-  专为 4 列半行正方形打造：54dp 封面 + 右上纵向叠放收藏/词胶囊（防窄屏拥挤）+ 46dp 胶囊播放键。
+  STYLE A · 4 列封面方卡 2×2（纯净封面版）：
+  - 常态：移除易被遮挡的歌名/歌手文本，聚焦大圆角居中的专辑封面 + 左右上角精巧收藏/词角标 + 底部居中播控胶囊；
+  - 歌词态：顶部保留小封面不丢失主视觉，中区展示双行居中清晰歌词。
 -->
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/widget_root"
@@ -22,65 +23,47 @@
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:orientation="vertical"
-        android:paddingStart="12dp"
-        android:paddingTop="11dp"
-        android:paddingEnd="12dp"
-        android:paddingBottom="16dp">
+        android:paddingStart="10dp"
+        android:paddingTop="10dp"
+        android:paddingEnd="10dp"
+        android:paddingBottom="12dp">
 
         <FrameLayout
             android:layout_width="match_parent"
             android:layout_height="0dp"
             android:layout_weight="1">
 
-            <!-- 常态：居中圆角大封面 + 居中歌名歌手 -->
+            <!-- 常态：仅展示纯净大圆角封面（视觉垂直水平居中，无歌名歌手遮挡） -->
             <LinearLayout
                 android:id="@+id/widget_info_group"
                 android:layout_width="match_parent"
                 android:layout_height="match_parent"
-                android:gravity="center_horizontal"
+                android:gravity="center"
                 android:orientation="vertical">
 
                 <ImageView
                     android:id="@+id/widget_cover"
-                    android:layout_width="74dp"
-                    android:layout_height="74dp"
-                    android:layout_gravity="center_horizontal"
-                    android:layout_marginTop="2dp"
+                    android:layout_width="92dp"
+                    android:layout_height="92dp"
+                    android:layout_gravity="center"
                     android:contentDescription="@string/widget_cover_desc"
                     android:scaleType="fitCenter"
                     android:src="@drawable/widget_placeholder" />
 
                 <TextView
                     android:id="@+id/widget_title"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="5dp"
-                    android:ellipsize="end"
-                    android:fontFamily="sans-serif-medium"
-                    android:gravity="center"
-                    android:includeFontPadding="false"
-                    android:maxLines="1"
-                    android:paddingHorizontal="30dp"
-                    android:text="@string/widget_idle_title"
-                    android:textColor="#F5FFFFFF"
-                    android:textSize="13.5sp" />
+                    android:layout_width="0dp"
+                    android:layout_height="0dp"
+                    android:visibility="gone" />
 
                 <TextView
                     android:id="@+id/widget_artist"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="1.5dp"
-                    android:ellipsize="end"
-                    android:gravity="center"
-                    android:includeFontPadding="false"
-                    android:maxLines="1"
-                    android:paddingHorizontal="30dp"
-                    android:text="@string/widget_idle_subtitle"
-                    android:textColor="#ABFFFFFF"
-                    android:textSize="10.5sp" />
+                    android:layout_width="0dp"
+                    android:layout_height="0dp"
+                    android:visibility="gone" />
             </LinearLayout>
 
-            <!-- 歌词态：居中小封面标题头 + 居中歌词区 -->
+            <!-- 歌词态：顶部精简小封面 + 双行居中歌词 -->
             <LinearLayout
                 android:id="@+id/widget_lyric_group"
                 android:layout_width="match_parent"
@@ -88,50 +71,32 @@
                 android:orientation="vertical"
                 android:visibility="gone">
 
-                <LinearLayout
+                <FrameLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:gravity="center"
-                    android:orientation="horizontal"
-                    android:paddingHorizontal="28dp">
+                    android:paddingTop="2dp">
 
                     <ImageView
                         android:id="@id/widget_cover_mini"
-                        android:layout_width="26dp"
-                        android:layout_height="26dp"
+                        android:layout_width="28dp"
+                        android:layout_height="28dp"
+                        android:layout_gravity="center"
                         android:contentDescription="@string/widget_cover_desc"
                         android:scaleType="fitCenter"
                         android:src="@drawable/widget_placeholder" />
 
-                    <LinearLayout
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginStart="6dp"
-                        android:orientation="vertical">
+                    <TextView
+                        android:id="@id/widget_lyric_song_title"
+                        android:layout_width="0dp"
+                        android:layout_height="0dp"
+                        android:visibility="gone" />
 
-                        <TextView
-                            android:id="@id/widget_lyric_song_title"
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:ellipsize="end"
-                            android:fontFamily="sans-serif-medium"
-                            android:includeFontPadding="false"
-                            android:maxLines="1"
-                            android:textColor="#F5FFFFFF"
-                            android:textSize="11sp" />
-
-                        <TextView
-                            android:id="@id/widget_lyric_song_artist"
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="1dp"
-                            android:ellipsize="end"
-                            android:includeFontPadding="false"
-                            android:maxLines="1"
-                            android:textColor="#ABFFFFFF"
-                            android:textSize="9sp" />
-                    </LinearLayout>
-                </LinearLayout>
+                    <TextView
+                        android:id="@id/widget_lyric_song_artist"
+                        android:layout_width="0dp"
+                        android:layout_height="0dp"
+                        android:visibility="gone" />
+                </FrameLayout>
 
                 <LinearLayout
                     android:layout_width="match_parent"
@@ -139,7 +104,7 @@
                     android:layout_weight="1"
                     android:gravity="center"
                     android:orientation="vertical"
-                    android:paddingHorizontal="12dp">
+                    android:paddingHorizontal="10dp">
 
                     <TextView
                         android:id="@+id/widget_lyric_prev"
@@ -150,20 +115,20 @@
                         android:includeFontPadding="false"
                         android:maxLines="1"
                         android:textColor="#78FFFFFF"
-                        android:textSize="10sp" />
+                        android:textSize="10.5sp" />
 
                     <TextView
                         android:id="@+id/widget_lyric_cur"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="2dp"
+                        android:layout_marginTop="3dp"
                         android:ellipsize="end"
                         android:fontFamily="sans-serif-medium"
                         android:gravity="center"
                         android:includeFontPadding="false"
                         android:maxLines="2"
                         android:textColor="#F5FFFFFF"
-                        android:textSize="12sp" />
+                        android:textSize="12.5sp" />
 
                     <TextView
                         android:id="@+id/widget_lyric_next"
@@ -185,8 +150,8 @@
 
             <ImageView
                 android:id="@+id/widget_prev"
-                android:layout_width="36dp"
-                android:layout_height="36dp"
+                android:layout_width="34dp"
+                android:layout_height="34dp"
                 android:background="@drawable/widget_btn_ripple"
                 android:contentDescription="@string/widget_prev_desc"
                 android:padding="5dp"
@@ -194,13 +159,13 @@
                 android:src="@drawable/widget_ic_prev" />
 
             <FrameLayout
-                android:layout_width="12dp"
+                android:layout_width="10dp"
                 android:layout_height="1dp" />
 
             <ImageView
                 android:id="@+id/widget_play"
-                android:layout_width="56dp"
-                android:layout_height="36dp"
+                android:layout_width="54dp"
+                android:layout_height="34dp"
                 android:background="@drawable/widget_btn_ripple"
                 android:contentDescription="@string/widget_play_desc"
                 android:paddingStart="4dp"
@@ -211,13 +176,13 @@
                 android:src="@drawable/widget_ic_play" />
 
             <FrameLayout
-                android:layout_width="12dp"
+                android:layout_width="10dp"
                 android:layout_height="1dp" />
 
             <ImageView
                 android:id="@+id/widget_next"
-                android:layout_width="36dp"
-                android:layout_height="36dp"
+                android:layout_width="34dp"
+                android:layout_height="34dp"
                 android:background="@drawable/widget_btn_ripple"
                 android:contentDescription="@string/widget_next_desc"
                 android:padding="5dp"
@@ -226,28 +191,28 @@
         </LinearLayout>
     </LinearLayout>
 
-    <!-- 左上角收藏胶囊（内移并扩大点击热区） -->
+    <!-- 左上角收藏图标（精巧缩边，不压封面主视觉） -->
     <ImageView
         android:id="@+id/widget_fav"
-        android:layout_width="36dp"
-        android:layout_height="36dp"
+        android:layout_width="32dp"
+        android:layout_height="32dp"
         android:layout_gravity="top|start"
-        android:layout_marginStart="9dp"
-        android:layout_marginTop="9dp"
+        android:layout_marginStart="8dp"
+        android:layout_marginTop="8dp"
         android:background="@drawable/widget_btn_ripple"
         android:contentDescription="@string/widget_fav_desc"
         android:padding="5dp"
         android:scaleType="fitCenter"
         android:src="@drawable/widget_ic_heart_outline" />
 
-    <!-- 右上角歌词切换胶囊（内移并扩大点击热区） -->
+    <!-- 右上角歌词切换图标（精巧缩边，不压封面主视觉） -->
     <ImageView
         android:id="@+id/widget_lyric_toggle"
-        android:layout_width="36dp"
-        android:layout_height="36dp"
+        android:layout_width="32dp"
+        android:layout_height="32dp"
         android:layout_gravity="top|end"
-        android:layout_marginTop="9dp"
-        android:layout_marginEnd="9dp"
+        android:layout_marginTop="8dp"
+        android:layout_marginEnd="8dp"
         android:background="@drawable/widget_btn_ripple"
         android:contentDescription="@string/widget_lyric_desc"
         android:padding="5dp"

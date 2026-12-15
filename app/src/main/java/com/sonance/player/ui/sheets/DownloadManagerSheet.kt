@@ -1,11 +1,14 @@
 package com.sonance.player.ui.sheets
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -30,6 +33,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -37,6 +41,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -45,8 +50,11 @@ import com.sonance.player.DownloadTaskStatus
 import com.sonance.player.SonanceViewModel
 import com.sonance.player.data.OnlineCover
 import com.sonance.player.data.OnlineDownloader
+import com.sonance.player.data.OnlineMode
 import com.sonance.player.data.Song
 import com.sonance.player.data.formatSize
+import com.sonance.player.data.lx.LxQuality
+import com.sonance.player.data.netease.NeteaseLevel
 import com.sonance.player.ui.components.CoverArt
 import com.sonance.player.ui.components.EmptyState
 import com.sonance.player.ui.icon.SonanceIcons
@@ -87,6 +95,7 @@ fun DownloadManagerSheet(
     }
 
     var tab by remember { mutableIntStateOf(if (activeTasks.isNotEmpty()) 0 else 1) }
+    var showQualityPicker by remember { mutableStateOf(false) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -175,7 +184,16 @@ fun DownloadManagerSheet(
                 }
             }
 
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(10.dp))
+
+            // 1.5) 下载音质快捷设置条（未单独设置时跟随播放音质）
+            DownloadQualityBar(
+                vm = vm,
+                expanded = showQualityPicker,
+                onToggleExpand = { showQualityPicker = !showQualityPicker }
+            )
+
+            Spacer(Modifier.height(12.dp))
 
             // 2) 极简双分段 Tab：正在下载 / 已下载
             Row(
@@ -524,6 +542,157 @@ private fun LocalDownloadedSongRow(song: Song, onClick: () -> Unit) {
             contentDescription = "播放",
             tint = skin.accent,
             modifier = Modifier.size(16.dp)
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DownloadQualityBar(
+    vm: SonanceViewModel,
+    expanded: Boolean,
+    onToggleExpand: () -> Unit
+) {
+    val skin = LocalSkin.current
+    val isLx = vm.onlineMode == OnlineMode.LX
+    val summary = if (isLx) {
+        if (vm.lxDownloadQuality.isBlank()) {
+            "跟随播放 (${LxQuality.byId(vm.lxQuality).badge})"
+        } else {
+            LxQuality.byId(vm.lxDownloadQuality).title
+        }
+    } else {
+        if (vm.onlineDownloadQuality.isBlank()) {
+            "跟随播放 (${vm.onlineQuality.label})"
+        } else {
+            NeteaseLevel.fromId(vm.onlineDownloadQuality).label
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(skin.surface2.copy(alpha = 0.56f))
+            .border(0.7.dp, skin.border.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onToggleExpand)
+                .padding(horizontal = 12.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = SonanceIcons.Download,
+                    contentDescription = null,
+                    tint = skin.accent,
+                    modifier = Modifier.size(15.dp)
+                )
+                Text(
+                    text = "下载音质",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = skin.text,
+                    fontWeight = FontWeight.Medium
+                )
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = summary,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = skin.accent,
+                    fontWeight = FontWeight.Medium
+                )
+                Icon(
+                    imageVector = SonanceIcons.ChevronDown,
+                    contentDescription = if (expanded) "收起" else "展开",
+                    tint = skin.textMuted,
+                    modifier = Modifier
+                        .size(14.dp)
+                        .graphicsLayer { rotationZ = if (expanded) 180f else 0f }
+                )
+            }
+        }
+
+        AnimatedVisibility(visible = expanded) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 12.dp, end = 12.dp, bottom = 10.dp)
+            ) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (isLx) {
+                        val followSelected = vm.lxDownloadQuality.isBlank()
+                        QualityOptionChip(
+                            label = "跟随播放 (${LxQuality.byId(vm.lxQuality).badge})",
+                            selected = followSelected,
+                            onClick = { vm.changeLxDownloadQuality(null) }
+                        )
+                        LxQuality.entries.forEach { q ->
+                            QualityOptionChip(
+                                label = q.title,
+                                selected = !followSelected && vm.lxDownloadQuality == q.id,
+                                onClick = { vm.changeLxDownloadQuality(q.id) }
+                            )
+                        }
+                    } else {
+                        val followSelected = vm.onlineDownloadQuality.isBlank()
+                        QualityOptionChip(
+                            label = "跟随播放 (${vm.onlineQuality.label})",
+                            selected = followSelected,
+                            onClick = { vm.changeOnlineDownloadQuality(null) }
+                        )
+                        NeteaseLevel.entries.forEach { level ->
+                            QualityOptionChip(
+                                label = if (level.needsVip) "${level.label} · VIP" else level.label,
+                                selected = !followSelected && vm.onlineDownloadQuality == level.apiValue,
+                                onClick = { vm.changeOnlineDownloadQuality(level) }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QualityOptionChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    val skin = LocalSkin.current
+    Box(
+        modifier = Modifier
+            .clip(CircleShape)
+            .background(if (selected) skin.accent.copy(alpha = 0.16f) else skin.surface)
+            .border(
+                0.8.dp,
+                if (selected) skin.accent else skin.border.copy(alpha = 0.7f),
+                CircleShape
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 5.dp)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = if (selected) skin.accent else skin.textDim,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            maxLines = 1
         )
     }
 }

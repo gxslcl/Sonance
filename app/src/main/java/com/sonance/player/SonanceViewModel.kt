@@ -43,6 +43,7 @@ import com.sonance.player.data.InkPaperTheme
 import com.sonance.player.data.LyricStyle
 import com.sonance.player.data.poeticTimeOfDayLabel
 import com.sonance.player.data.MotionFeel
+import com.sonance.player.data.PlayerCoverSize
 import com.sonance.player.data.PageTransitionStyle
 import com.sonance.player.data.InkSwitchMotion
 import com.sonance.player.data.PlayerLayoutStyle
@@ -475,6 +476,17 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
     var autoScanOnLaunch by mutableStateOf(prefs.autoScanOnLaunch)
         private set
 
+    var artistMatchingEnabled by mutableStateOf(prefs.artistMatchingEnabled)
+        private set
+
+    fun changeArtistMatching(enabled: Boolean) {
+        if (artistMatchingEnabled == enabled) return
+        artistMatchingEnabled = enabled
+        prefs.artistMatchingEnabled = enabled
+        artists = MediaRepository.groupArtists(songs, enabled)
+        showToast(if (enabled) "已开启多艺术家拆分与合并" else "已关闭多艺术家拆分")
+    }
+
     fun changeAutoScanOnLaunch(value: Boolean) {
         autoScanOnLaunch = value
         prefs.autoScanOnLaunch = value
@@ -681,7 +693,7 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
                 songs = filterHidden(remaining)
                 rebuildPinyinIndex(songs)
                 albums = MediaRepository.groupAlbums(songs)
-                artists = MediaRepository.groupArtists(songs)
+                artists = MediaRepository.groupArtists(songs, artistMatchingEnabled)
                 folders = MediaRepository.groupFolders(songs)
                 prefs.songsCacheJson = encodeSongsToJson(remaining)
                 lastScanOutcome = lastScanOutcome?.copy(songs = remaining)
@@ -782,7 +794,7 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
         songs = visible
         warmUpCovers()
         albums = MediaRepository.groupAlbums(visible)
-        artists = MediaRepository.groupArtists(visible)
+        artists = MediaRepository.groupArtists(visible, artistMatchingEnabled)
         folders = MediaRepository.groupFolders(visible)
         prefs.songsCacheJson = encodeSongsToJson(merged)
         prefs.lastScanAt = System.currentTimeMillis()
@@ -1097,8 +1109,12 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
     var neteaseAccount by mutableStateOf(NeteaseAuth.ensureLoaded(getApplication()))
         private set
 
-    /** 设置里的播放音质档位。下载跟随它 —— 定过的交互是「听什么存什么」 */
+    /** 设置里的播放音质档位。下载未单独设置时默认跟随它 */
     var onlineQuality by mutableStateOf(NeteaseLevel.fromId(prefs.onlineQuality))
+        private set
+
+    /** 独立下载音质（空串代表未单独设置，跟随播放音质 [onlineQuality]） */
+    var onlineDownloadQuality by mutableStateOf(prefs.onlineDownloadQuality)
         private set
 
     /** 当前这首在线歌**实际**拿到的音质（接口返回的 `level`，不是请求档）。 */
@@ -2043,7 +2059,7 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
         // 扫描会清掉封面缓存，这里重新预热一遍（见 warmUpCovers 的说明）
         warmUpCovers()
         albums = MediaRepository.groupAlbums(visible)
-        artists = MediaRepository.groupArtists(visible)
+        artists = MediaRepository.groupArtists(visible, artistMatchingEnabled)
         folders = MediaRepository.groupFolders(visible)
         lastScanOutcome = outcome
     }
@@ -2110,7 +2126,7 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
         // 只改内存里的曲库列表，文件一个都没动
         songs = songs.filter { it.id !in ids }
         albums = MediaRepository.groupAlbums(songs)
-        artists = MediaRepository.groupArtists(songs)
+        artists = MediaRepository.groupArtists(songs, artistMatchingEnabled)
         folders = MediaRepository.groupFolders(songs)
         prefs.songsCacheJson = encodeSongsToJson(songs)
 
@@ -2137,7 +2153,7 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
         // 只改内存里的曲库列表，文件一个都没动
         songs = songs.filter { it.id != song.id }
         albums = MediaRepository.groupAlbums(songs)
-        artists = MediaRepository.groupArtists(songs)
+        artists = MediaRepository.groupArtists(songs, artistMatchingEnabled)
         folders = MediaRepository.groupFolders(songs)
         prefs.songsCacheJson = encodeSongsToJson(songs)
         showToast("已从列表移除「${song.title}」（文件未删除）")
@@ -2302,7 +2318,7 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
             }
             songs = songs.filter { it.id !in ids }
             albums = MediaRepository.groupAlbums(songs)
-            artists = MediaRepository.groupArtists(songs)
+            artists = MediaRepository.groupArtists(songs, artistMatchingEnabled)
             folders = MediaRepository.groupFolders(songs)
             prefs.songsCacheJson = encodeSongsToJson(songs)
             player.removeSongIds(ids)
@@ -2357,7 +2373,7 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
         val removed = before - visible.size
         songs = visible
         albums = MediaRepository.groupAlbums(visible)
-        artists = MediaRepository.groupArtists(visible)
+        artists = MediaRepository.groupArtists(visible, artistMatchingEnabled)
         folders = MediaRepository.groupFolders(visible)
         prefs.songsCacheJson = encodeSongsToJson(visible)
         showToast(
@@ -2481,7 +2497,7 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
             sortKeys = sortKeys + keys
             songs = songs + visible
             albums = MediaRepository.groupAlbums(songs)
-            artists = MediaRepository.groupArtists(songs)
+            artists = MediaRepository.groupArtists(songs, artistMatchingEnabled)
             folders = MediaRepository.groupFolders(songs)
             prefs.songsCacheJson = encodeSongsToJson(songs)
             // 全量扫描的结果快照还在（去重面板拿它当数据源）：只补「库里没有的」，
@@ -2845,6 +2861,10 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
         }
         customPlayerBgEnabled = enabled
         prefs.customPlayerBgEnabled = enabled
+        if (enabled && playerBgFollowList) {
+            playerBgFollowList = false
+            prefs.playerBgFollowList = false
+        }
     }
 
     fun changeCustomPlayerBgBlur(blurDp: Int) {
@@ -2873,6 +2893,10 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
                 customPlayerBgAvailable = true
                 customPlayerBgEnabled = true
                 prefs.customPlayerBgEnabled = true
+                if (playerBgFollowList) {
+                    playerBgFollowList = false
+                    prefs.playerBgFollowList = false
+                }
                 val rev = System.currentTimeMillis()
                 customPlayerBgRev = rev
                 prefs.customPlayerBgRev = rev
@@ -2908,7 +2932,14 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var miniGlassStyle by mutableStateOf(GlassStyle.of(prefs.miniGlassStyle))
         private set
-    var miniGlassBlur by mutableIntStateOf(prefs.miniGlassBlurDp)
+    var miniGlassBlur by mutableIntStateOf(
+        prefs.miniGlassBlurDp.let { saved ->
+            val mat = com.sonance.player.ui.theme.MiniBackdropMaterial.fromId(prefs.miniBackdropMaterial)
+            if (saved == 0 && mat.isLiveBackdrop) {
+                if (mat == com.sonance.player.ui.theme.MiniBackdropMaterial.LIQUID_GLASS) 12 else 18
+            } else saved
+        }
+    )
         private set
     var miniGlassVisibility by mutableIntStateOf(prefs.miniGlassVisibility)
         private set
@@ -3103,6 +3134,47 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
     fun changeMiniShowTime(enabled: Boolean) {
         miniShowTime = enabled
         prefs.miniShowTime = enabled
+    }
+
+    /** 悬浮卡片丝绸声浪开关 */
+    var miniVisualizerEnabled by mutableStateOf(prefs.miniVisualizerEnabled)
+        private set
+
+    fun changeMiniVisualizerEnabled(enabled: Boolean) {
+        miniVisualizerEnabled = enabled
+        prefs.miniVisualizerEnabled = enabled
+    }
+
+    /** 悬浮卡片横向手势模式（横滑切歌+长按拖进度 / 横滑直接拖进度） */
+    var miniHorizontalGesture by mutableStateOf(
+        com.sonance.player.ui.theme.MiniHorizontalGesture.fromId(prefs.miniHorizontalGesture)
+    )
+        private set
+
+    fun changeMiniHorizontalGesture(value: com.sonance.player.ui.theme.MiniHorizontalGesture) {
+        miniHorizontalGesture = value
+        prefs.miniHorizontalGesture = value.id
+    }
+
+    /** 悬浮卡片实时透底材质（柔光玻璃 / 轻透磨砂 / 原有样式） */
+    var miniBackdropMaterial by mutableStateOf(
+        com.sonance.player.ui.theme.MiniBackdropMaterial.fromId(prefs.miniBackdropMaterial)
+    )
+        private set
+
+    fun changeMiniBackdropMaterial(value: com.sonance.player.ui.theme.MiniBackdropMaterial) {
+        miniBackdropMaterial = value
+        prefs.miniBackdropMaterial = value.id
+        // 切换到实时材质时自动切到推荐默认模糊度，避免原先 OFF 残留的 0dp 导致看不出模糊
+        when (value) {
+            com.sonance.player.ui.theme.MiniBackdropMaterial.LIQUID_GLASS -> {
+                if (miniGlassBlur == 0 || miniGlassBlur > 22) changeMiniGlassBlur(12)
+            }
+            com.sonance.player.ui.theme.MiniBackdropMaterial.FROSTED -> {
+                if (miniGlassBlur < 12) changeMiniGlassBlur(18)
+            }
+            com.sonance.player.ui.theme.MiniBackdropMaterial.OFF -> Unit
+        }
     }
 
     /** 悬浮卡片左右滑动切歌样式（整卡滑动 / 槽内滑动） */
@@ -3673,12 +3745,40 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
     var pageTransitionStyle by mutableStateOf(PageTransitionStyle.fromId(prefs.pageTransitionStyle))
         private set
 
+    var playerSharedBackdropFling by mutableStateOf(prefs.playerSharedBackdropFling)
+        private set
+
+    var listSwitchEffectEnabled by mutableStateOf(prefs.listSwitchEffectEnabled)
+        private set
+    var listSwitchFlipMs by mutableIntStateOf(prefs.listSwitchFlipMs)
+        private set
+    var listSwitchRippleMs by mutableIntStateOf(prefs.listSwitchRippleMs)
+        private set
+    var listSwitchRippleWidthDp by mutableIntStateOf(prefs.listSwitchRippleWidthDp)
+        private set
+    var listSwitchRippleAlphaPct by mutableIntStateOf(prefs.listSwitchRippleAlphaPct)
+        private set
+    var listSwitchRippleStyle by mutableStateOf(
+        com.sonance.player.ui.components.ListSwitchRippleStyle.fromId(prefs.listSwitchRippleStyle)
+    )
+        private set
+    var listSwitchRippleFadePct by mutableIntStateOf(prefs.listSwitchRippleFadePct)
+        private set
+
     /** 触控微弹反馈开关 */
     var touchSpringFeedback by mutableStateOf(prefs.touchSpringFeedback)
         private set
 
     /** 播放页封面圆角大小 (8~32dp) */
     var playerCoverCornerDp by mutableIntStateOf(prefs.playerCoverCornerDp)
+        private set
+
+    /** 经典播放页封面大小档位（小 / 中 / 大） */
+    var playerCoverSize by mutableStateOf(prefs.playerCoverSize)
+        private set
+
+    /** 播放页背景跟随列表（仅封面铺底主题专属；其它主题下强制关闭） */
+    var playerBgFollowList by mutableStateOf(if (skin.immersive) prefs.playerBgFollowList else false)
         private set
 
     /** 底部迷你播放条上滑跟手展开播放页 */
@@ -3700,6 +3800,62 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
         prefs.pageTransitionStyle = style.id
     }
 
+    fun changePlayerSharedBackdropFling(enabled: Boolean) {
+        playerSharedBackdropFling = enabled
+        prefs.playerSharedBackdropFling = enabled
+    }
+
+    fun changeListSwitchEffectEnabled(enabled: Boolean) {
+        listSwitchEffectEnabled = enabled
+        prefs.listSwitchEffectEnabled = enabled
+    }
+
+    fun changeListSwitchFlipMs(ms: Int) {
+        val v = ms.coerceIn(260, 1200)
+        listSwitchFlipMs = v
+        prefs.listSwitchFlipMs = v
+    }
+
+    fun changeListSwitchRippleMs(ms: Int) {
+        val v = ms.coerceIn(450, 1800)
+        listSwitchRippleMs = v
+        prefs.listSwitchRippleMs = v
+    }
+
+    fun changeListSwitchRippleWidthDp(dp: Int) {
+        val v = dp.coerceIn(24, 160)
+        listSwitchRippleWidthDp = v
+        prefs.listSwitchRippleWidthDp = v
+    }
+
+    fun changeListSwitchRippleAlphaPct(pct: Int) {
+        val v = pct.coerceIn(15, 100)
+        listSwitchRippleAlphaPct = v
+        prefs.listSwitchRippleAlphaPct = v
+    }
+
+    fun changeListSwitchRippleStyle(style: com.sonance.player.ui.components.ListSwitchRippleStyle) {
+        listSwitchRippleStyle = style
+        prefs.listSwitchRippleStyle = style.id
+    }
+
+    fun changeListSwitchRippleFadePct(pct: Int) {
+        val v = pct.coerceIn(20, 100)
+        listSwitchRippleFadePct = v
+        prefs.listSwitchRippleFadePct = v
+    }
+
+    fun resetListSwitchEffectDefaults() {
+        changeListSwitchFlipMs(Prefs.DEFAULT_LIST_SWITCH_FLIP_MS)
+        changeListSwitchRippleMs(Prefs.DEFAULT_LIST_SWITCH_RIPPLE_MS)
+        changeListSwitchRippleWidthDp(Prefs.DEFAULT_LIST_SWITCH_RIPPLE_WIDTH_DP)
+        changeListSwitchRippleAlphaPct(Prefs.DEFAULT_LIST_SWITCH_RIPPLE_ALPHA_PCT)
+        changeListSwitchRippleStyle(
+            com.sonance.player.ui.components.ListSwitchRippleStyle.fromId(Prefs.DEFAULT_LIST_SWITCH_RIPPLE_STYLE)
+        )
+        changeListSwitchRippleFadePct(Prefs.DEFAULT_LIST_SWITCH_RIPPLE_FADE_PCT)
+    }
+
     fun changeTouchSpringFeedback(enabled: Boolean) {
         touchSpringFeedback = enabled
         prefs.touchSpringFeedback = enabled
@@ -3709,6 +3865,25 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
         val clamped = dp.coerceIn(8, 32)
         playerCoverCornerDp = clamped
         prefs.playerCoverCornerDp = clamped
+    }
+
+    fun changePlayerCoverSize(size: PlayerCoverSize) {
+        playerCoverSize = size
+        prefs.playerCoverSize = size
+    }
+
+    fun changePlayerBgFollowList(enabled: Boolean) {
+        if (!skin.immersive) {
+            playerBgFollowList = false
+            prefs.playerBgFollowList = false
+            return
+        }
+        playerBgFollowList = enabled
+        prefs.playerBgFollowList = enabled
+        if (enabled && customPlayerBgEnabled) {
+            customPlayerBgEnabled = false
+            prefs.customPlayerBgEnabled = false
+        }
     }
 
     fun changeMiniSwipeUpToOpen(enabled: Boolean) {
@@ -4492,7 +4667,7 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         albums = MediaRepository.groupAlbums(songs)
-        artists = MediaRepository.groupArtists(songs)
+        artists = MediaRepository.groupArtists(songs, artistMatchingEnabled)
         folders = MediaRepository.groupFolders(songs)
         prefs.songsCacheJson = encodeSongsToJson(songs)
         // 封面缓存按「标题+歌手」做 key，改名后按新信息重新补（pinCoverUrl 按
@@ -4696,6 +4871,10 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
     private fun applySkin(value: Skin, announce: Boolean) {
         skin = value
         prefs.skinId = value.id
+        if (!value.immersive && (playerBgFollowList || prefs.playerBgFollowList)) {
+            playerBgFollowList = false
+            prefs.playerBgFollowList = false
+        }
         // 玻璃主题：颜色之外还要把三处玻璃铺开，并顺手把迷你播放条换成悬浮卡片
         // （贴底通栏没有"一块玻璃"的观感，配玻璃主题说不通）
         val bundledGlass = value.glass
@@ -4827,7 +5006,7 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
      *
      * 只在排序时算一次，不做成常驻状态 —— `sp.all` 是同步读，放进 Composition 会拖慢每一帧。
      */
-    private fun songStats() = SongStats(
+    internal fun songStats() = SongStats(
         playCounts = prefs.allPlayCounts(),
         recentOrder = prefs.recentOrderMap()
     )
@@ -5026,6 +5205,10 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
         private set
 
     var lxQuality by mutableStateOf(prefs.lxQuality)
+        private set
+
+    /** 洛雪模式独立下载音质（空串代表未单独设置，跟随播放音质 [lxQuality]） */
+    var lxDownloadQuality by mutableStateOf(prefs.lxDownloadQuality)
         private set
 
     var lxVisualStyle by mutableStateOf(prefs.lxVisualStyle)
@@ -5927,6 +6110,36 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
         if (onlineMusicEnabled) {
             loadLxHome(force = true)
         }
+    }
+
+    fun changeOnlineDownloadQuality(level: NeteaseLevel?) {
+        val raw = level?.apiValue.orEmpty()
+        onlineDownloadQuality = raw
+        prefs.onlineDownloadQuality = raw
+        NeteaseQuality.downloadOverride = level
+        NeteaseStream.clearDownloadCache()
+        showToast(
+            if (level == null) {
+                "下载音质：跟随播放音质（${onlineQuality.label}）"
+            } else {
+                "下载音质：${level.label}"
+            }
+        )
+    }
+
+    fun changeLxDownloadQuality(qualityId: String?) {
+        val raw = qualityId?.takeIf { it.isNotBlank() }?.let { LxQuality.byId(it).id }.orEmpty()
+        lxDownloadQuality = raw
+        prefs.lxDownloadQuality = raw
+        lxRepo.runtime.clearCaches()
+        showToast(
+            if (raw.isEmpty()) {
+                val cur = LxQuality.byId(lxQuality)
+                "下载音质：跟随播放音质（${cur.title}）"
+            } else {
+                "下载音质：${LxQuality.byId(raw).title}"
+            }
+        )
     }
 
     fun changeLxQuality(qualityId: String) {
@@ -6926,7 +7139,7 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
         if (localSong != null && songs.any { it.id == localSong.id }) {
             songs = songs.filterNot { it.id == localSong.id }
             albums = MediaRepository.groupAlbums(songs)
-            artists = MediaRepository.groupArtists(songs)
+            artists = MediaRepository.groupArtists(songs, artistMatchingEnabled)
             folders = MediaRepository.groupFolders(songs)
             prefs.songsCacheJson = encodeSongsToJson(songs)
             player.removeSongIds(setOf(localSong.id))
@@ -8090,7 +8303,33 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
 
     fun albumById(albumId: Long): Album? = albums.firstOrNull { it.albumId == albumId }
 
-    fun artistByName(name: String): Artist? = artists.firstOrNull { it.name == name }
+    fun artistByName(name: String): Artist? {
+        artists.firstOrNull { it.name == name }?.let { return it }
+        val norm = MediaRepository.normalizeArtistKey(name)
+        artists.firstOrNull { MediaRepository.normalizeArtistKey(it.name) == norm }?.let { return it }
+        if (artistMatchingEnabled) {
+            val parts = MediaRepository.splitArtistNames(name)
+            for (part in parts) {
+                val key = MediaRepository.normalizeArtistKey(part)
+                artists.firstOrNull { MediaRepository.normalizeArtistKey(it.name) == key }?.let { return it }
+            }
+        }
+        return null
+    }
+
+    /** 将歌曲原始艺术家字符串解析为当前曲库中存在的所有独立艺人详情名（供合唱曲目跳转选择）。 */
+    fun resolveArtistTargets(rawArtist: String): List<String> {
+        val exact = artists.firstOrNull { it.name == rawArtist }
+        if (exact != null) return listOf(exact.name)
+        val parts = if (artistMatchingEnabled) MediaRepository.splitArtistNames(rawArtist) else listOf(rawArtist)
+        val matched = LinkedHashSet<String>()
+        for (part in parts) {
+            val key = MediaRepository.normalizeArtistKey(part)
+            val hit = artists.firstOrNull { MediaRepository.normalizeArtistKey(it.name) == key }
+            if (hit != null) matched.add(hit.name)
+        }
+        return matched.toList()
+    }
 
     fun folderByPath(path: String): MusicFolder? = folders.firstOrNull { it.path == path }
 
@@ -9023,7 +9262,7 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
                         songs = updated
                         rebuildPinyinIndex(updated)
                         albums = MediaRepository.groupAlbums(updated)
-                        artists = MediaRepository.groupArtists(updated)
+                        artists = MediaRepository.groupArtists(updated, artistMatchingEnabled)
                         folders = MediaRepository.groupFolders(updated)
                     }
                 }
@@ -9050,7 +9289,32 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
     fun playFrom(list: List<Song>, song: Song) {
         personalFmActive = false
         val idx = list.indexOfFirst { it.id == song.id }.coerceAtLeast(0)
-        val on = player.state.value.shuffle
+        val curState = player.state.value
+        val qIds = curState.queueIds
+        val on = curState.shuffle
+        // 快路径：目标歌曲已在当前相同队列中时直接 seekToDefaultPosition（<1ms），
+        // 避免每次点歌在主线程重建 1000+ 首 MediaItem 与重跑 Binder IPC 造成切歌瞬间掉帧卡顿。
+        if (qIds.size == list.size && qIds.isNotEmpty()) {
+            if (!on) {
+                if (idx < qIds.size && qIds[idx] == song.id &&
+                    qIds.indices.all { qIds[it] == list[it].id }
+                ) {
+                    preShuffleOrder = null
+                    dispatchPlayAt(idx, toggleIfCurrent = false)
+                    return
+                }
+            } else {
+                val existingIdx = qIds.indexOf(song.id)
+                if (existingIdx >= 0) {
+                    val qSet = qIds.toHashSet()
+                    if (qSet.size == list.size && list.all { it.id in qSet }) {
+                        if (preShuffleOrder == null) preShuffleOrder = list
+                        dispatchPlayAt(existingIdx, toggleIfCurrent = false)
+                        return
+                    }
+                }
+            }
+        }
         val ordered = if (on) buildShuffledOrder(list, idx) else list
         preShuffleOrder = if (on) list else null
         player.play(ordered, idx)
@@ -9850,6 +10114,10 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
      * 避免 Kotlin 按源码顺序初始化时在 `init {}` 阶段踩到尚未赋值的 `by mutableStateOf` 委托导致 NPE。
      */
     init {
+        if (!skin.immersive && prefs.playerBgFollowList) {
+            playerBgFollowList = false
+            prefs.playerBgFollowList = false
+        }
         pushSkinToWidget()
         seedOnlineFavoriteSongs()
         registerUserPlaylistOnlineSongs()
@@ -9865,6 +10133,9 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
         applyPersistedPlayMode()
         // 网易云音质：把持久化的档位灌进数据层（账号在属性声明处直接读盘，见 neteaseAccount）
         NeteaseQuality.current = NeteaseLevel.fromId(prefs.onlineQuality)
+        NeteaseQuality.downloadOverride = prefs.onlineDownloadQuality
+            .takeIf { it.isNotBlank() }
+            ?.let { NeteaseLevel.fromId(it) }
         // 已登录用户首次升级到此版本时默认关闭「听 8 秒自动下载」，之后仍允许用户在设置中手动开启
         if (neteaseAccount != null && !prefs.loggedInAutoDownloadResetDone) {
             prefs.loggedInAutoDownloadResetDone = true
@@ -10028,7 +10299,7 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
                     }
                     songs = visible
                     albums = MediaRepository.groupAlbums(visible)
-                    artists = MediaRepository.groupArtists(visible)
+                    artists = MediaRepository.groupArtists(visible, artistMatchingEnabled)
                     folders = MediaRepository.groupFolders(visible)
                     scanState = ScanState.READY
                     // 曲库就位 → 提前把开头这些歌的封面解出来，

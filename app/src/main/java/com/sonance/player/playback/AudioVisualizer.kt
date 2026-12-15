@@ -1,5 +1,7 @@
 package com.sonance.player.playback
 
+import android.content.Context
+import android.media.AudioManager
 import android.os.SystemClock
 import android.util.Log
 import kotlin.math.PI
@@ -52,6 +54,13 @@ class AudioVisualizer(barCount: Int) {
      * 低于 0.3 时上升会肉眼可见地变钝（打击感丢失）。
      */
     var emaAlpha: Float = 0.55f
+
+    /**
+     * 输出延迟补偿（ms，0..2000）。
+     * 用于把“音频线程采集 PCM”回退到“扬声器 / 蓝牙 / USB DAC 实际出声”的时刻，解决律动柱与音乐节奏错位。
+     */
+    @Volatile
+    var targetLatencyMs: Long = OUTPUT_LATENCY_MS
 
     /**
      * 每根柱子自己的历史峰值，缓慢衰减。
@@ -195,7 +204,8 @@ class AudioVisualizer(barCount: Int) {
         val sr = PcmBus.sampleRate.coerceIn(8_000, 384_000)
         val lastWrite = PcmBus.lastWriteAtMs
         val elapsedSinceWriteMs = if (lastWrite > 0L) (now - lastWrite).coerceIn(0L, STALE_GRACE_MS) else 0L
-        val targetDelayMs = (OUTPUT_LATENCY_MS - elapsedSinceWriteMs).coerceAtLeast(0L)
+        val configuredLatency = targetLatencyMs.coerceIn(0L, MAX_LATENCY_MS)
+        val targetDelayMs = (configuredLatency - elapsedSinceWriteMs).coerceAtLeast(0L)
         val delaySamples = ((sr.toLong() * targetDelayMs) / 1000L).toInt()
 
         if (seen == lastSeenBuffers) {
@@ -446,6 +456,9 @@ class AudioVisualizer(barCount: Int) {
         /** AudioTrack 流水线从解码器输出到扬声器出声的典型延迟补偿 */
         private const val OUTPUT_LATENCY_MS = 200L
 
+        /** 律动同步延迟补偿最大上限（ms） */
+        private const val MAX_LATENCY_MS = 2000L
+
         /** 蓝牙 A2DP / 大缓冲突发解码时的保活容限，避免播放中误切回退动画 */
         private const val STALE_GRACE_MS = 900L
 
@@ -487,5 +500,52 @@ class AudioVisualizer(barCount: Int) {
 
         /** 律动幅度上限（Prefs 里限制在 0.5..1.0，这里只是兜底） */
         private const val MAX_LEVEL = 1.5f
+    }
+}
+
+/**
+ * 根据当前音频输出路径与系统 AudioFlinger 输出延迟估算律动柱补偿（ms）。
+ * 用于「自动匹配」模式：蓝牙 A2DP / USB DAC / 有线耳机 / 扬声器各自匹配对应延迟，并按 0.1s 步幅对齐。
+ */
+object OutputLatencyEstimator {
+    data class Estimate(val delayMs: Long, val routeLabel: String)
+
+    @Volatile
+    private var outputLatencyMethodResolved = false
+    private var outputLatencyMethod: java.lang.reflect.Method? = null
+
+    private fun querySystemLatencyMs(am: AudioManager?): Long? {
+        if (am == null) return null
+        if (!outputLatencyMethodResolved) {
+            outputLatencyMethodResolved = true
+            outputLatencyMethod = runCatching {
+                AudioManager::class.java.getMethod("getOutputLatency", Int::class.javaPrimitiveType)
+            }.getOrNull()
+        }
+        val m = outputLatencyMethod ?: return null
+        return runCatching {
+            val v = (m.invoke(am, AudioManager.STREAM_MUSIC) as? Int)?.toLong() ?: return@runCatching null
+            if (v in 1L..2000L) v else null
+        }.getOrNull()
+    }
+
+    fun estimate(context: Context): Estimate {
+        val route = OutputAudioRouter.detectCurrentRoute(context)
+        val am = context.getSystemService(AudioManager::class.java)
+        val sysLatency = querySystemLatencyMs(am)
+        val rawMs = when (route) {
+            AudioOutputRoute.USB_DAC -> {
+                if (com.sonance.player.playback.uac.UsbDacController.isStreamRunning()) {
+                    220L
+                } else {
+                    sysLatency ?: 220L
+                }
+            }
+            AudioOutputRoute.BLUETOOTH -> sysLatency ?: 380L
+            AudioOutputRoute.WIRED_HEADPHONE -> sysLatency ?: 120L
+            AudioOutputRoute.PHONE_SPEAKER, AudioOutputRoute.TABLET_SPEAKER -> sysLatency ?: 160L
+        }.coerceIn(0L, 2000L)
+        val snapped = ((rawMs + 50L) / 100L) * 100L
+        return Estimate(delayMs = snapped.coerceIn(0L, 2000L), routeLabel = route.label)
     }
 }

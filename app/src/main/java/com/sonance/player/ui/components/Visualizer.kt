@@ -61,8 +61,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asAndroidPath
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.lifecycle.Lifecycle
@@ -82,6 +84,7 @@ import com.sonance.player.data.Prefs
 import com.sonance.player.data.Song
 import com.sonance.player.data.formatDuration
 import com.sonance.player.playback.AudioVisualizer
+import com.sonance.player.playback.OutputLatencyEstimator
 import com.sonance.player.playback.PcmBus
 import com.sonance.player.ui.icon.SonanceIcons
 import com.sonance.player.ui.theme.GlassStyle
@@ -157,7 +160,9 @@ fun VisualizerOverlay(
     /** 律动柱页自己的「隐藏状态栏」开关（**只作用于本页**） */
     hideStatusBar: Boolean = false,
     onHideStatusBarChange: (Boolean) -> Unit = {},
-    positionMsProvider: (() -> Long)? = null
+    positionMsProvider: (() -> Long)? = null,
+    sharedBackdrop: Boolean = false,
+    layerOffsetProvider: () -> Float = { 0f }
 ) {
     val skin = LocalSkin.current
 
@@ -254,6 +259,19 @@ fun VisualizerOverlay(
     var peakHoldTicks by remember { mutableStateOf(prefs.vizPeakHoldTicks) }
     var showPeak by remember { mutableStateOf(prefs.vizShowPeak) }
     var emaAlpha by remember { mutableStateOf(prefs.vizEmaAlpha) }
+    var latencyAutoSync by remember { mutableStateOf(prefs.vizLatencyAutoSync) }
+    var manualLatencyMs by remember { mutableLongStateOf(prefs.vizLatencyMs) }
+    var autoLatencyEstimate by remember { mutableStateOf(OutputLatencyEstimator.Estimate(200L, "")) }
+    LaunchedEffect(latencyAutoSync, isPlaying) {
+        if (!latencyAutoSync) return@LaunchedEffect
+        while (true) {
+            autoLatencyEstimate = withContext(Dispatchers.Default) {
+                OutputLatencyEstimator.estimate(context)
+            }
+            kotlinx.coroutines.delay(2500L)
+        }
+    }
+    val effectiveLatencyMs = if (latencyAutoSync) autoLatencyEstimate.delayMs else manualLatencyMs
 
     // 选定配色；「跟随皮肤」时用皮肤强调色
     val vizColor = VizColor.entries.getOrNull(colorIndex) ?: VizColor.SKIN
@@ -291,9 +309,12 @@ fun VisualizerOverlay(
     Box(
         modifier
             .fillMaxSize()
-            .background(Brush.verticalGradient(listOf(effectiveSkin.bg, effectiveSkin.surface, effectiveSkin.bg)))
+            .then(
+                if (sharedBackdrop && inkPalette == null) Modifier
+                else Modifier.background(Brush.verticalGradient(listOf(effectiveSkin.bg, effectiveSkin.surface, effectiveSkin.bg)))
+            )
     ) {
-        // ===== 背景层：水墨声韵走活纸宣纸画卷 + 偶发飞鸟/流星彩蛋；其余走玻璃背景 =====
+        // ===== 背景层：水墨声韵走活纸宣纸画卷 + 偶发飞鸟/流星彩蛋；其余走玻璃背景（共用背景模式下跳过，避免切页拼缝）=====
         if (inkPalette != null) {
             InkShellBackdrop(
                 isNight = inkPalette.isNight,
@@ -306,7 +327,7 @@ fun VisualizerOverlay(
                 accentColor = inkPalette.accentLine,
                 modifier = Modifier.matchParentSize()
             )
-        } else {
+        } else if (!sharedBackdrop) {
             GlassBackdrop(
                 art = art,
                 style = glassStyle,
@@ -335,30 +356,40 @@ fun VisualizerOverlay(
             peakHoldTicks = peakHoldTicks,
             showPeak = showPeak,
             emaAlpha = emaAlpha,
+            targetLatencyMs = effectiveLatencyMs,
             color = inkPalette?.accentLine ?: barColor,
             colorDim = inkPalette?.washMid ?: barColorDim,
             inkPalette = inkPalette,
-            modifier = Modifier.fillMaxSize()
-        )
-
-        // ===== 底部压暗（水墨模式用极轻纸色托底，保留远山层次）=====
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .height(if (inkPalette != null) 210.dp else 300.dp)
-                .align(Alignment.BottomCenter)
-                .background(
-                    Brush.verticalGradient(
-                        if (inkPalette != null) {
-                            listOf(Color.Transparent, inkPalette.paperBottom.copy(alpha = 0.62f), inkPalette.paperBottom.copy(alpha = 0.92f))
-                        } else {
-                            listOf(Color.Transparent, effectiveSkin.bg.copy(alpha = 0.55f), effectiveSkin.bg)
-                        }
-                    )
+            modifier = Modifier
+                .fillMaxSize()
+                .layerFling(
+                    offsetProvider = layerOffsetProvider,
+                    extraShiftDp = 46.dp,
+                    scaleDrop = 0.10f,
+                    fadeSpeed = 1.35f
                 )
         )
+
+        // ===== 底部压暗（水墨模式用极轻纸色托底，保留远山层次；共用背景模式下跳过实底避免竖向拼缝）=====
+        if (inkPalette != null || !sharedBackdrop) {
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(if (inkPalette != null) 210.dp else 300.dp)
+                    .align(Alignment.BottomCenter)
+                    .background(
+                        Brush.verticalGradient(
+                            if (inkPalette != null) {
+                                listOf(Color.Transparent, inkPalette.paperBottom.copy(alpha = 0.62f), inkPalette.paperBottom.copy(alpha = 0.92f))
+                            } else {
+                                listOf(Color.Transparent, effectiveSkin.bg.copy(alpha = 0.55f), effectiveSkin.bg)
+                            }
+                        )
+                    )
+            )
+        }
         // ===== 顶部压暗 =====
-        if (inkPalette == null) {
+        if (inkPalette == null && !sharedBackdrop) {
             Box(
                 Modifier
                     .fillMaxWidth()
@@ -378,7 +409,13 @@ fun VisualizerOverlay(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .statusBarsPadding()
-                    .padding(top = 52.dp, start = 16.dp, end = 16.dp),
+                    .padding(top = 52.dp, start = 16.dp, end = 16.dp)
+                    .layerFling(
+                        offsetProvider = layerOffsetProvider,
+                        extraShiftDp = 36.dp,
+                        liftDp = 8.dp,
+                        fadeSpeed = 1.45f
+                    ),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
@@ -442,6 +479,12 @@ fun VisualizerOverlay(
             modifier = Modifier
                 .align(Alignment.TopEnd)
                 .statusBarsPadding()
+                .layerFling(
+                    offsetProvider = layerOffsetProvider,
+                    extraShiftDp = 26.dp,
+                    liftDp = 12.dp,
+                    fadeSpeed = 1.45f
+                )
                 .graphicsLayer { alpha = if (chromeDimmed) 0.15f else 1f }
                 .padding(horizontal = 8.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -481,7 +524,13 @@ fun VisualizerOverlay(
                     // 太大反而会把律动柱主体压掉一块。
                     fontSizeSp = (prefs.lyricsFontSizeSp - 5).coerceIn(11, 24),
                     positionMsProvider = positionMsProvider,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .layerFling(
+                            offsetProvider = layerOffsetProvider,
+                            extraShiftDp = 76.dp,
+                            fadeSpeed = 1.50f
+                        )
                 )
             }
             Text(
@@ -491,11 +540,21 @@ fun VisualizerOverlay(
                 color = effectiveSkin.text,
                 textAlign = TextAlign.Center,
                 maxLines = 2,
-                overflow = TextOverflow.Ellipsis
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.layerFling(
+                    offsetProvider = layerOffsetProvider,
+                    extraShiftDp = 96.dp,
+                    fadeSpeed = 1.50f
+                )
             )
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.layerFling(
+                    offsetProvider = layerOffsetProvider,
+                    extraShiftDp = 114.dp,
+                    fadeSpeed = 1.50f
+                )
             ) {
                 Box(Modifier.size(4.dp).background(effectiveSkin.accent, CircleShape))
                 Text(
@@ -514,23 +573,50 @@ fun VisualizerOverlay(
                     color = effectiveSkin.textMuted,
                     textAlign = TextAlign.Center,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.layerFling(
+                        offsetProvider = layerOffsetProvider,
+                        extraShiftDp = 128.dp,
+                        fadeSpeed = 1.55f
+                    )
                 )
             }
             Spacer(Modifier.height(12.dp))
-            VisualizerProgressRow(
-                positionMsProvider = positionMsProvider ?: { positionMs },
-                durationMs = durationMs
-            )
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .layerFling(
+                        offsetProvider = layerOffsetProvider,
+                        extraShiftDp = 152.dp,
+                        scaleDrop = 0.06f,
+                        fadeSpeed = 1.55f
+                    )
+            ) {
+                VisualizerProgressRow(
+                    positionMsProvider = positionMsProvider ?: { positionMs },
+                    durationMs = durationMs
+                )
+            }
             if (showControls) {
                 Spacer(Modifier.height(10.dp))
-                LyricsPlayBar(
-                    isPlaying = controlsPlaying,
-                    onPrev = onPrev,
-                    onPlayPause = onPlayPause,
-                    onNext = onNext,
-                    skin = effectiveSkin
-                )
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .layerFling(
+                            offsetProvider = layerOffsetProvider,
+                            extraShiftDp = 188.dp,
+                            fadeSpeed = 1.65f
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    LyricsPlayBar(
+                        isPlaying = controlsPlaying,
+                        onPrev = onPrev,
+                        onPlayPause = onPlayPause,
+                        onNext = onNext,
+                        skin = effectiveSkin
+                    )
+                }
             }
         }
 
@@ -613,6 +699,25 @@ fun VisualizerOverlay(
                     emaAlpha = it
                     prefs.vizEmaAlpha = it
                 },
+                latencyAutoSync = latencyAutoSync,
+                latencyMs = effectiveLatencyMs,
+                autoRouteLabel = autoLatencyEstimate.routeLabel,
+                onToggleLatencyAutoSync = { enabled ->
+                    latencyAutoSync = enabled
+                    prefs.vizLatencyAutoSync = enabled
+                    if (!enabled) {
+                        manualLatencyMs = effectiveLatencyMs
+                        prefs.vizLatencyMs = effectiveLatencyMs
+                    }
+                },
+                onStepLatency = { dir ->
+                    val next = (effectiveLatencyMs + dir * Prefs.VIZ_LATENCY_STEP_MS)
+                        .coerceIn(0L, Prefs.MAX_VIZ_LATENCY_MS)
+                    latencyAutoSync = false
+                    prefs.vizLatencyAutoSync = false
+                    manualLatencyMs = next
+                    prefs.vizLatencyMs = next
+                },
                 glassStyle = glassStyle,
                 glassBlur = glassBlur,
                 glassVisibility = glassVisibility,
@@ -649,6 +754,10 @@ fun VisualizerOverlay(
                     prefs.vizShowPeak = true
                     emaAlpha = 0.56f
                     prefs.vizEmaAlpha = 0.56f
+                    latencyAutoSync = true
+                    prefs.vizLatencyAutoSync = true
+                    manualLatencyMs = 200L
+                    prefs.vizLatencyMs = 200L
                     applyGlass(GlassStyle.LIQUID)
                     glassBlur = 48
                     prefs.vizGlassBlurDp = 48
@@ -713,6 +822,20 @@ fun PanelVisualizer(
     val peakHoldTicks = remember { prefs.vizPeakHoldTicks }
     val showPeak = remember { prefs.vizShowPeak }
     val emaAlpha = remember { prefs.vizEmaAlpha }
+    val panelContext = LocalContext.current
+    val latencyAutoSync = remember { prefs.vizLatencyAutoSync }
+    val manualLatencyMs = remember { prefs.vizLatencyMs }
+    var autoLatencyMs by remember { mutableLongStateOf(manualLatencyMs) }
+    LaunchedEffect(latencyAutoSync, isPlaying) {
+        if (!latencyAutoSync) return@LaunchedEffect
+        while (true) {
+            autoLatencyMs = withContext(Dispatchers.Default) {
+                OutputLatencyEstimator.estimate(panelContext).delayMs
+            }
+            kotlinx.coroutines.delay(2500L)
+        }
+    }
+    val effectiveLatencyMs = if (latencyAutoSync) autoLatencyMs else manualLatencyMs
 
     val vizColor = VizColor.entries.getOrNull(colorIndex) ?: VizColor.SKIN
     val barColor = if (vizColor.isSkin) skin.accent else Color(vizColor.main)
@@ -774,6 +897,7 @@ fun PanelVisualizer(
             peakHoldTicks = peakHoldTicks,
             showPeak = showPeak,
             emaAlpha = emaAlpha,
+            targetLatencyMs = effectiveLatencyMs,
             color = barColor,
             colorDim = barColorDim,
             modifier = Modifier.fillMaxSize()
@@ -835,6 +959,8 @@ private fun VisualizerCanvas(
     showPeak: Boolean,
     /** EMA 平滑系数 */
     emaAlpha: Float,
+    /** 输出延迟补偿（ms） */
+    targetLatencyMs: Long = 200L,
     color: Color,
     colorDim: Color,
     inkPalette: InkPoemPalette? = null,
@@ -874,6 +1000,7 @@ private fun VisualizerCanvas(
         physics.peakHoldTicks = peakHoldTicks
         physics.peakEnabled = showPeak
         viz.emaAlpha = emaAlpha
+        viz.targetLatencyMs = targetLatencyMs
     }
 
     /** 物理的输入：目标高度。live 时是 FFT 结果，否则是程序化回退动画 */
@@ -1036,45 +1163,97 @@ private fun VisualizerCanvas(
             val h = size.height
             val n = viz.bars
 
-            // ---- 几何：只在尺寸/柱数变化时算一次 ----
+            // 几何参数：区分直立柱底部基准线与镜像柱中心对称黄金线
             val slot = w / n
-            // 宽度由设置决定；上限放宽到 20dp，否则柱数少的时候"拉满"也还是细的
             val barW = (slot * barWidthRatio).coerceIn(1f, 20.dp.toPx())
             val gap = slot - barW
+            val capR = (barW * 0.46f).coerceIn(1.dp.toPx(), barW * 0.5f)
+            val glowPad = (barW * 0.18f).coerceIn(0.6.dp.toPx(), 2.dp.toPx())
 
             val base = h * 0.78f
-            val maxH = h * 0.70f
-            val mirrorCy = h * 0.45f
-            val mirrorHalf = h * 0.32f
-            val mirrorPad = 2.dp.toPx()
-            val reflectPad = 1.dp.toPx()
+            val maxH = h * 0.68f
+            val mirrorCy = h * 0.48f
+            val mirrorUpMax = h * 0.35f
+            val mirrorDownMax = h * 0.30f
+            val mirrorHalfGap = 1.2.dp.toPx()
+            val reflectPad = 2.dp.toPx()
 
-            // ---- 画笔：缓存，不每帧新建 ----
+            // ---- 精工光感画笔：缓存，绘制期零分配 ----
+            val highlightTop = lerp(color, Color.White, 0.34f)
             val upBrush = Brush.verticalGradient(
-                colors = listOf(colorDim, color),
+                0.00f to highlightTop.copy(alpha = 0.98f),
+                0.35f to color.copy(alpha = 0.94f),
+                1.00f to colorDim.copy(alpha = 0.78f),
                 startY = base - maxH,
                 endY = base
             )
-            val downBrush = Brush.verticalGradient(
-                colors = listOf(color, colorDim.copy(alpha = 0.25f)),
-                startY = base + mirrorPad,
-                endY = base + mirrorPad + maxH * 0.6f
+            val barGlowBrush = Brush.verticalGradient(
+                0.00f to highlightTop.copy(alpha = 0.16f),
+                0.60f to color.copy(alpha = 0.08f),
+                1.00f to Color.Transparent,
+                startY = base - maxH,
+                endY = base
             )
             val reflectBrush = Brush.verticalGradient(
-                colors = listOf(color.copy(alpha = 0.18f), Color.Transparent),
+                0.00f to color.copy(alpha = 0.24f),
+                0.55f to colorDim.copy(alpha = 0.09f),
+                1.00f to Color.Transparent,
                 startY = base + reflectPad,
-                endY = base + maxH * 0.55f
+                endY = base + reflectPad + maxH * 0.46f
             )
 
-            // ---- 合批用的 Path：所有柱子拼成 2~3 个 Path，每帧只 2~3 次 drawPath ----
-            val barPath = Path()
-            val mirrorDownPath = Path()
-            val reflectPath = Path()
+            // 镜像柱上下双对称画笔：以 mirrorCy 为轴，上翼清亮透彻，下翼柔和镜面渐隐
+            val mirrorUpBrush = Brush.verticalGradient(
+                0.00f to highlightTop.copy(alpha = 0.98f),
+                0.42f to color.copy(alpha = 0.94f),
+                1.00f to lerp(color, colorDim, 0.35f).copy(alpha = 0.84f),
+                startY = mirrorCy - mirrorHalfGap - mirrorUpMax,
+                endY = mirrorCy - mirrorHalfGap
+            )
+            val mirrorUpGlowBrush = Brush.verticalGradient(
+                0.00f to highlightTop.copy(alpha = 0.14f),
+                1.00f to color.copy(alpha = 0.04f),
+                startY = mirrorCy - mirrorHalfGap - mirrorUpMax,
+                endY = mirrorCy - mirrorHalfGap
+            )
+            val mirrorDownBrush = Brush.verticalGradient(
+                0.00f to color.copy(alpha = 0.72f),
+                0.45f to colorDim.copy(alpha = 0.38f),
+                1.00f to colorDim.copy(alpha = 0.10f),
+                startY = mirrorCy + mirrorHalfGap,
+                endY = mirrorCy + mirrorHalfGap + mirrorDownMax
+            )
 
-            // 峰值条：一个合批 Path + 一把实心笔 + 厚度（都在这里分配一次）
+            // 两端渐隐水平精密发丝基准线
+            val axisFadeStops = arrayOf(
+                0.00f to Color.Transparent,
+                0.16f to color.copy(alpha = 0.24f),
+                0.50f to highlightTop.copy(alpha = 0.34f),
+                0.84f to color.copy(alpha = 0.24f),
+                1.00f to Color.Transparent
+            )
+            val baseAxisBrush = Brush.horizontalGradient(*axisFadeStops)
+            val baseAxisStroke = 0.85.dp.toPx()
+
+            // ---- 零分配合批 Path：全部用原生 Android Path.addRoundRect 构筑圆顶微胶囊 ----
+            val barPath = Path()
+            val barAndroidPath = barPath.asAndroidPath()
+            val barGlowPath = Path()
+            val barGlowAndroidPath = barGlowPath.asAndroidPath()
+            val mirrorDownPath = Path()
+            val mirrorDownAndroidPath = mirrorDownPath.asAndroidPath()
+            val reflectPath = Path()
+            val reflectAndroidPath = reflectPath.asAndroidPath()
+
+            // 精致悬浮峰值微胶囊
             val peakPath = Path()
-            val peakBrush = SolidColor(color.copy(alpha = 0.9f))
-            val peakH = 2.5.dp.toPx()
+            val peakAndroidPath = peakPath.asAndroidPath()
+            val mirrorLowPeakPath = Path()
+            val mirrorLowPeakAndroidPath = mirrorLowPeakPath.asAndroidPath()
+            val peakBrush = SolidColor(highlightTop.copy(alpha = 0.92f))
+            val mirrorLowPeakBrush = SolidColor(color.copy(alpha = 0.42f))
+            val peakH = 2.1.dp.toPx()
+            val peakRx = peakH * 0.5f
 
             // ---- 波形用的 Path / Stroke：复用 ----
             val waveCy = h * 0.5f
@@ -1164,53 +1343,133 @@ private fun VisualizerCanvas(
                     else -> {
                         val isMirror = style == VizStyle.MIRROR
                         barPath.reset()
+                        barGlowPath.reset()
                         mirrorDownPath.reset()
                         reflectPath.reset()
 
                         var i = 0
                         while (i < n) {
-                            // 目标值（真实频谱 / 回退动画）已经在帧回调里被物理消化成 pos[]，
-                            // 这里直接读 —— 绘制阶段保持纯读、零计算
                             val amp = display[i]
-
-                            val bh = (maxH * amp).coerceAtLeast(1.5f)
                             val x = i * slot + gap / 2f
                             val xr = x + barW
 
                             if (isMirror) {
-                                barPath.addRect(Rect(x, base - bh, xr, base))
-                                val dh = bh * 0.58f
-                                mirrorDownPath.addRect(Rect(x, base + mirrorPad, xr, base + mirrorPad + dh))
+                                val upBh = (mirrorUpMax * amp).coerceAtLeast(1.8f)
+                                val downBh = (mirrorDownMax * amp).coerceAtLeast(1.6f)
+                                val topAnchor = mirrorCy - mirrorHalfGap
+                                val botAnchor = mirrorCy + mirrorHalfGap
+                                val rx = minOf(capR, upBh * 0.48f)
+                                val drx = minOf(capR, downBh * 0.48f)
+
+                                barAndroidPath.addRoundRect(
+                                    x, topAnchor - upBh, xr, topAnchor,
+                                    rx, rx,
+                                    android.graphics.Path.Direction.CW
+                                )
+                                if (amp > 0.14f) {
+                                    barGlowAndroidPath.addRoundRect(
+                                        x - glowPad, topAnchor - upBh - glowPad * 0.6f,
+                                        xr + glowPad, topAnchor,
+                                        rx + glowPad, rx + glowPad,
+                                        android.graphics.Path.Direction.CW
+                                    )
+                                }
+                                mirrorDownAndroidPath.addRoundRect(
+                                    x, botAnchor, xr, botAnchor + downBh,
+                                    drx, drx,
+                                    android.graphics.Path.Direction.CW
+                                )
                             } else {
-                                barPath.addRect(Rect(x, base - bh, xr, base))
+                                val bh = (maxH * amp).coerceAtLeast(1.8f)
+                                val rx = minOf(capR, bh * 0.48f)
+                                barAndroidPath.addRoundRect(
+                                    x, base - bh, xr, base,
+                                    rx, rx,
+                                    android.graphics.Path.Direction.CW
+                                )
+                                if (amp > 0.14f) {
+                                    barGlowAndroidPath.addRoundRect(
+                                        x - glowPad, base - bh - glowPad * 0.6f,
+                                        xr + glowPad, base,
+                                        rx + glowPad, rx + glowPad,
+                                        android.graphics.Path.Direction.CW
+                                    )
+                                }
                                 if (mirror && bh > 4f) {
-                                    val rh = (bh * 0.55f).coerceAtMost(maxH * 0.45f)
-                                    reflectPath.addRect(Rect(x, base + reflectPad, xr, base + reflectPad + rh))
+                                    val rh = (bh * 0.46f).coerceAtMost(maxH * 0.42f)
+                                    val rrx = minOf(capR * 0.78f, rh * 0.46f)
+                                    reflectAndroidPath.addRoundRect(
+                                        x, base + reflectPad, xr, base + reflectPad + rh,
+                                        rrx, rrx,
+                                        android.graphics.Path.Direction.CW
+                                    )
                                 }
                             }
                             i++
                         }
 
-                        // 3 次 drawPath 取代原来的 96 次 drawRoundRect
-                        drawPath(barPath, upBrush)
-                        if (isMirror) drawPath(mirrorDownPath, downBrush)
-                        else if (mirror) drawPath(reflectPath, reflectBrush)
+                        if (isMirror) {
+                            drawPath(barGlowPath, mirrorUpGlowBrush)
+                            drawPath(barPath, mirrorUpBrush)
+                            drawPath(mirrorDownPath, mirrorDownBrush)
+                            drawLine(
+                                brush = baseAxisBrush,
+                                start = Offset(0f, mirrorCy),
+                                end = Offset(w, mirrorCy),
+                                strokeWidth = baseAxisStroke
+                            )
+                        } else {
+                            if (mirror) drawPath(reflectPath, reflectBrush)
+                            drawPath(barGlowPath, barGlowBrush)
+                            drawPath(barPath, upBrush)
+                            drawLine(
+                                brush = baseAxisBrush,
+                                start = Offset(0f, base),
+                                end = Offset(w, base),
+                                strokeWidth = baseAxisStroke
+                            )
+                        }
 
-                        // ★ 峰值条：和柱子一样合批成一个 Path，一次 drawPath。
-                        // 位置来自 VizPhysics.peak —— 它会在顶部悬停一小会儿再加速落下。
+                        // ★ 精细悬浮峰值微胶囊（全圆角微粒，镜像模式下同步呈现上下微光对称）
                         if (peakPos != null) {
                             peakPath.reset()
+                            if (isMirror) mirrorLowPeakPath.reset()
                             var k = 0
                             while (k < n) {
-                                val ph = maxH * peakPos[k]
-                                // 太矮的不画，免得在底部堆一层糊在一起的小方块
-                                if (ph > peakH * 2f) {
-                                    val x = k * slot + gap / 2f
-                                    peakPath.addRect(Rect(x, base - ph - peakH, x + barW, base - ph))
+                                val pVal = peakPos[k]
+                                val x = k * slot + gap / 2f
+                                if (isMirror) {
+                                    val phUp = mirrorUpMax * pVal
+                                    if (phUp > peakH * 2.2f) {
+                                        val topY = mirrorCy - mirrorHalfGap - phUp - peakH - 1.5f
+                                        peakAndroidPath.addRoundRect(
+                                            x, topY, x + barW, topY + peakH,
+                                            peakRx, peakRx,
+                                            android.graphics.Path.Direction.CW
+                                        )
+                                        val phDown = mirrorDownMax * pVal
+                                        val botY = mirrorCy + mirrorHalfGap + phDown + 1.5f
+                                        mirrorLowPeakAndroidPath.addRoundRect(
+                                            x, botY, x + barW, botY + peakH,
+                                            peakRx, peakRx,
+                                            android.graphics.Path.Direction.CW
+                                        )
+                                    }
+                                } else {
+                                    val ph = maxH * pVal
+                                    if (ph > peakH * 2.2f) {
+                                        val topY = base - ph - peakH - 1.5f
+                                        peakAndroidPath.addRoundRect(
+                                            x, topY, x + barW, topY + peakH,
+                                            peakRx, peakRx,
+                                            android.graphics.Path.Direction.CW
+                                        )
+                                    }
                                 }
                                 k++
                             }
                             drawPath(peakPath, peakBrush)
+                            if (isMirror) drawPath(mirrorLowPeakPath, mirrorLowPeakBrush)
                         }
                     }
                 }
@@ -1524,6 +1783,11 @@ private fun VizSettingsPanel(
     onPeakHoldTicks: (Int) -> Unit,
     onShowPeak: (Boolean) -> Unit,
     onEmaAlpha: (Float) -> Unit,
+    latencyAutoSync: Boolean,
+    latencyMs: Long,
+    autoRouteLabel: String,
+    onToggleLatencyAutoSync: (Boolean) -> Unit,
+    onStepLatency: (Int) -> Unit,
     // ---- 背景玻璃（与歌词页同一套控件，各存一份设置）----
     glassStyle: GlassStyle,
     glassBlur: Int,
@@ -1600,21 +1864,49 @@ private fun VizSettingsPanel(
                         val n = barCount.coerceIn(16, 48)
                         val gap = w / n
                         val bw = (gap * barWidth.coerceIn(0.35f, 0.9f)).coerceAtLeast(2.dp.toPx())
+                        val isMir = style == VizStyle.MIRROR
+                        val axisY = if (isMir) h * 0.50f else h * 0.86f
                         for (i in 0 until n) {
                             val u = i.toFloat() / (n - 1)
                             val env = kotlin.math.sin(u * kotlin.math.PI.toFloat()).coerceAtLeast(0f)
                             val amp = (0.25f + 0.75f * (0.5f + 0.5f * kotlin.math.sin(t * 2.8f + i * 0.45f) * kotlin.math.cos(t * 1.4f - i * 0.22f))) * env * sensitivity
-                            val bh = (amp * h * 0.85f).coerceAtLeast(3.dp.toPx())
                             val x = i * gap + (gap - bw) * 0.5f
-                            val topY = if (style == VizStyle.MIRROR) (h - bh) * 0.5f else h - bh
-                            drawRoundRect(
-                                color = previewColor.copy(alpha = 0.55f + 0.42f * amp.coerceIn(0f, 1f)),
-                                topLeft = Offset(x, topY),
-                                size = Size(bw, bh),
-                                cornerRadius = androidx.compose.ui.geometry.CornerRadius(bw / 2f, bw / 2f),
-                                blendMode = previewBlend
-                            )
+                            if (isMir) {
+                                val upH = (amp * h * 0.42f).coerceAtLeast(2.5.dp.toPx())
+                                val dnH = (amp * h * 0.34f).coerceAtLeast(2.dp.toPx())
+                                val seam = 1.dp.toPx()
+                                val cr = CornerRadius(bw / 2f, bw / 2f)
+                                drawRoundRect(
+                                    color = previewColor.copy(alpha = 0.60f + 0.38f * amp.coerceIn(0f, 1f)),
+                                    topLeft = Offset(x, axisY - seam - upH),
+                                    size = Size(bw, upH),
+                                    cornerRadius = cr,
+                                    blendMode = previewBlend
+                                )
+                                drawRoundRect(
+                                    color = previewColor.copy(alpha = 0.28f + 0.25f * amp.coerceIn(0f, 1f)),
+                                    topLeft = Offset(x, axisY + seam),
+                                    size = Size(bw, dnH),
+                                    cornerRadius = cr,
+                                    blendMode = previewBlend
+                                )
+                            } else {
+                                val bh = (amp * h * 0.78f).coerceAtLeast(3.dp.toPx())
+                                drawRoundRect(
+                                    color = previewColor.copy(alpha = 0.55f + 0.42f * amp.coerceIn(0f, 1f)),
+                                    topLeft = Offset(x, axisY - bh),
+                                    size = Size(bw, bh),
+                                    cornerRadius = CornerRadius(bw / 2f, bw / 2f),
+                                    blendMode = previewBlend
+                                )
+                            }
                         }
+                        drawLine(
+                            color = previewColor.copy(alpha = 0.25f),
+                            start = Offset(0f, axisY),
+                            end = Offset(w, axisY),
+                            strokeWidth = 0.8.dp.toPx()
+                        )
                     } else {
                         val layers = if (style == VizStyle.INK_GUQIN) 8 else 5
                         val steps = 36
@@ -1737,6 +2029,93 @@ private fun VizSettingsPanel(
                     thumbSize = 11.dp,
                     alwaysShowThumb = true
                 )
+            }
+
+            // ---- 节奏同步延迟（0.1s 步幅 + 自动匹配）----
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(skin.surface2)
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("节奏同步延迟", style = MaterialTheme.typography.labelLarge, color = skin.text)
+                        Text(
+                            if (latencyAutoSync && autoRouteLabel.isNotBlank()) {
+                                "已自动匹配「$autoRouteLabel」输出延迟，也可按 0.1s 手动微调"
+                            } else {
+                                "律动柱快了往大调、慢了往小调（步幅 0.1 秒）"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = skin.textMuted
+                        )
+                    }
+                    Text(
+                        text = if (latencyAutoSync) {
+                            String.format("自动 · %.1fs", latencyMs / 1000.0)
+                        } else {
+                            String.format("%.1fs", latencyMs / 1000.0)
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = skin.accent,
+                        fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    SmallChip(
+                        label = "自动匹配",
+                        selected = latencyAutoSync,
+                        onClick = { onToggleLatencyAutoSync(!latencyAutoSync) }
+                    )
+                    Spacer(Modifier.weight(1f))
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(skin.surface3)
+                            .clickable { onStepLatency(-1) },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "−",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                            color = skin.text
+                        )
+                    }
+                    Text(
+                        text = String.format("%.1fs", latencyMs / 1000.0),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = skin.text,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(horizontal = 10.dp)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(skin.surface3)
+                            .clickable { onStepLatency(1) },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "+",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                            color = skin.text
+                        )
+                    }
+                }
             }
 
             // ---- 背景 ----

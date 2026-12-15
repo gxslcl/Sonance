@@ -667,9 +667,11 @@ object NeteaseSource : OnlineSource {
     override suspend fun resolveStream(remoteId: String, expectedDurationMs: Long): String? =
         NeteaseStream.resolve(remoteId, NeteaseQuality.current, expectedDurationMs)?.url
 
-    override suspend fun resolveDownloadStream(remoteId: String, expectedDurationMs: Long): String? =
-        NeteaseStream.resolveDownload(remoteId, NeteaseQuality.current, expectedDurationMs)?.url
-            ?: resolveStream(remoteId, expectedDurationMs)
+    override suspend fun resolveDownloadStream(remoteId: String, expectedDurationMs: Long): String? {
+        val dlLevel = NeteaseQuality.effectiveDownload
+        return NeteaseStream.resolveDownload(remoteId, dlLevel, expectedDurationMs)?.url
+            ?: NeteaseStream.resolve(remoteId, dlLevel, expectedDurationMs)?.url
+    }
 
     override fun downloadStreamFormat(remoteId: String): String? =
         NeteaseStream.downloadFormatOf(remoteId) ?: streamFormat(remoteId)

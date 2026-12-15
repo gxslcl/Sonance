@@ -1,5 +1,6 @@
 package com.sonance.player.ui.components
 
+import android.os.SystemClock
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.animation.core.FastOutLinearInEasing
@@ -29,13 +30,20 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.mandatorySystemGestures
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -44,9 +52,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.graphics.graphicsLayer
@@ -59,23 +69,33 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInRoot
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.input.pointer.util.addPointerInputChange
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -86,19 +106,28 @@ import com.sonance.player.data.OnlineCover
 import com.sonance.player.data.Prefs
 import com.sonance.player.data.Song
 import com.sonance.player.data.formatDuration
+import com.sonance.player.playback.AudioVisualizer
 import com.sonance.player.playback.PlayMode
 import com.sonance.player.playback.PlayerUiState
 import com.sonance.player.ui.icon.SonanceIcons
 import com.sonance.player.ui.theme.GlassStyle
 import com.sonance.player.ui.theme.LocalPrefs
 import com.sonance.player.ui.theme.LocalSkin
+import com.sonance.player.ui.theme.MiniBackdropMaterial
+import com.sonance.player.ui.theme.MiniHorizontalGesture
 import com.sonance.player.ui.theme.glassCardBg
 import com.sonance.player.ui.theme.MiniPlayerStyle
 import com.sonance.player.ui.theme.MiniProgressStyle
 import com.sonance.player.ui.theme.MiniSwipeStyle
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.sin
 
 /* ============================================================
  * 传输控制（上一首 / 播放 / 下一首 / 随机 / 循环）
@@ -339,6 +368,14 @@ fun MiniPlayer(
     sideMarginDp: Int = 16,
     /** 绘制期进度回调：传入后在绘制层直读进度，避免 500ms 触发整卡重组 */
     positionMsProvider: (() -> Long)? = null,
+    /** 悬浮卡片拖动进度松手时回调 */
+    onSeek: (Long) -> Unit = {},
+    /** 悬浮卡片实时透底玻璃材质（柔光玻璃 / 轻透磨砂 / 原有样式） */
+    backdropMaterial: MiniBackdropMaterial = MiniBackdropMaterial.OFF,
+    /** 悬浮卡片底部液态丝绸声浪律动开关 */
+    visualizerEnabled: Boolean = false,
+    /** 悬浮卡片横向手势模式（横滑切歌+长按拖进度 / 横滑直接拖进度） */
+    horizontalGesture: MiniHorizontalGesture = MiniHorizontalGesture.SWIPE_TRACK,
     /** 上滑迷你条跟手展开全屏播放页 */
     swipeUpToOpen: Boolean = true,
     onExpandDragStart: () -> Unit = {},
@@ -347,8 +384,27 @@ fun MiniPlayer(
 ) {
     val skin = LocalSkin.current
     val posProvider = positionMsProvider ?: { state.positionMs }
-    val fracProvider = remember(state.durationMs, posProvider) {
+    val baseFracProvider = remember(state.durationMs, posProvider) {
         { progressFraction(posProvider(), state.durationMs) }
+    }
+    // 悬浮卡片拖动进度预览态：拖动中本地 120Hz 更新进度与原地时间显示，松手一次性 seekTo
+    val isScrubbingState = remember { mutableStateOf(false) }
+    val scrubFracState = remember { mutableFloatStateOf(0f) }
+    val effectiveDurationMs = if (state.durationMs > 0L) state.durationMs else (song?.durationMs ?: 0L)
+    val effectivePosProvider = remember(effectiveDurationMs, posProvider) {
+        {
+            if (isScrubbingState.value && effectiveDurationMs > 0L) {
+                (scrubFracState.floatValue.coerceIn(0f, 1f) * effectiveDurationMs).toLong()
+            } else {
+                posProvider()
+            }
+        }
+    }
+    val fracProvider = remember(baseFracProvider) {
+        {
+            if (isScrubbingState.value) scrubFracState.floatValue.coerceIn(0f, 1f)
+            else baseFracProvider()
+        }
     }
     val swipeUpNow = rememberUpdatedState(swipeUpToOpen)
     val onExpandStartNow = rememberUpdatedState(onExpandDragStart)
@@ -365,7 +421,7 @@ fun MiniPlayer(
             state = state,
             song = song,
             coverUri = coverUri,
-            posProvider = posProvider,
+            posProvider = effectivePosProvider,
             fracProvider = fracProvider,
             coverScale = coverScale,
             coverCornerDp = coverCornerDp,
@@ -373,6 +429,7 @@ fun MiniPlayer(
             // 具体显示环还是线由用户在设置里定，见 MiniProgressStyle
             progressRing = style == MiniPlayerStyle.FLOAT && progressStyle.showsRing,
             showTime = style == MiniPlayerStyle.FLOAT && showTime,
+            isScrubbing = style == MiniPlayerStyle.FLOAT && isScrubbingState.value,
             onPrev = onPrev,
             onPlayPause = onPlayPause,
             onNext = onNext
@@ -381,6 +438,11 @@ fun MiniPlayer(
 
     when (style) {
         MiniPlayerStyle.CLASSIC -> {
+            val density = LocalDensity.current
+            val navBottomPx = WindowInsets.navigationBars.getBottom(density)
+            val gestureBottomPx = WindowInsets.mandatorySystemGestures.getBottom(density)
+            val safeBottomDp = with(density) { maxOf(navBottomPx, gestureBottomPx).toDp() }
+            val extraGestureBreathingDp = if (safeBottomDp > 0.dp) 2.dp else 0.dp
             Column(
                 modifier = modifier
                     .fillMaxWidth()
@@ -434,6 +496,10 @@ fun MiniPlayer(
                         .padding(horizontal = 12.dp, vertical = 9.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) { body() }
+                // 经典贴底背景延展到底部边缘，同时内容避开 navigationBars ∪ mandatorySystemGestures 防止与小白条/手势条重叠
+                if (safeBottomDp > 0.dp) {
+                    Spacer(Modifier.height(safeBottomDp + extraGestureBreathingDp))
+                }
             }
         }
 
@@ -471,9 +537,17 @@ fun MiniPlayer(
             // 否则设置里怎么调都不生效（这就是"阈值设置无效"的根因）。
             val nextNow = rememberUpdatedState(onNext)
             val prevNow = rememberUpdatedState(onPrev)
+            val onSeekNow = rememberUpdatedState(onSeek)
+            val durationNow = rememberUpdatedState(effectiveDurationMs)
+            val baseFracNow = rememberUpdatedState(baseFracProvider)
+            val gestureModeNow = rememberUpdatedState(horizontalGesture)
             val leftPctNow = rememberUpdatedState(swipeLeftPct)
             val rightPctNow = rememberUpdatedState(swipeRightPct)
+            val haptic = LocalHapticFeedback.current
             val isSlot = swipeStyle == MiniSwipeStyle.INNER_SLOT
+            val useLiveGlass = backdropMaterial.isLiveBackdrop && !skin.inkTheme
+            val outerOriginRef = remember { FloatArray(2) }
+            val homeVisible = LocalHomeVisible.current
 
             // 外层容器永远稳住布局占位、触摸坐标与（槽内模式下的）微暗底座，避免拖拽时触摸区域跟着偏移；
             // 注意：
@@ -484,12 +558,19 @@ fun MiniPlayer(
                     .padding(horizontal = sideMarginDp.dp)
                     .padding(bottom = bottomDp.dp)
                     .fillMaxWidth()
+                    .onGloballyPositioned { coords ->
+                        val p = coords.positionInRoot()
+                        outerOriginRef[0] = p.x
+                        outerOriginRef[1] = p.y
+                    }
                     .onSizeChanged { cardW = it.width.toFloat().coerceAtLeast(1f) }
                     .let { m ->
-                        if (isSlot) {
+                        if (isSlot && !useLiveGlass) {
                             m.clip(shape)
                                 .background(skin.surface2.copy(alpha = (cardOpacity / 100f) * 0.36f))
                                 .border(1.dp, skin.text.copy(alpha = 0.09f), shape)
+                        } else if (isSlot) {
+                            m.clip(shape)
                         } else {
                             m
                         }
@@ -508,88 +589,161 @@ fun MiniPlayer(
 
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false)
+                            val downAtMs = SystemClock.uptimeMillis()
                             var dx = 0f
                             var dy = 0f
-                            var axis = 0 // 0=未判定, 1=左右切歌, 2=上滑展开
+                            var axis = 0 // 0=未判定, 1=左右切歌, 2=上滑展开, 3=拖动进度
+                            var scrubMoved = false
+                            var scrubAccumDx = 0f
                             val tracker = VelocityTracker()
                             tracker.addPointerInputChange(down)
 
-                            while (true) {
-                                val event = awaitPointerEvent()
-                                val c = event.changes.firstOrNull { it.id == down.id } ?: break
-                                if (!c.pressed) {
-                                    when (axis) {
-                                        1 -> {
-                                            val w = cardW
-                                            val curX = dragXState.floatValue
-                                            val pct = if (curX < 0) leftPctNow.value else rightPctNow.value
-                                            val threshold = w * pct / 100f
-                                            val dir = when {
-                                                curX <= -threshold -> -1
-                                                curX >= threshold -> 1
-                                                else -> 0
-                                            }
-                                            if (dir == 0) {
-                                                slideTo(0f, tween(140, easing = FastOutSlowInEasing))
-                                            } else {
-                                                animJob[0]?.cancel()
-                                                val outFrom = curX
-                                                val out = scope.launch {
-                                                    animate(
-                                                        outFrom, dir * w * 1.2f,
-                                                        animationSpec = tween(100, easing = FastOutLinearInEasing)
-                                                    ) { v, _ -> dragXState.floatValue = v }
+                            fun enterScrubMode(initialDeltaX: Float, longPressHaptic: Boolean) {
+                                axis = 3
+                                animJob[0]?.cancel()
+                                animJob[0] = null
+                                if (abs(dragXState.floatValue) > 0.5f) {
+                                    dragXState.floatValue = 0f
+                                }
+                                val usableW = (cardW * 0.88f).coerceAtLeast(1f)
+                                val base = baseFracNow.value().coerceIn(0f, 1f)
+                                scrubFracState.floatValue = (base + initialDeltaX / usableW).coerceIn(0f, 1f)
+                                scrubAccumDx = abs(initialDeltaX)
+                                scrubMoved = abs(initialDeltaX) > 2f
+                                isScrubbingState.value = true
+                                haptic.performHapticFeedback(
+                                    if (longPressHaptic) HapticFeedbackType.LongPress
+                                    else HapticFeedbackType.TextHandleMove
+                                )
+                            }
+
+                            try {
+                                while (true) {
+                                    val event = if (axis == 3) {
+                                        // 进度拖动模式下在 Initial 阶段抢先消费事件，彻底杜绝松手误触播放键或打开全屏
+                                        awaitPointerEvent(PointerEventPass.Initial)
+                                    } else if (
+                                        axis == 0 &&
+                                        gestureModeNow.value == MiniHorizontalGesture.SWIPE_TRACK &&
+                                        durationNow.value > 0L
+                                    ) {
+                                        val remain = (240L - (SystemClock.uptimeMillis() - downAtMs)).coerceAtLeast(1L)
+                                        val timed = withTimeoutOrNull(remain) { awaitPointerEvent() }
+                                        if (timed == null) {
+                                            // 按住 240ms 未明显移动：轻震进入精调进度模式
+                                            enterScrubMode(initialDeltaX = 0f, longPressHaptic = true)
+                                            continue
+                                        }
+                                        timed
+                                    } else {
+                                        awaitPointerEvent()
+                                    }
+                                    val c = event.changes.firstOrNull { it.id == down.id } ?: break
+                                    if (!c.pressed) {
+                                        when (axis) {
+                                            1 -> {
+                                                val w = cardW
+                                                val curX = dragXState.floatValue
+                                                val pct = if (curX < 0) leftPctNow.value else rightPctNow.value
+                                                val threshold = w * pct / 100f
+                                                val dir = when {
+                                                    curX <= -threshold -> -1
+                                                    curX >= threshold -> 1
+                                                    else -> 0
                                                 }
-                                                animJob[0] = out
-                                                scope.launch {
-                                                    out.join()
-                                                    if (out.isCancelled) return@launch
-                                                    if (dir < 0) nextNow.value() else prevNow.value()
-                                                    dragXState.floatValue = -dir * w * 1.2f
-                                                    val inJob = scope.launch {
+                                                if (dir == 0) {
+                                                    slideTo(0f, tween(140, easing = FastOutSlowInEasing))
+                                                } else {
+                                                    animJob[0]?.cancel()
+                                                    val outFrom = curX
+                                                    val out = scope.launch {
                                                         animate(
-                                                            -dir * w * 1.2f, 0f,
-                                                            animationSpec = tween(170, easing = FastOutSlowInEasing)
+                                                            outFrom, dir * w * 1.2f,
+                                                            animationSpec = tween(100, easing = FastOutLinearInEasing)
                                                         ) { v, _ -> dragXState.floatValue = v }
                                                     }
-                                                    animJob[0] = inJob
+                                                    animJob[0] = out
+                                                    scope.launch {
+                                                        out.join()
+                                                        if (out.isCancelled) return@launch
+                                                        if (dir < 0) nextNow.value() else prevNow.value()
+                                                        dragXState.floatValue = -dir * w * 1.2f
+                                                        val inJob = scope.launch {
+                                                            animate(
+                                                                -dir * w * 1.2f, 0f,
+                                                                animationSpec = tween(170, easing = FastOutSlowInEasing)
+                                                            ) { v, _ -> dragXState.floatValue = v }
+                                                        }
+                                                        animJob[0] = inJob
+                                                    }
                                                 }
                                             }
+                                            2 -> {
+                                                val vy = tracker.calculateVelocity().y
+                                                onExpandEndNow.value(vy)
+                                            }
+                                            3 -> {
+                                                c.consume()
+                                                val dur = durationNow.value
+                                                if (scrubMoved && dur > 0L) {
+                                                    val targetMs = (scrubFracState.floatValue.coerceIn(0f, 1f) * dur).toLong()
+                                                    onSeekNow.value(targetMs)
+                                                }
+                                                isScrubbingState.value = false
+                                            }
+                                        }
+                                        break
+                                    }
+                                    tracker.addPointerInputChange(c)
+                                    val delta = c.positionChange()
+                                    when (axis) {
+                                        0 -> {
+                                            dx += delta.x
+                                            dy += delta.y
+                                            when {
+                                                abs(dx) > slop && abs(dx) >= abs(dy) -> {
+                                                    if (gestureModeNow.value == MiniHorizontalGesture.SCRUB_PROGRESS && durationNow.value > 0L) {
+                                                        enterScrubMode(initialDeltaX = dx, longPressHaptic = false)
+                                                        c.consume()
+                                                    } else {
+                                                        axis = 1
+                                                        animJob[0]?.cancel()
+                                                        animJob[0] = null
+                                                        dragXState.floatValue = (dragXState.floatValue + dx).coerceIn(-cardW * 1.2f, cardW * 1.2f)
+                                                        c.consume()
+                                                    }
+                                                }
+                                                swipeUpNow.value && dy < -slop && abs(dy) > abs(dx) -> {
+                                                    axis = 2
+                                                    onExpandStartNow.value()
+                                                    onExpandDeltaNow.value(dy)
+                                                    c.consume()
+                                                }
+                                                dy > slop && abs(dy) > abs(dx) -> break
+                                            }
+                                        }
+                                        1 -> {
+                                            c.consume()
+                                            dragXState.floatValue = (dragXState.floatValue + delta.x).coerceIn(-cardW * 1.2f, cardW * 1.2f)
                                         }
                                         2 -> {
-                                            val vy = tracker.calculateVelocity().y
-                                            onExpandEndNow.value(vy)
+                                            c.consume()
+                                            onExpandDeltaNow.value(delta.y)
+                                        }
+                                        3 -> {
+                                            c.consume()
+                                            if (delta.x != 0f) {
+                                                val usableW = (cardW * 0.88f).coerceAtLeast(1f)
+                                                scrubAccumDx += abs(delta.x)
+                                                if (scrubAccumDx >= 3f) scrubMoved = true
+                                                scrubFracState.floatValue = (scrubFracState.floatValue + delta.x / usableW).coerceIn(0f, 1f)
+                                            }
                                         }
                                     }
-                                    break
                                 }
-                                tracker.addPointerInputChange(c)
-                                val delta = c.positionChange()
-                                if (axis == 0) {
-                                    dx += delta.x
-                                    dy += delta.y
-                                    when {
-                                        abs(dx) > slop && abs(dx) >= abs(dy) -> {
-                                            axis = 1
-                                            animJob[0]?.cancel()
-                                            animJob[0] = null
-                                            dragXState.floatValue = (dragXState.floatValue + dx).coerceIn(-cardW * 1.2f, cardW * 1.2f)
-                                            c.consume()
-                                        }
-                                        swipeUpNow.value && dy < -slop && abs(dy) > abs(dx) -> {
-                                            axis = 2
-                                            onExpandStartNow.value()
-                                            onExpandDeltaNow.value(dy)
-                                            c.consume()
-                                        }
-                                        dy > slop && abs(dy) > abs(dx) -> break
-                                    }
-                                } else if (axis == 1) {
-                                    c.consume()
-                                    dragXState.floatValue = (dragXState.floatValue + delta.x).coerceIn(-cardW * 1.2f, cardW * 1.2f)
-                                } else {
-                                    c.consume()
-                                    onExpandDeltaNow.value(delta.y)
+                            } finally {
+                                if (isScrubbingState.value) {
+                                    isScrubbingState.value = false
                                 }
                             }
                         }
@@ -614,21 +768,24 @@ fun MiniPlayer(
                                 this.clip = true
                             }
                         }
-                        // 整卡模式仅在静止且卡片外缘画柔和投影；滑动期间关闭外扩投影，杜绝离屏层直角底
-                        // 投影的圆角必须跟卡片一致，否则调小/调大圆角后
-                        // 后面还留着一圈按 20dp 画出来的暗底，看起来像两层卡片
-                        .let { m -> if (!isSlot && !isDragging) m.outerCardShadow(topCornerDp.dp, bottomCornerDp.dp) else m }
+                        // 实时液态玻璃模式下不叠灰圈暗底投影，避免破坏玻璃通透感；非实时玻璃保持原有外扩柔和投影
+                        .let { m -> if (!isSlot && !isDragging && !useLiveGlass) m.outerCardShadow(topCornerDp.dp, bottomCornerDp.dp) else m }
                         .clip(shape)
-                        .background(
-                            if (skin.inkTheme) skin.glassCardBg(highlighted = true)
-                            else skin.surface2.copy(alpha = cardOpacity / 100f)
-                        )
-                        // 内描边：宣纸主题采用温润乌丝栏细框；普通/玻璃主题从文字色派生高光切割线
-                        .border(
-                            1.dp,
-                            if (skin.inkTheme) skin.border2 else skin.text.copy(alpha = if (isSlot) 0.14f else 0.10f),
-                            shape
-                        )
+                        .let { m ->
+                            if (useLiveGlass) {
+                                m
+                            } else {
+                                m.background(
+                                    if (skin.inkTheme) skin.glassCardBg(highlighted = true)
+                                    else skin.surface2.copy(alpha = cardOpacity / 100f)
+                                )
+                                    .border(
+                                        1.dp,
+                                        if (skin.inkTheme) skin.border2 else skin.text.copy(alpha = if (isSlot) 0.14f else 0.10f),
+                                        shape
+                                    )
+                            }
+                        }
                         // 点击挂在已裁圆角的内层卡片且关闭按压涟漪，避免起滑手势闪出矩形按压框
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
@@ -636,8 +793,18 @@ fun MiniPlayer(
                             onClick = onOpen
                         )
                 ) {
-                    // 宣纸主题（生宣素笺 / 磁青洒金）叠三层动态波浪远山，随播放轻缓流动、暂停惯性停驻（0fps）；其它主题保持原有玻璃/纯色卡片样式
-                    if (!skin.inkTheme) {
+                    // 真·实时透底玻璃（柔光玻璃 / 轻透磨砂）优先接管背景；否则沿用原有宣纸远山或封面模糊玻璃
+                    if (useLiveGlass) {
+                        MiniLiveGlassBackdrop(
+                            material = backdropMaterial,
+                            blurDp = glassBlur,
+                            tintOpacityPct = cardOpacity,
+                            cornerRadiusDp = ((topCornerDp + bottomCornerDp) / 2f).dp,
+                            outerOriginRef = outerOriginRef,
+                            dragXProvider = { dragXState.floatValue },
+                            modifier = Modifier.matchParentSize()
+                        )
+                    } else if (!skin.inkTheme) {
                         GlassBackdrop(
                             art = miniGlassArt(state, coverUri),
                             style = glass,
@@ -667,14 +834,234 @@ fun MiniPlayer(
                                 ),
                             verticalAlignment = Alignment.CenterVertically
                         ) { body() }
-                        // 进度线收进卡片下沿。设成"只用圆环"时这里不画 ——
-                        // 同一个进度说两遍，看着就是重复
-                        if (progressStyle.showsBar) {
+                        // 未开丝绸声浪时沿用原有底部细进度线；开启后由丝绸声浪层融合承载进度
+                        if (!visualizerEnabled && progressStyle.showsBar) {
                             MiniProgressLine(fracProvider = fracProvider, thickness = 2.5.dp, rounded = true)
                         }
                     }
+                    // 脱离文档流的液态丝绸声浪层：绘制在封面与内容之上（纯 Canvas 不拦截点击），避免被封面遮挡且 0dp 撑高卡片
+                    if (visualizerEnabled) {
+                        MiniProgressVisualizer(
+                            fracProvider = fracProvider,
+                            isPlaying = state.isPlaying,
+                            isScrubbing = isScrubbingState.value,
+                            active = homeVisible,
+                            modifier = Modifier.matchParentSize()
+                        )
+                    }
                 }
             }
+        }
+    }
+}
+
+/**
+ * 悬浮卡片「脱离文档流」液态丝绸声浪与进度融合层（绘制于封面之上，纯 Canvas 零触摸拦截、0dp 撑高卡片）：
+ * - 接入真实音频低/中频实时平滑包络，驱动双层半透明丝绸波浪柔和流动；
+ * - 已播区间高光饱满、未播区间轻透隐约；拖动进度时波峰分界亮起定位光珠。
+ */
+@Composable
+private fun MiniProgressVisualizer(
+    fracProvider: () -> Float,
+    isPlaying: Boolean,
+    isScrubbing: Boolean,
+    active: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val skin = LocalSkin.current
+    val bandCount = 24
+    val viz = remember { AudioVisualizer(bandCount) }
+    // [0]=bass, [1]=mid, [2]=phaseSec
+    val env = remember { FloatArray(3) }
+    val tickState = remember { mutableLongStateOf(0L) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val backWavePath = remember { Path() }
+    val frontWavePath = remember { Path() }
+
+    DisposableEffect(viz, active, lifecycleOwner) {
+        var started = false
+        fun sync(st: Lifecycle.State) {
+            val want = active && st.isAtLeast(Lifecycle.State.STARTED)
+            if (want && !started) {
+                viz.start(0)
+                started = true
+            } else if (!want && started) {
+                viz.stop()
+                started = false
+            }
+        }
+        sync(lifecycleOwner.lifecycle.currentState)
+        val obs = LifecycleEventObserver { _, _ -> sync(lifecycleOwner.lifecycle.currentState) }
+        lifecycleOwner.lifecycle.addObserver(obs)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(obs)
+            if (started) viz.stop()
+        }
+    }
+
+    LaunchedEffect(viz, isPlaying, active) {
+        if (!active) {
+            env[0] = 0f
+            env[1] = 0f
+            tickState.longValue++
+            return@LaunchedEffect
+        }
+        var lastMs = SystemClock.uptimeMillis()
+        while (true) {
+            val nowMs = SystemClock.uptimeMillis()
+            val dtSec = ((nowMs - lastMs).coerceIn(8L, 80L)) / 1000f
+            lastMs = nowMs
+            val alive = withContext(Dispatchers.Default) {
+                val ok = if (isPlaying) viz.poll(0.95f, true) else false
+                if (!ok) viz.decayToZero()
+                val src = viz.levels
+                var bSum = 0f
+                var mSum = 0f
+                if (ok) {
+                    for (i in 0..4) bSum += src[i].coerceIn(0f, 1f)
+                    for (i in 5..14) mSum += src[i].coerceIn(0f, 1f)
+                    bSum = (bSum / 5f * 1.18f).coerceIn(0f, 1f)
+                    mSum = (mSum / 10f * 1.24f).coerceIn(0f, 1f)
+                }
+                env[0] += (bSum - env[0]) * (if (bSum > env[0]) 0.28f else 0.11f)
+                env[1] += (mSum - env[1]) * (if (mSum > env[1]) 0.24f else 0.11f)
+                if (env[0] < 0.003f) env[0] = 0f
+                if (env[1] < 0.003f) env[1] = 0f
+                if (isPlaying) {
+                    env[2] = (env[2] + dtSec) % 3600f
+                }
+                isPlaying || env[0] > 0.003f || env[1] > 0.003f
+            }
+            tickState.longValue++
+            if (!alive) break
+            delay(24L)
+        }
+    }
+
+    val isLight = skin.isLight
+    val c1 = skin.accent
+    val c2 = remember(skin.accent, isLight) {
+        androidx.compose.ui.graphics.lerp(skin.accent, Color.White, if (isLight) 0.22f else 0.48f)
+    }
+    val unp = skin.text
+
+    Canvas(modifier = modifier.graphicsLayer()) {
+        @Suppress("UNUSED_VARIABLE")
+        val tick = tickState.longValue
+        val frac = fracProvider().coerceIn(0f, 1f)
+        val w = size.width
+        val h = size.height
+        if (w <= 2f || h <= 2f) return@Canvas
+
+        val bass = env[0]
+        val mid = env[1]
+        val tSec = env[2]
+        val px = w * frac
+        val energy = bass * 0.6f + mid * 0.4f
+        val amp = if (isPlaying) 0.34f + 0.66f * energy else 0.12f
+        val piF = PI.toFloat()
+
+        // 构建复用的双层平滑丝绸波浪 Path（每帧 reset，零堆分配）
+        val stepBack = 6.dp.toPx().coerceAtLeast(4f)
+        val stepFront = 5.dp.toPx().coerceAtLeast(4f)
+
+        fun buildBackWave() {
+            backWavePath.reset()
+            backWavePath.moveTo(0f, h)
+            var x = 0f
+            while (x <= w + stepBack) {
+                val cx = x.coerceAtMost(w)
+                val u = cx / w
+                val envShape = 0.25f + 0.75f * sin(u * piF)
+                val y = h - (8.dp.toPx() + (15.dp.toPx() * amp * envShape) * (0.55f + 0.45f * sin(u * 8.5f - tSec * 2.1f + 1.4f)))
+                backWavePath.lineTo(cx, y)
+                if (cx >= w) break
+                x += stepBack
+            }
+            backWavePath.lineTo(w, h)
+            backWavePath.close()
+        }
+
+        frontWavePath.reset()
+        var firstFront = true
+        var x = 0f
+        while (x <= w + stepFront) {
+            val cx = x.coerceAtMost(w)
+            val u = cx / w
+            val envShape = 0.30f + 0.70f * sin(u * piF)
+            val v = sin(u * 10.5f - tSec * 3.4f) * 0.6f + cos(u * 17f - tSec * 2.3f) * 0.4f
+            val y = h - (6.dp.toPx() + (19.dp.toPx() * amp * envShape) * (0.5f + 0.5f * v))
+            if (firstFront) {
+                frontWavePath.moveTo(cx, y)
+                firstFront = false
+            } else {
+                frontWavePath.lineTo(cx, y)
+            }
+            if (cx >= w) break
+            x += stepFront
+        }
+
+        fun drawSilkRegion(played: Boolean) {
+            val left = if (played) 0f else px
+            val right = if (played) px else w
+            if (right - left <= 0.5f) return
+            buildBackWave()
+            clipRect(left = left, top = 0f, right = right, bottom = h) {
+                drawPath(
+                    path = backWavePath,
+                    brush = Brush.verticalGradient(
+                        0.0f to if (played) c1.copy(alpha = if (isLight) 0.20f else 0.28f) else unp.copy(alpha = if (isLight) 0.08f else 0.10f),
+                        1.0f to if (played) c1.copy(alpha = 0.04f) else unp.copy(alpha = 0.02f),
+                        startY = h * 0.46f,
+                        endY = h
+                    )
+                )
+                // 复用 backWavePath 作为前浪闭合填充，零额外 Path 分配
+                backWavePath.reset()
+                backWavePath.addPath(frontWavePath)
+                backWavePath.lineTo(w, h)
+                backWavePath.lineTo(0f, h)
+                backWavePath.close()
+                drawPath(
+                    path = backWavePath,
+                    brush = Brush.verticalGradient(
+                        0.0f to if (played) c2.copy(alpha = if (isLight) 0.34f else 0.46f) else unp.copy(alpha = if (isLight) 0.12f else 0.14f),
+                        1.0f to if (played) c1.copy(alpha = if (isLight) 0.10f else 0.16f) else unp.copy(alpha = 0.03f),
+                        startY = h * 0.42f,
+                        endY = h
+                    )
+                )
+                drawPath(
+                    path = frontWavePath,
+                    color = if (played) c2.copy(alpha = if (isLight) 0.72f else 0.86f) else unp.copy(alpha = if (isLight) 0.22f else 0.26f),
+                    style = Stroke(width = (if (played) 1.5.dp else 1.0.dp).toPx(), cap = StrokeCap.Round)
+                )
+            }
+        }
+        drawSilkRegion(played = false)
+        drawSilkRegion(played = true)
+
+        // 拖动进度时在波峰分界点亮起清晰微光珠，提升松手定位精准度
+        if (isScrubbing) {
+            val u = frac
+            val envShape = 0.30f + 0.70f * sin(u * piF)
+            val v = sin(u * 10.5f - tSec * 3.4f) * 0.6f + cos(u * 17f - tSec * 2.3f) * 0.4f
+            val py = h - (6.dp.toPx() + (19.dp.toPx() * amp * envShape) * (0.5f + 0.5f * v))
+            drawCircle(
+                brush = Brush.radialGradient(
+                    0.0f to c2.copy(alpha = 0.90f),
+                    1.0f to Color.Transparent,
+                    center = Offset(px, py),
+                    radius = 12.dp.toPx()
+                ),
+                radius = 12.dp.toPx(),
+                center = Offset(px, py)
+            )
+            drawCircle(
+                color = if (isLight) c1 else Color.White,
+                radius = 2.8.dp.toPx(),
+                center = Offset(px, py)
+            )
         }
     }
 }
@@ -761,12 +1148,15 @@ private fun RowScope.MiniPlayerBody(
     progressRing: Boolean = false,
     /** 在歌手行下方独立显示当前进度 / 总时长（悬浮卡片专用） */
     showTime: Boolean = false,
+    /** 是否正处于悬浮卡片横向拖动进度态：原地把歌手行无缝切为高亮时间预览 */
+    isScrubbing: Boolean = false,
     onPrev: () -> Unit,
     onPlayPause: () -> Unit,
     onNext: () -> Unit
 ) {
     val skin = LocalSkin.current
     val palette = rememberPlayerControlPalette(state, song)
+    val totalMs = if (state.durationMs > 0L) state.durationMs else (song?.durationMs ?: 0L)
     CoverArt(
         albumId = state.albumId,
         seed = state.title + state.artist,
@@ -788,17 +1178,33 @@ private fun RowScope.MiniPlayerBody(
             overflow = TextOverflow.Ellipsis
         )
         Spacer(Modifier.height(2.dp))
-        Text(
-            text = state.artist.ifBlank { song?.artist ?: "—" },
-            style = MaterialTheme.typography.bodySmall,
-            color = skin.textMuted,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
+        AnimatedContent(
+            targetState = isScrubbing && state.hasItem,
+            transitionSpec = { fadeIn(tween(110)) togetherWith fadeOut(tween(110)) },
+            label = "miniArtistOrScrubTime"
+        ) { scrubbing ->
+            if (scrubbing) {
+                MiniTimeText(
+                    posProvider = posProvider,
+                    totalMs = totalMs,
+                    accentColor = skin.accent,
+                    bold = true
+                )
+            } else {
+                Text(
+                    text = state.artist.ifBlank { song?.artist ?: "—" },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = skin.textMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
         if (showTime && state.hasItem) {
             Spacer(Modifier.height(2.dp))
-            val totalMs = if (state.durationMs > 0L) state.durationMs else (song?.durationMs ?: 0L)
-            MiniTimeText(posProvider = posProvider, totalMs = totalMs, accentColor = skin.accent.copy(alpha = 0.90f))
+            Box(Modifier.graphicsLayer { alpha = if (isScrubbing) 0f else 1f }) {
+                MiniTimeText(posProvider = posProvider, totalMs = totalMs, accentColor = skin.accent.copy(alpha = 0.90f))
+            }
         }
     }
     CtrlButton(
@@ -835,8 +1241,13 @@ private fun RowScope.MiniPlayerBody(
 }
 
 @Composable
-private fun MiniTimeText(posProvider: () -> Long, totalMs: Long, accentColor: Color) {
-    // 仅在整秒数变化时重组（1Hz 而非 5Hz）
+private fun MiniTimeText(
+    posProvider: () -> Long,
+    totalMs: Long,
+    accentColor: Color,
+    bold: Boolean = false
+) {
+    // 仅在整秒数变化时重组（1Hz 而非 5Hz）；拖动进度时随着秒数变化实时刷新
     val elapsedSec by remember(posProvider) {
         androidx.compose.runtime.derivedStateOf { posProvider().coerceAtLeast(0L) / 1000L }
     }
@@ -849,7 +1260,8 @@ private fun MiniTimeText(posProvider: () -> Long, totalMs: Long, accentColor: Co
         text = timeText,
         style = MaterialTheme.typography.labelMedium.copy(
             fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
-            fontFeatureSettings = "tnum"
+            fontFeatureSettings = "tnum",
+            fontWeight = if (bold) FontWeight.SemiBold else FontWeight.Normal
         ),
         color = accentColor,
         maxLines = 1,
@@ -945,11 +1357,20 @@ fun PlayerBar(
     val posProvider = positionMsProvider ?: { state.positionMs }
     val duration = if (state.durationMs > 0) state.durationMs else (song?.durationMs ?: 0L)
 
-    Row(
+    Column(
         modifier = modifier
             .fillMaxWidth()
-            .height(height)
             .background(skin.surface2)
+            .windowInsetsPadding(
+                WindowInsets.navigationBars
+                    .union(WindowInsets.mandatorySystemGestures)
+                    .only(WindowInsetsSides.Bottom)
+            )
+    ) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(height)
             .padding(horizontal = 20.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(16.dp)
@@ -1031,6 +1452,7 @@ fun PlayerBar(
                 tint = skin.textMuted
             )
         }
+    }
     }
 }
 

@@ -836,19 +836,39 @@ class PlayerController(private val context: Context) {
         controller?.pause()
     }
 
+    private var playBuildJob: Job? = null
+
     private fun applyPlay(req: PlayRequest) {
         val c = controller ?: return
         cancelPendingSwitchFade()
-        val items = req.songs.map { it.toMediaItem(context) }
-        if (items.isEmpty()) return
-        val start = req.index.coerceIn(0, items.lastIndex)
-        lastNotifiedId = -1L
-        suppressNextStart = !req.notifyStart
-        c.setMediaItems(items, start, req.startPositionMs.coerceAtLeast(0L))
-        c.prepare()
-        if (req.autoplay && !blockAutoplayForCast) c.play() else c.pause()
-        refreshQueue(c)
-        sync(c, null)
+        playBuildJob?.cancel()
+        playBuildJob = null
+        if (req.songs.isEmpty()) return
+        val start = req.index.coerceIn(0, req.songs.lastIndex)
+
+        fun commit(items: List<MediaItem>) {
+            val active = controller ?: return
+            lastNotifiedId = -1L
+            suppressNextStart = !req.notifyStart
+            active.setMediaItems(items, start, req.startPositionMs.coerceAtLeast(0L))
+            active.prepare()
+            if (req.autoplay && !blockAutoplayForCast) active.play() else active.pause()
+            refreshQueue(active)
+            sync(active, null)
+        }
+
+        // 超过 64 首的新队列将 MediaItem 构造放到后台线程，快切自动取消旧任务，不阻塞点击首帧
+        if (req.songs.size > 64) {
+            val snapshot = req.songs.toList()
+            playBuildJob = scope.launch(Dispatchers.Default) {
+                val items = snapshot.map { it.toMediaItem(context) }
+                kotlinx.coroutines.withContext(Dispatchers.Main.immediate) {
+                    commit(items)
+                }
+            }
+        } else {
+            commit(req.songs.map { it.toMediaItem(context) })
+        }
     }
 
     /**

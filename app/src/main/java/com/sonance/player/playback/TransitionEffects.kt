@@ -109,6 +109,7 @@ internal class TransitionEffects internal constructor(
 
     private var gapPending = false
     private var pausingForGap = false
+    private var expectingGapPause = false
     private var gapRunnable: Runnable? = null
 
     private val tick = object : Runnable {
@@ -419,18 +420,28 @@ internal class TransitionEffects internal constructor(
             player.playbackState == Player.STATE_READY
         ) {
             gapPending = true
+            expectingGapPause = true
             pausingForGap = true
             try {
                 player.pause()
             } finally {
                 pausingForGap = false
             }
+            // 若内部 pause 未发出状态变化（极少见），避免悬挂标记误吞后续真实暂停
+            if (!player.playWhenReady.not()) {
+                expectingGapPause = false
+            }
             val r = Runnable {
                 gapPending = false
+                expectingGapPause = false
                 gapRunnable = null
                 if (!player.playWhenReady &&
-                    (player.playbackState == Player.STATE_READY || player.playbackState == Player.STATE_BUFFERING)
+                    player.playbackState != Player.STATE_ENDED &&
+                    player.mediaItemCount > 0
                 ) {
+                    if (player.playbackState == Player.STATE_IDLE) {
+                        player.prepare()
+                    }
                     player.play()
                 }
             }
@@ -483,9 +494,16 @@ internal class TransitionEffects internal constructor(
         if (playWhenReady) {
             ensureActiveVolume()
         }
-        // 插停顿期间的 pause 是自己触发的（pausingForGap=true），不算用户操作；
-        // 其它任何 play/pause 变更都要清掉待恢复停顿，避免覆盖用户意图。
-        if (!pausingForGap) {
+        // 插停顿引起的 pause 在真实 ExoPlayer ListenerSet 中常延迟于 pause() 返回之后派发：
+        // 消费一次预期回声（pausingForGap || expectingGapPause），绝不误 cancelGap() 导致下一曲永久卡死暂停；
+        // 其余任何 play/pause 变更按真实外部/用户操作收尾。
+        if (!playWhenReady) {
+            if (pausingForGap || expectingGapPause) {
+                expectingGapPause = false
+            } else {
+                cancelGap()
+            }
+        } else if (!pausingForGap) {
             cancelGap()
         }
         scheduleNextTick()
@@ -532,6 +550,7 @@ internal class TransitionEffects internal constructor(
         gapRunnable?.let { scheduler.removeCallbacks(it) }
         gapRunnable = null
         gapPending = false
+        expectingGapPause = false
     }
 
     companion object {

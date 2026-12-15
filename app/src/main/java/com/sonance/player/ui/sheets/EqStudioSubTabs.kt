@@ -469,23 +469,32 @@ internal fun FlagshipEffectsTab(
             )
         }
 
-        // 2. 蝰蛇超重低音模块（LR4 四阶分频）
+        // 2. 蝰蛇超重低音模块（LR4 四阶分频 + 带限零毛刺谐波）
         FlagshipFxCard(
-            title = "蝰蛇超重低音 · LR4 零浑浊",
-            subtitle = "四阶相位分频 + 低频独立动态限幅，增强下潜与弹性且不糊人声",
+            title = "蝰蛇超重低音 · LR4 零毛刺",
+            subtitle = "四阶相位分频 + 带限偶次低音轮廓，澎湃下潜且人声顺滑不刺耳",
             accent = accent
         ) {
             FlagshipModePills(
                 options = listOf(
-                    0 to "自然低音",
-                    1 to "纯低音+",
+                    0 to "自然醇厚",
+                    1 to "蝰蛇动感",
                     2 to "深潜低音炮"
                 ),
                 selected = fx.viperBassMode,
                 accent = accent,
                 onSelect = { vm.updateSoundFx(fx.copy(viperBassMode = it)) }
             )
-            Spacer(Modifier.height(6.dp))
+            Text(
+                text = when (fx.viperBassMode) {
+                    1 -> "4阶带限偶次轮廓 + 紧致鼓点弹性，澎湃饱满且久听不刺耳"
+                    2 -> "4阶纯净锁相次谐波（f/2），释放影院级胸腔潜震且零杂音"
+                    else -> "温润纯偶次低频润泽 + 柔和弹性下潜，流行与人声耐听首选"
+                },
+                fontSize = 11.sp,
+                color = Color.White.copy(alpha = 0.58f),
+                modifier = Modifier.padding(top = 6.dp, bottom = 2.dp)
+            )
             FlagshipSliderRow(
                 label = "低音增强",
                 valueLabel = "${(fx.viperBass * 100f).roundToInt()}%",
@@ -498,7 +507,7 @@ internal fun FlagshipEffectsTab(
                 label = "低频中心频点",
                 valueLabel = "${fx.viperBassFreqHz.roundToInt()} Hz",
                 value = fx.viperBassFreqHz,
-                range = 40f..100f,
+                range = 35f..95f,
                 accent = accent,
                 onValueChange = { vm.updateSoundFx(fx.copy(viperBassFreqHz = it)) }
             )
@@ -507,7 +516,7 @@ internal fun FlagshipEffectsTab(
         // 3. 清晰度激励 & 高低音搁架
         FlagshipFxCard(
             title = "清晰度激励 & 音色平衡",
-            subtitle = "3.2kHz 空气感泛音映射 + 7.5kHz 动态齿音抑制",
+            subtitle = "3.6kHz 极高频空气泛音映射 + 7.2kHz 宽带动态去齿音",
             accent = accent
         ) {
             FlagshipSliderRow(

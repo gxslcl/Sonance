@@ -15,6 +15,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -190,12 +192,22 @@ fun SongList(
 ) {
     val context = LocalContext.current
     val dense = LocalDenseLayout.current
-    val padding = contentPadding ?: PaddingValues(
+    val layoutDirNow = androidx.compose.ui.platform.LocalLayoutDirection.current
+    val bottomOverlayReserve = com.sonance.player.ui.components.LocalBottomOverlayReserve.current
+    val basePadding = contentPadding ?: PaddingValues(
         start = 16.dp,
         end = 16.dp,
         top = if (dense) 2.dp else 4.dp,
         bottom = if (dense) 2.dp else 4.dp
     )
+    val padding = if (bottomOverlayReserve > 0.dp) {
+        PaddingValues(
+            start = basePadding.calculateStartPadding(layoutDirNow),
+            end = basePadding.calculateEndPadding(layoutDirNow),
+            top = basePadding.calculateTopPadding(),
+            bottom = basePadding.calculateBottomPadding() + bottomOverlayReserve
+        )
+    } else basePadding
     // 把 item 里真正要用的原始值提到 lambda 外：否则每一项都闭包住整个 playerState，
     // 播放进度每次跳动都会让可见的每一行跟着重组
     val currentId = playerState.mediaId
@@ -335,6 +347,10 @@ fun SongList(
         else -> 1.dp
     }
 
+    val layoutDir = androidx.compose.ui.platform.LocalLayoutDirection.current
+    val listEndPad = padding.calculateEndPadding(layoutDir)
+    val toolbarEndPad = if (listEndPad > 16.dp) listEndPad + 2.dp else 6.dp
+
     Column(modifier = modifier.fillMaxSize()) {
         if (vm.selectionMode) {
             SelectionToolbar(
@@ -346,7 +362,8 @@ fun SongList(
                     else vm.selectAllSongIds(songs.map { it.id })
                 },
                 onAddToPlaylist = { addSelectionToPlaylist = true },
-                onDelete = { confirmMultiDelete = true }
+                onDelete = { confirmMultiDelete = true },
+                endPadding = toolbarEndPad
             )
         }
 
@@ -666,14 +683,15 @@ private fun SelectionToolbar(
     onExit: () -> Unit,
     onToggleAll: () -> Unit,
     onAddToPlaylist: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    endPadding: androidx.compose.ui.unit.Dp = 6.dp
 ) {
     val skin = LocalSkin.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .height(44.dp)
-            .padding(horizontal = 6.dp),
+            .padding(start = 6.dp, end = endPadding),
         verticalAlignment = Alignment.CenterVertically
     ) {
         IconAction(
@@ -925,12 +943,17 @@ fun SongsScreen(
                     onAction = if (vm.searchQuery.isBlank() && pageMode == 0) ({ vm.scan() }) else null
                 )
 
-                pageMode == 0 && vm.viewMode == ViewMode.GRID -> AlbumGrid(
-                    albums = vm.albums,
-                    vm = vm,
-                    playerState = playerState,
-                    onOpenAlbum = onOpenAlbum
-                )
+                pageMode == 0 && vm.viewMode == ViewMode.GRID -> {
+                    val gridAlbums = remember(vm.albums, vm.sortField, vm.sortAscending) {
+                        MediaRepository.sortAlbums(vm.albums, vm.sortField, vm.sortAscending, vm.songStats())
+                    }
+                    AlbumGrid(
+                        albums = gridAlbums,
+                        vm = vm,
+                        playerState = playerState,
+                        onOpenAlbum = onOpenAlbum
+                    )
+                }
 
                 else -> {
                     val listState = rememberLazyListState()
@@ -954,6 +977,7 @@ fun SongsScreen(
                             listState = listState,
                             reportCurrentVisibility = reportCurrentVisibility
                         )
+                        val railBottomReserve = com.sonance.player.ui.components.LocalBottomOverlayReserve.current
                         if (useLetters) {
                             LetterIndexBar(
                                 sections = sections,
@@ -962,7 +986,7 @@ fun SongsScreen(
                                 onSeek = { index -> scope.launch { listState.scrollToItem(index) } },
                                 modifier = Modifier
                                     .align(Alignment.CenterEnd)
-                                    .padding(end = 2.dp)
+                                    .padding(end = 2.dp, bottom = railBottomReserve)
                             )
                         } else {
                             FastScrollBar(
@@ -973,7 +997,7 @@ fun SongsScreen(
                                 onSeek = { index -> scope.launch { listState.scrollToItem(index) } },
                                 modifier = Modifier
                                     .align(Alignment.CenterEnd)
-                                    .padding(end = 2.dp)
+                                    .padding(end = 2.dp, bottom = railBottomReserve)
                             )
                         }
                     }
@@ -1002,7 +1026,7 @@ fun SongsScreen(
                             start = 16.dp,
                             end = 16.dp,
                             top = 8.dp,
-                            bottom = 8.dp
+                            bottom = 8.dp + com.sonance.player.ui.components.LocalBottomOverlayReserve.current
                         ),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -1064,7 +1088,7 @@ fun AlbumGrid(
             start = 16.dp,
             end = 16.dp,
             top = 6.dp,
-            bottom = 18.dp
+            bottom = 18.dp + com.sonance.player.ui.components.LocalBottomOverlayReserve.current
         ),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -1092,13 +1116,14 @@ fun AlbumsScreen(
     onOpenAlbum: (Album) -> Unit
 ) {
     val dense = LocalDenseLayout.current
-    val albums = remember(vm.songs, vm.searchQuery) {
+    val albums = remember(vm.albums, vm.searchQuery, vm.sortField, vm.sortAscending) {
         val all = vm.albums
-        if (vm.searchQuery.isBlank()) all
+        val filtered = if (vm.searchQuery.isBlank()) all
         else all.filter {
             it.name.contains(vm.searchQuery, ignoreCase = true) ||
                 it.artist.contains(vm.searchQuery, ignoreCase = true)
         }
+        MediaRepository.sortAlbums(filtered, vm.sortField, vm.sortAscending, vm.songStats())
     }
 
     Column(modifier.fillMaxSize()) {
@@ -1151,10 +1176,11 @@ fun ArtistsScreen(
     onOpenArtist: (String) -> Unit
 ) {
     val dense = LocalDenseLayout.current
-    val artists = remember(vm.songs, vm.searchQuery) {
+    val artists = remember(vm.artists, vm.searchQuery, vm.sortField, vm.sortAscending) {
         val all = vm.artists
-        if (vm.searchQuery.isBlank()) all
+        val filtered = if (vm.searchQuery.isBlank()) all
         else all.filter { it.name.contains(vm.searchQuery, ignoreCase = true) }
+        MediaRepository.sortArtists(filtered, vm.sortField, vm.sortAscending, vm.songStats())
     }
 
     Column(modifier.fillMaxSize()) {
@@ -1189,7 +1215,7 @@ fun ArtistsScreen(
                     start = 16.dp,
                     end = 16.dp,
                     top = 4.dp,
-                    bottom = 18.dp
+                    bottom = 18.dp + com.sonance.player.ui.components.LocalBottomOverlayReserve.current
                 ),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -1228,12 +1254,24 @@ fun FoldersScreen(
     LaunchedEffect(selectMode) { if (!selectMode) selected = emptySet() }
     BackHandler(enabled = selectMode) { selectMode = false }
 
-    // 显示列表 = 可见文件夹 + 已排除路径（置灰占位）。排除项来自偏好，重扫后仍在。
-    val entries = remember(folders, vm.excludedDirs) {
-        val visible = folders.map { FolderEntry(it, excluded = false) }
+    val entries = remember(folders, vm.excludedDirs, vm.searchQuery, vm.sortField, vm.sortAscending) {
+        val filteredFolders = if (vm.searchQuery.isBlank()) folders else folders.filter {
+            it.name.contains(vm.searchQuery, ignoreCase = true) ||
+                it.path.contains(vm.searchQuery, ignoreCase = true)
+        }
+        val sortedFolders = MediaRepository.sortFolders(
+            filteredFolders,
+            vm.sortField,
+            vm.sortAscending,
+            vm.songStats()
+        )
+        val visible = sortedFolders.map { FolderEntry(it, excluded = false) }
         val known = folders.mapTo(HashSet()) { it.path }
         val hidden = vm.excludedDirs
             .filter { it !in known }
+            .filter { path ->
+                vm.searchQuery.isBlank() || path.contains(vm.searchQuery, ignoreCase = true)
+            }
             .map { path ->
                 FolderEntry(
                     folder = MusicFolder(
@@ -1244,7 +1282,8 @@ fun FoldersScreen(
                     excluded = true
                 )
             }
-        (visible + hidden).sortedBy { it.folder.name.lowercase() }
+            .sortedBy { it.folder.name.lowercase() }
+        visible + hidden
     }
 
     // 文件夹专属动作（排除 / 重新扫描 / 多选态的取消 + 批量排除）。
@@ -1319,7 +1358,7 @@ fun FoldersScreen(
                     start = 16.dp,
                     end = 16.dp,
                     top = 4.dp,
-                    bottom = 18.dp
+                    bottom = 18.dp + com.sonance.player.ui.components.LocalBottomOverlayReserve.current
                 ),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -2293,13 +2332,23 @@ fun LibraryPagerScreen(
                                 actionLabel = if (vm.searchQuery.isBlank()) "重新扫描" else null,
                                 onAction = if (vm.searchQuery.isBlank()) ({ vm.scan() }) else null
                             )
-                            vm.viewMode == ViewMode.GRID -> AlbumGrid(
-                                albums = vm.albums,
-                                vm = vm,
-                                playerState = playerState,
-                                gridState = pageGridState,
-                                onOpenAlbum = onOpenAlbum
-                            )
+                            vm.viewMode == ViewMode.GRID -> {
+                                val gridAlbums = remember(vm.albums, vm.sortField, vm.sortAscending) {
+                                    MediaRepository.sortAlbums(
+                                        vm.albums,
+                                        vm.sortField,
+                                        vm.sortAscending,
+                                        vm.songStats()
+                                    )
+                                }
+                                AlbumGrid(
+                                    albums = gridAlbums,
+                                    vm = vm,
+                                    playerState = playerState,
+                                    gridState = pageGridState,
+                                    onOpenAlbum = onOpenAlbum
+                                )
+                            }
                             else -> {
                                 SongList(
                                     songs = all,
@@ -2435,7 +2484,10 @@ fun LibraryPagerScreen(
             val barGridState = gridStatesNow[barSlot]
             val railModifier = Modifier
                 .align(Alignment.CenterEnd)
-                .padding(end = 2.dp)
+                .padding(
+                    end = 2.dp,
+                    bottom = com.sonance.player.ui.components.LocalBottomOverlayReserve.current
+                )
             if (useLetters) {
                 LetterIndexBar(
                     sections = letterSections,
@@ -2542,7 +2594,7 @@ private fun RecentClearStrip(
  * 但重组范围只有这条 20dp 宽的滚动条，不会波及列表本身。
  */
 @Composable
-private fun FastScrollBar(
+internal fun FastScrollBar(
     itemCount: () -> Int,
     visibleCount: () -> Int,
     firstIndex: () -> Int,
@@ -2687,9 +2739,12 @@ private fun letterRailEnabled(vm: SonanceViewModel, isAllSongs: Boolean): Boolea
 
 /** 按**当前列表顺序**算分组表：只查预构建好的 Map，不做 ICU 转写，主线程也跑得动。 */
 @Composable
-private fun rememberLetterSections(songs: List<Song>, vm: SonanceViewModel): LetterSections {
-    val field = vm.sortField
-    val keys = vm.sortKeys
+internal fun rememberLetterSections(
+    songs: List<Song>,
+    vm: SonanceViewModel,
+    field: com.sonance.player.data.SortField = vm.sortField,
+    keys: Map<Long, com.sonance.player.data.IndexKeys> = vm.sortKeys
+): LetterSections {
     return remember(songs, field, keys) {
         if (keys.isEmpty() || field !in INDEXABLE_SORT_FIELDS) LetterSections.EMPTY
         else LetterSections.build(songs.map { keys[it.id]?.forField(field) ?: "" })
@@ -2709,7 +2764,7 @@ private fun rememberLetterSections(songs: List<Song>, vm: SonanceViewModel): Let
  */
 
 @Composable
-private fun LetterIndexBar(
+internal fun LetterIndexBar(
     sections: LetterSections,
     firstIndex: () -> Int,
     onSeek: (Int) -> Unit,

@@ -388,7 +388,7 @@ static void *uac_io_thread(void *arg) {
         }
 
         if (active_urbs <= 0) {
-            if (++zero_urb_retries > 25) {
+            if (++zero_urb_retries > 250) {
                 LOGE("All URBs lost after transient retries; exiting UAC loop");
                 break;
             }
@@ -419,14 +419,18 @@ static void *uac_io_thread(void *arg) {
             LOGE("poll error: %d", errno);
             break;
         }
-        if (pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) {
-            LOGW("USB device poll hangup/error (unplugged?)");
+        if (pfd.revents & (POLLHUP | POLLNVAL)) {
+            LOGW("USB device poll hangup/nval (unplugged)");
             if (!atomic_load_explicit(&ctx->stop_req, memory_order_relaxed)) {
                 atomic_store_explicit(&ctx->device_lost, 1, memory_order_release);
             }
             break;
         }
-        if (prc == 0) continue;
+        if (prc == 0 && !(pfd.revents & POLLERR)) continue;
+        if ((pfd.revents & POLLERR) && !(pfd.revents & POLLOUT)) {
+            /* Transient bus/power-state POLLERR without POLLHUP: reap below to verify if ENODEV */
+            LOGW("Transient POLLERR on usbdevfs fd; checking URBs");
+        }
 
         /* Reap all completed URBs without blocking */
         for (;;) {
@@ -591,8 +595,8 @@ Java_com_sonance_player_playback_uac_UacNative_nativeStart(
     atomic_store_explicit(&ctx->current_q16, ctx->nominal_q16, memory_order_relaxed);
     ctx->frac_acc = 0;
 
-    /* ~1600 ms target -> pow2 (~2.7-3.0s) ring buffer to absorb heavy background app-switch stalls */
-    uint32_t target_frames = (uint32_t)((uint64_t)sample_rate * 1600 / 1000);
+    /* ~2000 ms target -> pow2 (~2.7-3.0s) ring buffer to absorb heavy UI/screen-off stalls */
+    uint32_t target_frames = (uint32_t)((uint64_t)sample_rate * 2000 / 1000);
     ctx->ring_frames = next_pow2(target_frames);
     ctx->ring_mask = ctx->ring_frames - 1;
     ctx->ring = (uint8_t *)calloc(ctx->ring_frames, (size_t)ctx->frame_bytes);

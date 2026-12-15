@@ -61,11 +61,11 @@ data class SoundFxParams(
     val bassBoostDb: Float = 0f,
     /** Poweramp 式空气高音搁架增益（9.5 kHz High-Shelf，-9..+9 dB） */
     val trebleBoostDb: Float = 0f,
-    /** 超重低音引擎强度 0..1（蝰蛇级低频谐振 + 瞬态冲击 + 可选次谐波八度下潜 + 215 Hz 去浊滤波） */
+    /** 超重低音引擎强度 0..1（LR4 4 阶相位分频 + 带限偶次低音谐波 + 可选 4 阶次谐波下潜 + 230 Hz 轻柔清浊） */
     val viperBass: Float = 0f,
     /** 超重低音谐振中心频率 35..95 Hz */
     val viperBassFreqHz: Float = 52f,
-    /** 超重低音模式：0 = 自然重低音，1 = 蝰蛇炮震，2 = 超潜次低音 */
+    /** 超重低音模式：0 = 自然醇厚，1 = 蝰蛇动感，2 = 深潜低音炮 */
     val viperBassMode: Int = 0,
     /** 高频明晰度与微细节激励 0..1（带通空气谐波微激励 + 瞬态边缘强化 + 7.8 kHz 齿音抑制） */
     val clarity: Float = 0f,
@@ -181,7 +181,7 @@ internal fun effectPreampBudgetDb(params: SoundFxParams, channels: Int = 2): Flo
         0f
     }
     return widthBudget + params.virtualBass * 0.25f + params.reverbWet * 0.25f +
-        params.viperBass * 0.35f + params.clarity * 0.20f + params.tubeDrive * 0.18f
+        params.viperBass * 0.95f + params.clarity * 0.30f + params.tubeDrive * 0.18f
 }
 
 private fun Float.finiteOr(fallback: Float): Float = if (isFinite()) this else fallback
@@ -513,45 +513,45 @@ object SoundPresets {
         )
     )
 
-    /** 蝰蛇超重低音：LR4 4 阶相位对齐分频 + 低频独立动态压缩与瞬态炮震 + 零混叠明晰度，低音震撼深沉且人声稳固零抽吸。 */
+    /** 蝰蛇超重低音：LR4 4 阶相位对齐分频 + 4 阶带限纯偶次低音轮廓 + 4~8 kHz 听觉柔化防刺耳，低频深沉饱满、人声厚润且久听不累。 */
     val VIPER_BASS = SoundPreset(
         id = "viper_bass",
         name = "蝰蛇 · 超重低音",
         category = SoundPresetCategory.SONANCE,
-        description = "LR4 相位对齐分频炮震（50 Hz 紧实下潜 + 低频独立动态限幅防抽吸 + 瞬态鼓点冲击 + 零混叠动态明晰度），低音拳拳到肉且人声稳固通透",
-        character = "分频炮震 · 人声零抽吸",
-        eqDb = floatArrayOf(1.2f, 1.6f, 0.2f, -2.0f, 0.2f, 1.0f, 1.6f, 1.8f, 0.8f, 1.2f),
+        description = "LR4 四阶相位分频 + 带限纯偶次低音轮廓（52 Hz 浑厚弹性下潜、低频独立动态限幅防抽吸），同步柔化 4~8 kHz 听觉刺耳区并保留胸腔暖度，澎湃震撼且丝滑耐听",
+        character = "澎湃下潜 · 丝滑耐听",
+        eqDb = floatArrayOf(1.8f, 2.2f, 0.5f, -0.8f, 0.0f, 0.2f, 0.0f, -0.4f, -0.6f, 0.6f),
         fx = SoundFxParams(
-            virtualBass = 0f, stereoWidth = 1.20f, bassBoostDb = 1.2f, trebleBoostDb = 1.2f,
-            viperBass = 0.78f, viperBassFreqHz = 50f, viperBassMode = 1, clarity = 0.48f
+            virtualBass = 0f, stereoWidth = 1.12f, bassBoostDb = 1.4f, trebleBoostDb = 0f,
+            viperBass = 0.72f, viperBassFreqHz = 52f, viperBassMode = 1, clarity = 0.14f
         )
     )
 
-    /** 超潜次低音炮：LR4 分频隔离 + 施密特滞回锁相二分频（f/2）次谐波，消除乱拍杂音并释放低音炮级极低频物理震感。 */
+    /** 超潜次低音炮：LR4 分频隔离 + 施密特滞回锁相 4 阶纯净次谐波（f/2）+ 柔顺高频听感，释放影院级极低频物理震感且绝不刺耳。 */
     val SUB_CANNON = SoundPreset(
         id = "sub_cannon",
         name = "超潜 · 次低音炮",
         category = SoundPresetCategory.SONANCE,
-        description = "LR4 分频隔离叠加施密特滞回锁相二分频（44 Hz 极低频下潜 + 低频专属稳压限幅），深沉体感低音炮且不压人声",
-        character = "锁相次谐波 · 体感超潜",
-        eqDb = floatArrayOf(1.4f, 1.4f, 0.2f, -2.0f, 0.2f, 1.0f, 1.4f, 1.6f, 0.8f, 1.0f),
+        description = "LR4 分频隔离叠加 4 阶纯净锁相次谐波（44 Hz 影院级胸腔潜震 + 柔顺防刺高频轮廓），深沉厚重且零毛刺、不压人声",
+        character = "纯净次谐波 · 影院超潜",
+        eqDb = floatArrayOf(2.2f, 1.6f, 0.4f, -0.8f, 0.0f, 0.2f, -0.2f, -0.6f, -0.8f, 0.4f),
         fx = SoundFxParams(
-            virtualBass = 0f, stereoWidth = 1.18f, bassBoostDb = 1.2f, trebleBoostDb = 1.0f,
-            viperBass = 0.82f, viperBassFreqHz = 44f, viperBassMode = 2, clarity = 0.42f
+            virtualBass = 0f, stereoWidth = 1.10f, bassBoostDb = 1.2f, trebleBoostDb = 0f,
+            viperBass = 0.76f, viperBassFreqHz = 44f, viperBassMode = 2, clarity = 0.10f
         )
     )
 
-    /** 清澈动感重低音：LR4 分频电子管偶次暖饱和 + 瞬态收紧 + 零混叠高频微细节，兼顾润泽弹性与通透解析。 */
+    /** 清澈动感重低音：LR4 4 阶带限纯偶次暖低音 + 柔和空气延展，兼顾紧实弹跳、自然通透与零齿音耐听度。 */
     val PUNCH_CLEAR_BASS = SoundPreset(
         id = "punch_clear_bass",
         name = "清澈 · 动感低音",
         category = SoundPresetCategory.SONANCE,
-        description = "LR4 自然电子管暖饱和（56 Hz 紧实弹性鼓点 + 零混叠动态明晰度与去齿音），饱满耐听且乐器分离度出众",
-        character = "紧实弹性 · 润泽通透",
-        eqDb = floatArrayOf(1.0f, 1.4f, 0.2f, -1.8f, 0.4f, 1.2f, 1.6f, 1.8f, 0.8f, 1.4f),
+        description = "LR4 带限自然偶次低音（58 Hz 紧实弹性鼓点 + 轻盈极高频空气感与 7.2 kHz 动态去齿音），饱满清爽且久听不累",
+        character = "紧实弹性 · 清爽不刺",
+        eqDb = floatArrayOf(1.2f, 1.8f, 0.4f, -1.0f, 0.2f, 0.4f, 0.4f, 0.0f, -0.4f, 1.2f),
         fx = SoundFxParams(
-            virtualBass = 0f, stereoWidth = 1.22f, bassBoostDb = 1.0f, trebleBoostDb = 1.2f,
-            viperBass = 0.65f, viperBassFreqHz = 56f, viperBassMode = 0, clarity = 0.54f
+            virtualBass = 0f, stereoWidth = 1.16f, bassBoostDb = 1.0f, trebleBoostDb = 0.4f,
+            viperBass = 0.62f, viperBassFreqHz = 58f, viperBassMode = 0, clarity = 0.24f
         )
     )
 
@@ -746,6 +746,10 @@ object SoundPresets {
             SoundFxParams(
                 virtualBass = 0.30f, stereoWidth = 1.22f, bassBoostDb = 2.0f, trebleBoostDb = 1.4f,
                 viperBass = 0.82f, viperBassFreqHz = 50f, viperBassMode = 1, clarity = 0.42f
+            ),
+            SoundFxParams(
+                virtualBass = 0f, stereoWidth = 1.20f, bassBoostDb = 1.2f, trebleBoostDb = 1.2f,
+                viperBass = 0.78f, viperBassFreqHz = 50f, viperBassMode = 1, clarity = 0.48f
             )
         ),
         "sub_cannon" to listOf(
@@ -756,6 +760,10 @@ object SoundPresets {
             SoundFxParams(
                 virtualBass = 0.32f, stereoWidth = 1.18f, bassBoostDb = 2.0f, trebleBoostDb = 1.2f,
                 viperBass = 0.88f, viperBassFreqHz = 42f, viperBassMode = 2, clarity = 0.38f
+            ),
+            SoundFxParams(
+                virtualBass = 0f, stereoWidth = 1.18f, bassBoostDb = 1.2f, trebleBoostDb = 1.0f,
+                viperBass = 0.82f, viperBassFreqHz = 44f, viperBassMode = 2, clarity = 0.42f
             )
         ),
         "punch_clear_bass" to listOf(
@@ -766,6 +774,10 @@ object SoundPresets {
             SoundFxParams(
                 virtualBass = 0.22f, stereoWidth = 1.24f, bassBoostDb = 1.6f, trebleBoostDb = 1.6f,
                 viperBass = 0.68f, viperBassFreqHz = 56f, viperBassMode = 0, clarity = 0.48f
+            ),
+            SoundFxParams(
+                virtualBass = 0f, stereoWidth = 1.22f, bassBoostDb = 1.0f, trebleBoostDb = 1.2f,
+                viperBass = 0.65f, viperBassFreqHz = 56f, viperBassMode = 0, clarity = 0.54f
             )
         ),
         "iem_master" to listOf(
@@ -793,8 +805,26 @@ object SoundPresets {
         val expected = preset.scaled(intensity).second
         val unchanged = raw.isNullOrBlank() ||
             PresetIntensity.entries.any { preset.scaled(it).second == stored } ||
-            legacyFx[preset.id]?.any { it == stored } == true
+            legacyFx[preset.id]?.any { legacy ->
+                legacy == stored || PresetIntensity.entries.any { scaleFxByIntensity(legacy, it) == stored }
+            } == true
         return if (unchanged) RestoredFx(expected, false) else RestoredFx(stored, true)
+    }
+
+    private fun scaleFxByIntensity(fx: SoundFxParams, intensity: PresetIntensity): SoundFxParams {
+        if (intensity == PresetIntensity.MEDIUM) return fx.clamp()
+        return fx.copy(
+            virtualBass = fx.virtualBass * intensity.fxScale,
+            reverbWet = fx.reverbWet * intensity.fxScale,
+            crossfeed = fx.crossfeed * intensity.fxScale,
+            stereoWidth = 1f + (fx.stereoWidth - 1f) * intensity.fxScale,
+            bassBoostDb = fx.bassBoostDb * intensity.eqScale,
+            trebleBoostDb = fx.trebleBoostDb * intensity.eqScale,
+            viperBass = fx.viperBass * intensity.fxScale,
+            clarity = fx.clarity * intensity.fxScale,
+            tubeDrive = fx.tubeDrive * intensity.fxScale,
+            peqBands = fx.peqBands.map { it.copy(gainDb = it.gainDb * intensity.eqScale) }
+        ).clamp()
     }
 
     private const val EQ_STORE_PREFIX = "sound:"

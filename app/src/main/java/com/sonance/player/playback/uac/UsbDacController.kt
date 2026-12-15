@@ -47,6 +47,9 @@ object UsbDacController {
     private var activeAlt: UacAltSetting? = null
     private var activeSampleRate: Int = 0
     private var activeChannels: Int = 0
+    private var lastFollowSource: Boolean = true
+    private var lastDesiredBitDepth: Int = 24
+    private var lastPausedState: Boolean = false
 
     // Hardware volume (in 1/256 dB units per UAC spec)
     private var hwVolSupported = false
@@ -61,7 +64,8 @@ object UsbDacController {
     private var watchdogTask: Runnable? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var perfHintSession: PerformanceHintManager.Session? = null
-    private var perfHintTid: Int = 0
+    private var perfHintTids: IntArray = intArrayOf()
+    private var callerAudioTid: Int = 0
     private var appContext: Context? = null
 
     @Volatile
@@ -346,6 +350,8 @@ object UsbDacController {
         activeAlt = alt
         activeSampleRate = chosenRate
         activeChannels = alt.channels
+        lastFollowSource = followSource
+        lastDesiredBitDepth = desiredBitDepth
         appContext?.let {
             updateWakeLockLocked(it, acquire = true)
             updatePerfHintLocked(it, active = true)
@@ -371,11 +377,74 @@ object UsbDacController {
         val handle = nativeHandle
         if (handle != 0L) UacNative.nativePause(handle, paused)
         synchronized(lock) {
+            lastPausedState = paused
             val active = isAttached && !paused
             appContext?.let {
                 updateWakeLockLocked(it, acquire = active)
                 updatePerfHintLocked(it, active = active)
             }
+        }
+    }
+
+    /** 将上游 ExoPlayer 音频写入线程 TID 也纳入 ADPF 调度保护，避免操作手机或熄屏时解码喂流被抢占/限频。 */
+    fun registerCallerThread(tid: Int) {
+        if (tid <= 0) return
+        synchronized(lock) {
+            if (callerAudioTid == tid) return
+            callerAudioTid = tid
+            if (isAttached && !lastPausedState) {
+                appContext?.let { updatePerfHintLocked(it, active = true) }
+            }
+        }
+    }
+
+    /**
+     * 当流意外停止或报 deviceLost 时，先核查 USB 设备是否仍在系统设备列表中。
+     * 若设备并未物理拔出（常见于熄屏电源切换或操作手机高负载瞬态抖动），在原地重建/重启 UAC 流，
+     * 避免误判为拔出而强行关闭 USB 独占。
+     */
+    fun recoverStreamIfPresent(context: Context): Boolean {
+        val app = context.applicationContext
+        synchronized(lock) {
+            if (!isAttached) return false
+            val dev = claimedDevice ?: return false
+            val um = app.getSystemService(UsbManager::class.java) ?: return false
+            val present = um.deviceList.values.firstOrNull { it.deviceId == dev.deviceId }
+                ?: return false
+            if (activeSampleRate <= 0 || activeChannels <= 0) return false
+
+            val savedRate = activeSampleRate
+            val savedCh = activeChannels
+            val savedBits = lastDesiredBitDepth
+            val savedFollow = lastFollowSource
+            val savedPaused = lastPausedState
+
+            Log.w(TAG, "UAC stream interrupted while DAC still attached; attempting seamless recovery (${savedRate}Hz)")
+
+            // 1) 先尝试在现有 connection 上重启 native 流
+            activeAlt = null
+            val restartedRate = configureAndStart(savedRate, savedCh, savedBits, savedFollow)
+            if (restartedRate > 0) {
+                val h = nativeHandle
+                if (h != 0L) UacNative.nativePause(h, savedPaused)
+                return true
+            }
+
+            // 2) 若内核复位导致旧 fd/interface 失效，重新 openDevice + claimInterface + start
+            if (!um.hasPermission(present)) return false
+            val err = attachLocked(app, um, present)
+            if (err != null) {
+                Log.w(TAG, "UAC full re-attach failed: $err")
+                return false
+            }
+            val reattachedRate = configureAndStart(savedRate, savedCh, savedBits, savedFollow)
+            if (reattachedRate > 0) {
+                val h = nativeHandle
+                if (h != 0L) UacNative.nativePause(h, savedPaused)
+                Log.i(TAG, "UAC seamless recovery succeeded after re-attach (${reattachedRate}Hz)")
+                return true
+            }
+            return false
         }
     }
 
@@ -480,21 +549,35 @@ object UsbDacController {
         stopWatchdogLocked()
         val task = object : Runnable {
             override fun run() {
-                val lost = synchronized(lock) {
+                var needDisconnect = false
+                var needRecover = false
+                synchronized(lock) {
                     if (!isAttached) return
                     val dev = claimedDevice ?: return
-                    val handle = nativeHandle
-                    if (handle != 0L && UacNative.nativeIsDeviceLost(handle)) {
-                        true
-                    } else {
-                        val um = app.getSystemService(UsbManager::class.java)
-                        um != null && um.deviceList.values.none { it.deviceId == dev.deviceId }
+                    val um = app.getSystemService(UsbManager::class.java)
+                    val stillPresent = um != null && um.deviceList.values.any { it.deviceId == dev.deviceId }
+                    if (!stillPresent) {
+                        needDisconnect = true
+                    } else if (activeSampleRate > 0 && !lastPausedState) {
+                        val handle = nativeHandle
+                        val lostOrStopped = handle == 0L ||
+                            UacNative.nativeIsDeviceLost(handle) ||
+                            !UacNative.nativeIsRunning(handle)
+                        if (lostOrStopped) {
+                            needRecover = true
+                        }
                     }
                 }
-                if (lost) {
+                if (needDisconnect) {
                     handleUnexpectedDisconnect(app)
-                } else if (isAttached) {
-                    mainHandler.postDelayed(this, 1_200L)
+                } else {
+                    if (needRecover && !recoverStreamIfPresent(app)) {
+                        handleUnexpectedDisconnect(app)
+                        return
+                    }
+                    if (isAttached) {
+                        mainHandler.postDelayed(this, 1_200L)
+                    }
                 }
             }
         }
@@ -512,24 +595,28 @@ object UsbDacController {
         if (!active) {
             runCatching { perfHintSession?.close() }
             perfHintSession = null
-            perfHintTid = 0
+            perfHintTids = intArrayOf()
             return
         }
         val handle = nativeHandle
-        val tid = if (handle != 0L) UacNative.nativeGetIoThreadId(handle) else 0
-        if (tid <= 0) return
-        if (perfHintSession != null && perfHintTid == tid) return
+        val ioTid = if (handle != 0L) UacNative.nativeGetIoThreadId(handle) else 0
+        val tids = buildList {
+            if (ioTid > 0) add(ioTid)
+            if (callerAudioTid > 0 && callerAudioTid != ioTid) add(callerAudioTid)
+        }.toIntArray()
+        if (tids.isEmpty()) return
+        if (perfHintSession != null && perfHintTids.contentEquals(tids)) return
         runCatching { perfHintSession?.close() }
         perfHintSession = null
-        perfHintTid = 0
+        perfHintTids = intArrayOf()
         runCatching {
             val mgr = app.getSystemService(PerformanceHintManager::class.java) ?: return
-            // 目标 16ms 周期（与 128-packet HS URB 对齐），通知内核 EAS 调度器保护后台音频线程
-            val session = mgr.createHintSession(intArrayOf(tid), 16_000_000L)
+            // 目标 16ms 周期（与 128-packet HS URB 对齐），通知内核 EAS 调度器同时保护 UAC IO 与音频写入线程
+            val session = mgr.createHintSession(tids, 16_000_000L)
             if (session != null) {
                 perfHintSession = session
-                perfHintTid = tid
-                Log.i(TAG, "ADPF PerformanceHintSession active for UAC IO tid=$tid")
+                perfHintTids = tids
+                Log.i(TAG, "ADPF PerformanceHintSession active for UAC tids=${tids.joinToString()}")
             }
         }
     }

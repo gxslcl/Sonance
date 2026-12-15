@@ -26,9 +26,13 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -36,11 +40,19 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -160,6 +172,14 @@ fun SongRow(
     val coverKey = remember(song.title, song.artist) { OnlineCover.keyOf(song.title, song.artist) }
     val coverSeed = remember(song.title, song.artist) { song.title + song.artist }
 
+    val switchConfig = LocalSongSwitchEffectConfig.current
+    val switchRipple = LocalSongSwitchRipple.current
+    val rowScope = rememberCoroutineScope()
+    // 非 state 容器：滚动与点击翻面全程 0 重组、点击当帧零延迟起动
+    val coverCenterRef = remember { FloatArray(2) }
+    val flipJobRef = remember { arrayOf<Job?>(null) }
+    val flipProgress = remember { Animatable(1f) }
+
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -185,7 +205,25 @@ fun SongRow(
                 } else Modifier
             )
             .combinedClickable(
-                onClick = onClick,
+                onClick = {
+                    if (!selectionMode && switchConfig.enabled) {
+                        val durMs = switchConfig.flipDurationMs.coerceIn(260, 1200)
+                        flipJobRef[0]?.cancel()
+                        flipJobRef[0] = rowScope.launch {
+                            flipProgress.snapTo(0f)
+                            flipProgress.animateTo(
+                                targetValue = 1f,
+                                animationSpec = tween(durationMillis = durMs, easing = LinearEasing)
+                            )
+                        }
+                        val cx = coverCenterRef[0]
+                        val cy = coverCenterRef[1]
+                        if (cx > 0f || cy > 0f) {
+                            switchRipple?.invoke(Offset(cx, cy))
+                        }
+                    }
+                    onClick()
+                },
                 onLongClick = if (!selectionMode) longPressActions else null
             )
             .padding(
@@ -234,6 +272,50 @@ fun SongRow(
             seed = coverSeed,
             modifier = Modifier
                 .size(thumb)
+                .then(
+                    if (switchConfig.enabled) {
+                        Modifier
+                            .onGloballyPositioned { coords ->
+                                val pos = coords.positionInRoot()
+                                coverCenterRef[0] = pos.x + coords.size.width * 0.5f
+                                coverCenterRef[1] = pos.y + coords.size.height * 0.5f
+                            }
+                            .graphicsLayer {
+                                val rawP = flipProgress.value
+                                if (rawP >= 0.999f) {
+                                    rotationY = 0f
+                                    scaleX = 1f
+                                    scaleY = 1f
+                                    clip = false
+                                } else {
+                                    // 对称正弦 S 曲线：柔和起势 → 匀柔翻过 90° → 舒缓落定，无前冲后拖割裂感
+                                    val s = (0.5 - 0.5 * cos(PI * rawP)).toFloat()
+                                    val theta = 180f * s
+                                    rotationY = if (theta <= 90f) theta else theta - 180f
+                                    val midArc = sin(PI * s).toFloat()
+                                    val lift = 1f + 0.08f * midArc
+                                    scaleX = lift
+                                    scaleY = lift
+                                    cameraDistance = 14f * density
+                                    shape = RoundedCornerShape(thumbCorner)
+                                    clip = true
+                                }
+                            }
+                            .drawWithContent {
+                                drawContent()
+                                val rawP = flipProgress.value
+                                if (rawP < 0.999f) {
+                                    val s = (0.5 - 0.5 * cos(PI * rawP)).toFloat()
+                                    val midArc = sin(PI * s).toFloat()
+                                    // 过 90° 侧身时给柔和丝绸高光，避免缩成黑缝闪断
+                                    val glintAlpha = 0.24f * midArc
+                                    if (glintAlpha > 0.002f) {
+                                        drawRect(Color.White.copy(alpha = glintAlpha))
+                                    }
+                                }
+                            }
+                    } else Modifier
+                )
                 .then(
                     if (skin.inkTheme) {
                         Modifier.drawWithContent {

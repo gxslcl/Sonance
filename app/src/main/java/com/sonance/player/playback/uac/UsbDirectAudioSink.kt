@@ -59,6 +59,8 @@ class UsbDirectAudioSink(
     private var playbackParams = PlaybackParameters.DEFAULT
     private val sonicProcessor = SonicAudioProcessor()
     private var sonicActive = false
+    @Volatile
+    private var callerThreadBoosted = false
     // 静音静态 AudioTrack 保活：UAC 硬件独占绕过 AudioFlinger 时，ColorOS/Android 后台冻结机制会误判
     // 应用“没有活跃音轨”而冻结进程。用 2KB 全零 MODE_STATIC 静音轨保活，0% CPU、0 声音、不抢焦点，
     // 让后台 USB DAC 独占与抖音等外放应用完全独立并行。
@@ -204,6 +206,7 @@ class UsbDirectAudioSink(
                 startPresentationTimeUs = C.TIME_UNSET
                 inputEnded = false
                 pendingOut = null
+                callerThreadBoosted = false
                 syncSystemMediaVolume(force = true)
                 UsbDacController.setPaused(!playing)
                 if (playing) startSilentKeepalive() else pauseSilentKeepalive()
@@ -229,12 +232,23 @@ class UsbDirectAudioSink(
         if (!directActive) {
             return delegate.handleBuffer(buffer, presentationTimeUs, encodedAccessUnitCount)
         }
-        if (UsbDacController.isDeviceLost() || !UsbDacController.isStreamRunning()) {
-            pauseSilentKeepalive()
-            if (UsbDacController.isAttached) {
-                UsbDacController.handleUnexpectedDisconnect(context)
+        if (!callerThreadBoosted) {
+            callerThreadBoosted = true
+            runCatching {
+                android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO)
+                UsbDacController.registerCallerThread(android.os.Process.myTid())
             }
-            return false
+        }
+        if (UsbDacController.isDeviceLost() || !UsbDacController.isStreamRunning()) {
+            if (UsbDacController.recoverStreamIfPresent(context)) {
+                if (playing) startSilentKeepalive()
+            } else {
+                pauseSilentKeepalive()
+                if (UsbDacController.isAttached) {
+                    UsbDacController.handleUnexpectedDisconnect(context)
+                }
+                return false
+            }
         }
         if (startPresentationTimeUs == C.TIME_UNSET) {
             startPresentationTimeUs = presentationTimeUs
@@ -311,9 +325,17 @@ class UsbDirectAudioSink(
     override fun play() {
         playing = true
         if (directActive) {
-            if (UsbDacController.isDeviceLost() || !UsbDacController.isAttached) {
+            if ((UsbDacController.isDeviceLost() || !UsbDacController.isStreamRunning()) &&
+                !UsbDacController.recoverStreamIfPresent(context)
+            ) {
                 pauseSilentKeepalive()
-                UsbDacController.handleUnexpectedDisconnect(context)
+                if (UsbDacController.isAttached) {
+                    UsbDacController.handleUnexpectedDisconnect(context)
+                }
+                return
+            }
+            if (!UsbDacController.isAttached) {
+                pauseSilentKeepalive()
                 return
             }
             UsbDacController.setPaused(false)
