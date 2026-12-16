@@ -116,6 +116,127 @@ object PcmBus {
     @Volatile
     var lastWriteAtMs: Long = 0L
 
+    // ===== 音频时钟 ↔ 环形缓冲精准时间轴锚点（零锁 seqlock，音频线程零分配）=====
+    @Volatile
+    private var anchorSeq: Long = 0L
+    @Volatile
+    private var anchorRingPos: Long = 0L
+    @Volatile
+    private var anchorMediaTimeUs: Long = -1L
+    @Volatile
+    private var anchorSpeed: Float = 1f
+
+    @Volatile
+    private var playedSeq: Long = 0L
+    @Volatile
+    private var playedMediaTimeUs: Long = -1L
+    @Volatile
+    private var playedAtNanos: Long = 0L
+    @Volatile
+    private var playedActive: Boolean = false
+
+    /** 每次 seek / flush / 切歌递增，通知频谱校准引擎清空旧片段历史，避免跨曲误匹配。 */
+    @Volatile
+    var timelineEpoch: Long = 0L
+        private set
+
+    fun publishWriteAnchor(ringPos: Long, mediaTimeUs: Long, speed: Float) {
+        if (mediaTimeUs < 0L) return
+        val s = anchorSeq + 1L
+        anchorSeq = s
+        anchorRingPos = ringPos
+        anchorMediaTimeUs = mediaTimeUs
+        anchorSpeed = speed.coerceIn(0.25f, 4f)
+        anchorSeq = s + 1L
+    }
+
+    fun publishPlayedPosition(mediaTimeUs: Long, elapsedNanos: Long, playing: Boolean) {
+        if (mediaTimeUs < 0L) return
+        val s = playedSeq + 1L
+        playedSeq = s
+        playedMediaTimeUs = mediaTimeUs
+        playedAtNanos = elapsedNanos
+        playedActive = playing
+        playedSeq = s + 1L
+    }
+
+    fun resetTimeline() {
+        val s1 = anchorSeq + 1L
+        anchorSeq = s1
+        anchorRingPos = 0L
+        anchorMediaTimeUs = -1L
+        anchorSpeed = 1f
+        anchorSeq = s1 + 1L
+
+        val s2 = playedSeq + 1L
+        playedSeq = s2
+        playedMediaTimeUs = -1L
+        playedAtNanos = 0L
+        playedActive = false
+        playedSeq = s2 + 1L
+
+        timelineEpoch++
+    }
+
+    /**
+     * 计算此刻环形缓冲尾端相对「歌曲当前实际出声位置」的精确提前采样数。
+     * 返回 `-1` 表示当前无有效音频时钟锚点（如纯单测环境或起播首帧）。
+     */
+    fun computeClockDelaySamples(nowNanos: Long, sr: Int): Int {
+        if (sr <= 0) return -1
+        var aRing = 0L
+        var aMediaUs = -1L
+        var aSpeed = 1f
+        var okA = false
+        for (attempt in 0 until 3) {
+            val s1 = anchorSeq
+            if ((s1 and 1L) != 0L) continue
+            aRing = anchorRingPos
+            aMediaUs = anchorMediaTimeUs
+            aSpeed = anchorSpeed
+            if (anchorSeq == s1) {
+                okA = true
+                break
+            }
+        }
+        if (!okA || aMediaUs < 0L) return -1
+
+        var pMediaUs = -1L
+        var pNanos = 0L
+        var pActive = false
+        var okP = false
+        for (attempt in 0 until 3) {
+            val s1 = playedSeq
+            if ((s1 and 1L) != 0L) continue
+            pMediaUs = playedMediaTimeUs
+            pNanos = playedAtNanos
+            pActive = playedActive
+            if (playedSeq == s1) {
+                okP = true
+                break
+            }
+        }
+        if (!okP || pMediaUs < 0L || pNanos <= 0L) return -1
+
+        val ageNanos = nowNanos - pNanos
+        if (ageNanos < -50_000_000L || ageNanos > 900_000_000L) return -1
+
+        val interpUs = if (pActive && ageNanos > 0L) {
+            ((ageNanos.coerceAtMost(250_000_000L) / 1000.0) * aSpeed).toLong()
+        } else {
+            0L
+        }
+        val nowPlayedUs = pMediaUs + interpUs
+        val leadMediaUs = aMediaUs - nowPlayedUs
+        // 合理管线提前量范围：允许轻微超前/滞后，防止极端异常值污染读指针
+        if (leadMediaUs < -250_000L || leadMediaUs > 2_600_000L) return -1
+
+        val leadRealSec = (leadMediaUs / 1_000_000.0) / aSpeed.toDouble()
+        val extraWritten = (ring.writePos - aRing).coerceIn(0L, ring.capacity.toLong())
+        val totalSamples = (leadRealSec * sr).toLong() + extraWritten
+        return totalSamples.coerceIn(0L, ring.capacity.toLong()).toInt()
+    }
+
     /**
      * 最近一个音频缓冲的原始 RMS（0..1）。
      *

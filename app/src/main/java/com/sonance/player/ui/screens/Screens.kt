@@ -87,6 +87,7 @@ import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -1259,28 +1260,42 @@ fun ArtistsScreen(
                 subtitle = "扫描本地音乐后，艺术家会自动归类"
             )
         } else {
+            val scope = rememberCoroutineScope()
             val playArtistSongs = remember(vm) { { songs: List<Song> -> vm.playAll(songs) } }
+            val railBottomReserve = com.sonance.player.ui.components.LocalBottomOverlayReserve.current
             com.sonance.player.ui.components.TrackArtworkScrollPause(gridState) { gridState.isScrollInProgress }
-            LazyVerticalGrid(
-                state = gridState,
-                columns = GridCells.Adaptive(158.dp),
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(
-                    start = 16.dp,
-                    end = 16.dp,
-                    top = 4.dp,
-                    bottom = 18.dp + com.sonance.player.ui.components.LocalBottomOverlayReserve.current
-                ),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                items(artists, key = { it.name }, contentType = { "artist_poster" }) { artist ->
-                    ArtistPosterCard(
-                        artist = artist,
-                        onClick = { onOpenArtist(artist.name) },
-                        onPlayAll = { playArtistSongs(artist.songs) }
-                    )
+            Box(Modifier.fillMaxSize()) {
+                LazyVerticalGrid(
+                    state = gridState,
+                    columns = GridCells.Adaptive(158.dp),
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(
+                        start = 16.dp,
+                        end = 18.dp,
+                        top = 4.dp,
+                        bottom = 18.dp + railBottomReserve
+                    ),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    items(artists, key = { it.name }, contentType = { "artist_poster" }) { artist ->
+                        ArtistPosterCard(
+                            artist = artist,
+                            onClick = { onOpenArtist(artist.name) },
+                            onPlayAll = { playArtistSongs(artist.songs) }
+                        )
+                    }
                 }
+                FastScrollBar(
+                    itemCount = { artists.size },
+                    visibleCount = { gridState.layoutInfo.visibleItemsInfo.size },
+                    firstIndex = { gridState.firstVisibleItemIndex },
+                    hapticEnabled = vm.scrollHaptic,
+                    onSeek = { index -> scope.launch { gridState.scrollToItem(index) } },
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .padding(end = 2.dp, bottom = railBottomReserve)
+                )
             }
         }
     }
@@ -2945,18 +2960,33 @@ internal fun FastScrollBar(
     // 一屏就装得下 → 没有滚动条存在的意义
     if (visible >= total) return
 
-    val ratio = (visible.toFloat() / total).coerceIn(0.08f, 1f)
+    val density = LocalDensity.current
+    val rawRatio = (visible.toFloat() / total).coerceIn(0.06f, 0.22f)
     val progress = (firstIndex().toFloat() / (total - visible).coerceAtLeast(1)).coerceIn(0f, 1f)
 
     var trackPx by remember { mutableIntStateOf(1) }
     var dragging by remember { mutableStateOf(false) }
+
+    // 滑块高度：短列表（如收藏 20~50 首）不再无限撑大占满半屏，收束在 38..72dp 且不超过轨道 20%
+    val minThumbPx = with(density) { 38.dp.toPx() }
+    val maxThumbPx = with(density) { 72.dp.toPx() }
+    val thumbPx = (trackPx * rawRatio)
+        .coerceIn(minThumbPx.coerceAtMost(trackPx * 0.20f), maxThumbPx)
+        .coerceAtMost((trackPx * 0.20f).coerceAtLeast(1f))
+    val thumbDp = with(density) { thumbPx.toDp() }
+
+    val latestTotal by rememberUpdatedState(total)
+    val latestVisible by rememberUpdatedState(visible)
+    val latestThumbPx by rememberUpdatedState(thumbPx)
+    val latestTrackPx by rememberUpdatedState(trackPx)
+    val latestOnSeek by rememberUpdatedState(onSeek)
+    val latestHapticEnabled by rememberUpdatedState(hapticEnabled)
 
     // 触觉反馈：按"跨过多少行"节流，而不是每帧都震 ——
     // 每帧震会连成一片嗡嗡声，反而分不清拖动距离。
     // 步长按列表长度自适应：长曲库 1262 首时约每 15 行一下，短列表则更密。
     val haptics = LocalHapticFeedback.current
     var lastTickIndex by remember(total) { mutableIntStateOf(-1) }
-    val hapticStep = (total / 80).coerceAtLeast(3)
     val barW by animateDpAsState(
         targetValue = if (dragging) 11.dp else 5.dp,
         animationSpec = tween(120),
@@ -2970,15 +3000,19 @@ internal fun FastScrollBar(
     // 把滑块拖到最底下会冲过头（想跳到第 total-1 行当首行，可下面已经没有
     // 一屏内容了），列表被 clamp 到底、滑块却还没到手指 —— 拖到底会觉得"发飘"。
     fun seekAt(y: Float) {
-        val thumbPx = trackPx * ratio
-        val span = (trackPx - thumbPx).coerceAtLeast(1f)
-        val p = ((y - thumbPx / 2f) / span).coerceIn(0f, 1f)
-        val target = (p * (total - visible)).roundToInt()
-        onSeek(target)
+        val curTotal = latestTotal
+        val curVisible = latestVisible
+        val curThumbPx = latestThumbPx
+        val curTrackPx = latestTrackPx
+        val span = (curTrackPx - curThumbPx).coerceAtLeast(1f)
+        val p = ((y - curThumbPx / 2f) / span).coerceIn(0f, 1f)
+        val target = (p * (curTotal - curVisible).coerceAtLeast(1)).roundToInt()
+        latestOnSeek(target)
 
         // 跨过 hapticStep 行才震一次；第一次按下（lastTickIndex < 0）也给一下，
         // 让"抓住滑块了"这个动作有确认感
-        if (hapticEnabled) {
+        if (latestHapticEnabled) {
+            val hapticStep = (curTotal / 80).coerceAtLeast(3)
             if (lastTickIndex < 0 || kotlin.math.abs(target - lastTickIndex) >= hapticStep) {
                 lastTickIndex = target
                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -2993,7 +3027,7 @@ internal fun FastScrollBar(
             // 不会和列表的上下滑动抢手势（只有按在这条上才接管）
             .width(20.dp)
             .onSizeChanged { trackPx = it.height.coerceAtLeast(1) }
-            .pointerInput(total, ratio) {
+            .pointerInput(Unit) {
                 val slop = viewConfiguration.touchSlop
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
@@ -3060,13 +3094,12 @@ internal fun FastScrollBar(
                 .clip(CircleShape)
                 .background(skin.text.copy(alpha = if (dragging) 0.14f else 0.06f))
         )
-        // 滑块：高度按可见比例，位置按进度
+        // 滑块：高度封顶 72dp 保持短列表精致比例，位置按进度与实际高度严格对齐
         Box(
             Modifier
                 .width(barW)
-                .fillMaxHeight(ratio)
+                .height(thumbDp)
                 .offset {
-                    val thumbPx = trackPx * ratio
                     IntOffset(0, ((trackPx - thumbPx) * progress).roundToInt())
                 }
                 .clip(CircleShape)

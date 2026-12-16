@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group android:translateX="14.40" android:translateY="14.40" android:scaleX="0.660" android:scaleY="0.660">
+    <group android:rotation="-14" android:pivotX="46" android:pivotY="60">
+    <path android:pathData="M46.00,29.00 H46.00 A22.00,22.00 0 0,1 68.00,51.00 V69.00 A22.00,22.00 0 0,1 46.00,91.00 H46.00 A22.00,22.00 0 0,1 24.00,69.00 V51.00 A22.00,22.00 0 0,1 46.00,29.00 Z" android:strokeColor="#FFFFD7C9" android:strokeAlpha="0.40" android:strokeWidth="0.9">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="linear"
+                android:startX="24.00" android:startY="29.00"
+                android:endX="68.00" android:endY="91.00">
+                <item android:offset="0.0" android:color="#E6F89E7E" />
+                <item android:offset="1.0" android:color="#C7D45846" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    </group>
+    <group android:rotation="14" android:pivotX="74" android:pivotY="60">
+    <path android:pathData="M74.00,29.00 H74.00 A22.00,22.00 0 0,1 96.00,51.00 V69.00 A22.00,22.00 0 0,1 74.00,91.00 H74.00 A22.00,22.00 0 0,1 52.00,69.00 V51.00 A22.00,22.00 0 0,1 74.00,29.00 Z" android:strokeColor="#FFDBEAFE" android:strokeAlpha="0.42" android:strokeWidth="0.9">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="linear"
+                android:startX="52.00" android:startY="29.00"
+                android:endX="96.00" android:endY="91.00">
+                <item android:offset="0.0" android:color="#D694B8D8" />
+                <item android:offset="1.0" android:color="#E04E7094" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    </group>
+    <path android:pathData="M51.00,60.00 a9.00,18.00 0 1,0 18.00,0 a9.00,18.00 0 1,0 -18.00,0 Z" android:fillColor="#FFFFF5EB" android:fillAlpha="0.28" />
+    </group>
+</vector>

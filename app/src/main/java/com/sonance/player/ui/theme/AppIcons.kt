@@ -5,12 +5,18 @@ import com.sonance.player.R
 
 /**
  * 桌面应用图标分组。
- * - [LUXURY]：方案 B 现代微质感扁平（半步通透）19 款全新重绘高定图标。
+ * - [LUXURY]：方案 B 现代微质感扁平（半步通透）19 款高定图标，每款均配齐「暗色 / 亮色」双套风格。
  * - [CLASSIC]：原有 53 款经典全集，完全保留不变。
  */
 enum class AppIconCategory(val title: String, val subtitle: String) {
-    LUXURY("微质感高定", "半步通透 · 雕塑级现代扁平"),
+    LUXURY("微质感高定", "19 款雕塑级扁平 · 暗色 / 亮色一键切换"),
     CLASSIC("经典全集", "原有 53 款多样风格"),
+}
+
+/** 微质感高定图标的暗色 / 亮色风格维度 */
+enum class AppIconTone(val title: String) {
+    DARK("暗色"),
+    LIGHT("亮色"),
 }
 
 /**
@@ -28,6 +34,8 @@ data class AppIconVariant(
     val category: AppIconCategory = AppIconCategory.CLASSIC,
     /** 预览图本身已包含完整满幅底板微光渐变时为 true，设置页卡片无需额外内边距 */
     val fullBleedPreview: Boolean = false,
+    /** 仅 [AppIconCategory.LUXURY] 使用：标识该图标属于暗色套系还是亮色套系 */
+    val tone: AppIconTone = AppIconTone.DARK,
 )
 
 object AppIcons {
@@ -47,6 +55,7 @@ object AppIcons {
         bgArgb: Long,
         category: AppIconCategory = AppIconCategory.CLASSIC,
         fullBleedPreview: Boolean = false,
+        tone: AppIconTone = AppIconTone.DARK,
     ) =
         AppIconVariant(
             id = id,
@@ -57,33 +66,71 @@ object AppIcons {
             bgColor = androidx.compose.ui.graphics.Color(bgArgb),
             category = category,
             fullBleedPreview = fullBleedPreview,
+            tone = tone,
         )
 
-    private fun lux(id: String, label: String, preview: Int, icon: Int, bgArgb: Long) =
-        v(id, label, preview, icon, bgArgb, category = AppIconCategory.LUXURY, fullBleedPreview = true)
+    private fun lux(
+        id: String,
+        label: String,
+        preview: Int,
+        icon: Int,
+        bgArgb: Long,
+        tone: AppIconTone = AppIconTone.DARK,
+    ) = v(id, label, preview, icon, bgArgb, category = AppIconCategory.LUXURY, fullBleedPreview = true, tone = tone)
 
-    /** 全新 19 款微质感高定分组 */
-    val luxury: List<AppIconVariant> = listOf(
-        lux("lux_swave", "清韵双涟 · S 丝带", R.drawable.logo_lux_swave, R.mipmap.ic_launcher_lux_swave, 0xFF0A201C),
-        lux("lux_crest", "声澜三峰 · 丝绸波", R.drawable.logo_lux_crest, R.mipmap.ic_launcher_lux_crest, 0xFF0A201C),
-        lux("lux_petal", "静谧回响 · 渐收声翼", R.drawable.logo_lux_petal, R.mipmap.ic_launcher_lux_petal, 0xFF0A201C),
-        lux("lux_silk_disc", "丝绸黑曜 · 静谧唱片", R.drawable.logo_lux_silk_disc, R.mipmap.ic_launcher_lux_silk_disc, 0xFF13151B),
-        lux("lux_glass_chord", "琉璃和弦 · 三层音片", R.drawable.logo_lux_glass_chord, R.mipmap.ic_launcher_lux_glass_chord, 0xFF0C101C),
-        lux("lux_porcelain_wing", "月白玉翼 · 浅瓷旗舰", R.drawable.logo_lux_porcelain_wing, R.mipmap.ic_launcher_lux_porcelain_wing, 0xFFF3EFE7),
-        lux("lux_celadon_flow", "松烟流金 · 声螺新韵", R.drawable.logo_lux_celadon_flow, R.mipmap.ic_launcher_lux_celadon_flow, 0xFF0E221E),
-        lux("lux_crimson_note", "丝绒绯韵 · 琉璃音符", R.drawable.logo_lux_crimson_note, R.mipmap.ic_launcher_lux_crimson_note, 0xFF9A182D),
-        lux("lux_obsidian_aura", "曜黑声场 · 静谧空间", R.drawable.logo_lux_obsidian_aura, R.mipmap.ic_launcher_lux_obsidian_aura, 0xFF101218),
-        lux("lux_glacier_arc", "冰川音弧 · 三阶折光", R.drawable.logo_lux_glacier_arc, R.mipmap.ic_launcher_lux_glacier_arc, 0xFF0A111E),
-        lux("lux_gilded_crescent", "鎏金弦月 · 双弧环抱", R.drawable.logo_lux_gilded_crescent, R.mipmap.ic_launcher_lux_gilded_crescent, 0xFF11100E),
-        lux("lux_calligraphy_disc", "宣纸墨韵 · 东方禅环", R.drawable.logo_lux_calligraphy_disc, R.mipmap.ic_launcher_lux_calligraphy_disc, 0xFFF2EDE4),
-        lux("lux_velvet_chord", "绯金双柱 · 斜切声阶", R.drawable.logo_lux_velvet_chord, R.mipmap.ic_launcher_lux_velvet_chord, 0xFF310A15),
-        lux("lux_optical_layers", "棱镜叠层 · 空间解析", R.drawable.logo_lux_optical_layers, R.mipmap.ic_launcher_lux_optical_layers, 0xFF0E1017),
-        lux("lux_jade_resonance", "翡翠玉玦 · 偏心玉环", R.drawable.logo_lux_jade_resonance, R.mipmap.ic_launcher_lux_jade_resonance, 0xFF0A201C),
-        lux("lux_dawn_glass", "晨曦双片 · 柔光磨砂", R.drawable.logo_lux_dawn_glass, R.mipmap.ic_launcher_lux_dawn_glass, 0xFFF5EFE6),
-        lux("lux_nocturne_platter", "夜曲破框 · 偏心黑胶", R.drawable.logo_lux_nocturne_platter, R.mipmap.ic_launcher_lux_nocturne_platter, 0xFF101218),
-        lux("lux_abyssal_ribbon", "深海折浪 · 宽幅丝绸", R.drawable.logo_lux_abyssal_ribbon, R.mipmap.ic_launcher_lux_abyssal_ribbon, 0xFF0A1224),
-        lux("lux_stealth_play", "暗刻曜黑 · 低奢声翼", R.drawable.logo_lux_stealth_play, R.mipmap.ic_launcher_lux_stealth_play, 0xFF0E1014),
+    /** 19 款微质感高定 · 暗色套系（保留原有 16 款暗色完全不变 + 为原有 3 款浅瓷补齐暗色版） */
+    val luxuryDark: List<AppIconVariant> = listOf(
+        lux("lux_swave", "清韵双涟 · S 丝带", R.drawable.logo_lux_swave, R.mipmap.ic_launcher_lux_swave, 0xFF0A201C, AppIconTone.DARK),
+        lux("lux_crest", "声澜三峰 · 丝绸波", R.drawable.logo_lux_crest, R.mipmap.ic_launcher_lux_crest, 0xFF0A201C, AppIconTone.DARK),
+        lux("lux_petal", "静谧回响 · 渐收声翼", R.drawable.logo_lux_petal, R.mipmap.ic_launcher_lux_petal, 0xFF0A201C, AppIconTone.DARK),
+        lux("lux_silk_disc", "丝绸黑曜 · 静谧唱片", R.drawable.logo_lux_silk_disc, R.mipmap.ic_launcher_lux_silk_disc, 0xFF13151B, AppIconTone.DARK),
+        lux("lux_glass_chord", "琉璃和弦 · 三层音片", R.drawable.logo_lux_glass_chord, R.mipmap.ic_launcher_lux_glass_chord, 0xFF0C101C, AppIconTone.DARK),
+        lux("lux_d_porcelain_wing", "月白玉翼 · 暗瓷旗舰", R.drawable.logo_lux_d_porcelain_wing, R.mipmap.ic_launcher_lux_d_porcelain_wing, 0xFF14161D, AppIconTone.DARK),
+        lux("lux_celadon_flow", "松烟流金 · 声螺新韵", R.drawable.logo_lux_celadon_flow, R.mipmap.ic_launcher_lux_celadon_flow, 0xFF0E221E, AppIconTone.DARK),
+        lux("lux_crimson_note", "丝绒绯韵 · 琉璃音符", R.drawable.logo_lux_crimson_note, R.mipmap.ic_launcher_lux_crimson_note, 0xFF9A182D, AppIconTone.DARK),
+        lux("lux_obsidian_aura", "曜黑声场 · 静谧空间", R.drawable.logo_lux_obsidian_aura, R.mipmap.ic_launcher_lux_obsidian_aura, 0xFF101218, AppIconTone.DARK),
+        lux("lux_glacier_arc", "冰川音弧 · 三阶折光", R.drawable.logo_lux_glacier_arc, R.mipmap.ic_launcher_lux_glacier_arc, 0xFF0A111E, AppIconTone.DARK),
+        lux("lux_gilded_crescent", "鎏金弦月 · 双弧环抱", R.drawable.logo_lux_gilded_crescent, R.mipmap.ic_launcher_lux_gilded_crescent, 0xFF11100E, AppIconTone.DARK),
+        lux("lux_d_calligraphy_disc", "宣纸墨韵 · 玄墨禅环", R.drawable.logo_lux_d_calligraphy_disc, R.mipmap.ic_launcher_lux_d_calligraphy_disc, 0xFF131418, AppIconTone.DARK),
+        lux("lux_velvet_chord", "绯金双柱 · 斜切声阶", R.drawable.logo_lux_velvet_chord, R.mipmap.ic_launcher_lux_velvet_chord, 0xFF310A15, AppIconTone.DARK),
+        lux("lux_optical_layers", "棱镜叠层 · 空间解析", R.drawable.logo_lux_optical_layers, R.mipmap.ic_launcher_lux_optical_layers, 0xFF0E1017, AppIconTone.DARK),
+        lux("lux_jade_resonance", "翡翠玉玦 · 偏心玉环", R.drawable.logo_lux_jade_resonance, R.mipmap.ic_launcher_lux_jade_resonance, 0xFF0A201C, AppIconTone.DARK),
+        lux("lux_d_dawn_glass", "晨曦双片 · 暮色磨砂", R.drawable.logo_lux_d_dawn_glass, R.mipmap.ic_launcher_lux_d_dawn_glass, 0xFF141620, AppIconTone.DARK),
+        lux("lux_nocturne_platter", "夜曲破框 · 偏心黑胶", R.drawable.logo_lux_nocturne_platter, R.mipmap.ic_launcher_lux_nocturne_platter, 0xFF101218, AppIconTone.DARK),
+        lux("lux_abyssal_ribbon", "深海折浪 · 宽幅丝绸", R.drawable.logo_lux_abyssal_ribbon, R.mipmap.ic_launcher_lux_abyssal_ribbon, 0xFF0A1224, AppIconTone.DARK),
+        lux("lux_stealth_play", "暗刻曜黑 · 低奢声翼", R.drawable.logo_lux_stealth_play, R.mipmap.ic_launcher_lux_stealth_play, 0xFF0E1014, AppIconTone.DARK),
     )
+
+    /** 19 款微质感高定 · 亮色套系（与暗色套系一一对应原位切换，保留原有 3 款浅瓷原样不变） */
+    val luxuryLight: List<AppIconVariant> = listOf(
+        lux("lux_l_swave", "清韵双涟 · 亮色青瓷", R.drawable.logo_lux_l_swave, R.mipmap.ic_launcher_lux_l_swave, 0xFFEAF6F1, AppIconTone.LIGHT),
+        lux("lux_l_crest", "声澜三峰 · 亮色青瓷", R.drawable.logo_lux_l_crest, R.mipmap.ic_launcher_lux_l_crest, 0xFFEAF6F1, AppIconTone.LIGHT),
+        lux("lux_l_petal", "静谧回响 · 亮色青瓷", R.drawable.logo_lux_l_petal, R.mipmap.ic_launcher_lux_l_petal, 0xFFEAF6F1, AppIconTone.LIGHT),
+        lux("lux_l_silk_disc", "丝绸黑曜 · 亮色羊脂", R.drawable.logo_lux_l_silk_disc, R.mipmap.ic_launcher_lux_l_silk_disc, 0xFFF4EFE6, AppIconTone.LIGHT),
+        lux("lux_l_glass_chord", "琉璃和弦 · 亮色晴空", R.drawable.logo_lux_l_glass_chord, R.mipmap.ic_launcher_lux_l_glass_chord, 0xFFECF3FF, AppIconTone.LIGHT),
+        lux("lux_porcelain_wing", "月白玉翼 · 浅瓷旗舰", R.drawable.logo_lux_porcelain_wing, R.mipmap.ic_launcher_lux_porcelain_wing, 0xFFF3EFE7, AppIconTone.LIGHT),
+        lux("lux_l_celadon_flow", "松烟流金 · 亮色天青", R.drawable.logo_lux_l_celadon_flow, R.mipmap.ic_launcher_lux_l_celadon_flow, 0xFFECF5F1, AppIconTone.LIGHT),
+        lux("lux_l_crimson_note", "丝绒绯韵 · 亮色粉瓷", R.drawable.logo_lux_l_crimson_note, R.mipmap.ic_launcher_lux_l_crimson_note, 0xFFFCEEF1, AppIconTone.LIGHT),
+        lux("lux_l_obsidian_aura", "曜黑声场 · 亮色冰银", R.drawable.logo_lux_l_obsidian_aura, R.mipmap.ic_launcher_lux_l_obsidian_aura, 0xFFEFF3FA, AppIconTone.LIGHT),
+        lux("lux_l_glacier_arc", "冰川音弧 · 亮色冰川", R.drawable.logo_lux_l_glacier_arc, R.mipmap.ic_launcher_lux_l_glacier_arc, 0xFFEAF5FE, AppIconTone.LIGHT),
+        lux("lux_l_gilded_crescent", "鎏金弦月 · 亮色象牙", R.drawable.logo_lux_l_gilded_crescent, R.mipmap.ic_launcher_lux_l_gilded_crescent, 0xFFF6F1E5, AppIconTone.LIGHT),
+        lux("lux_calligraphy_disc", "宣纸墨韵 · 东方禅环", R.drawable.logo_lux_calligraphy_disc, R.mipmap.ic_launcher_lux_calligraphy_disc, 0xFFF2EDE4, AppIconTone.LIGHT),
+        lux("lux_l_velvet_chord", "绯金双柱 · 亮色粉瓷", R.drawable.logo_lux_l_velvet_chord, R.mipmap.ic_launcher_lux_l_velvet_chord, 0xFFFBEFF1, AppIconTone.LIGHT),
+        lux("lux_l_optical_layers", "棱镜叠层 · 亮色雪瓷", R.drawable.logo_lux_l_optical_layers, R.mipmap.ic_launcher_lux_l_optical_layers, 0xFFEEF2FC, AppIconTone.LIGHT),
+        lux("lux_l_jade_resonance", "翡翠玉玦 · 亮色青白", R.drawable.logo_lux_l_jade_resonance, R.mipmap.ic_launcher_lux_l_jade_resonance, 0xFFEBF7F2, AppIconTone.LIGHT),
+        lux("lux_dawn_glass", "晨曦双片 · 柔光磨砂", R.drawable.logo_lux_dawn_glass, R.mipmap.ic_launcher_lux_dawn_glass, 0xFFF5EFE6, AppIconTone.LIGHT),
+        lux("lux_l_nocturne_platter", "夜曲破框 · 亮色云母", R.drawable.logo_lux_l_nocturne_platter, R.mipmap.ic_launcher_lux_l_nocturne_platter, 0xFFF3F1EC, AppIconTone.LIGHT),
+        lux("lux_l_abyssal_ribbon", "深海折浪 · 亮色清泉", R.drawable.logo_lux_l_abyssal_ribbon, R.mipmap.ic_launcher_lux_l_abyssal_ribbon, 0xFFECF4FE, AppIconTone.LIGHT),
+        lux("lux_l_stealth_play", "暗刻曜黑 · 亮色钛银", R.drawable.logo_lux_l_stealth_play, R.mipmap.ic_launcher_lux_l_stealth_play, 0xFFF1F3F7, AppIconTone.LIGHT),
+    )
+
+    /** 全部 38 款微质感高定图标（19 款暗色 + 19 款亮色） */
+    val luxury: List<AppIconVariant> = luxuryDark + luxuryLight
+
+    fun luxuryByTone(tone: AppIconTone): List<AppIconVariant> = when (tone) {
+        AppIconTone.DARK -> luxuryDark
+        AppIconTone.LIGHT -> luxuryLight
+    }
 
     /** 原有 53 款经典全集，保持完全不变 */
     val classic: List<AppIconVariant> = listOf(

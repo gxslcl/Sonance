@@ -606,15 +606,15 @@ class Prefs(context: Context) {
         get() = sp.getFloat(KEY_VIZ_EMA, 0.55f).coerceIn(0.1f, 1f)
         set(v) = sp.edit().putFloat(KEY_VIZ_EMA, v.coerceIn(0.1f, 1f)).apply()
 
-    /** 律动柱是否自动匹配当前输出设备延迟（扬声器 / 耳机 / 蓝牙 / USB DAC） */
+    /** 律动柱是否开启「实时频谱频率自动对齐」（比对歌曲与律动频率并自动微调进度） */
     var vizLatencyAutoSync: Boolean
         get() = sp.getBoolean(KEY_VIZ_LATENCY_AUTO, true)
         set(v) = sp.edit().putBoolean(KEY_VIZ_LATENCY_AUTO, v).apply()
 
-    /** 手动设置的律动柱延迟补偿（ms，0..2000，步幅 100ms = 0.1s） */
+    /** 手动设置的律动柱相对偏移（ms，-500..+1000，步幅 50ms = 0.05s；相对歌曲实时播放进度） */
     var vizLatencyMs: Long
-        get() = sp.getLong(KEY_VIZ_LATENCY_MS, 200L).coerceIn(0L, MAX_VIZ_LATENCY_MS)
-        set(v) = sp.edit().putLong(KEY_VIZ_LATENCY_MS, v.coerceIn(0L, MAX_VIZ_LATENCY_MS)).apply()
+        get() = sp.getLong(KEY_VIZ_SYNC_OFFSET_MS, 0L).coerceIn(MIN_VIZ_OFFSET_MS, MAX_VIZ_OFFSET_MS)
+        set(v) = sp.edit().putLong(KEY_VIZ_SYNC_OFFSET_MS, v.coerceIn(MIN_VIZ_OFFSET_MS, MAX_VIZ_OFFSET_MS)).apply()
 
     /** 在律动柱左下角显示实时帧率（排查性能用） */
     var vizShowFps: Boolean
@@ -2292,11 +2292,12 @@ class Prefs(context: Context) {
         const val LYRICS_OFFSET_STEP_MS = 500L
         const val MAX_LYRICS_OFFSET_MS = 30_000L
 
-        /** 律动柱延迟补偿步进与上限（0.0s .. 2.0s，步幅 0.1s） */
-        const val VIZ_LATENCY_STEP_MS = 100L
-        const val MAX_VIZ_LATENCY_MS = 2000L
+        /** 律动柱频谱同步手动微调步进与范围（-0.50s .. +1.00s，步幅 0.05s） */
+        const val VIZ_LATENCY_STEP_MS = 50L
+        const val MIN_VIZ_OFFSET_MS = -500L
+        const val MAX_VIZ_OFFSET_MS = 1000L
         private const val KEY_VIZ_LATENCY_AUTO = "viz_latency_auto_sync"
-        private const val KEY_VIZ_LATENCY_MS = "viz_latency_ms"
+        private const val KEY_VIZ_SYNC_OFFSET_MS = "viz_sync_manual_offset_ms"
 
         private const val KEY_GLASS_CLEARED = "glass_cleared"
         private const val KEY_GLASS_STYLE = "glass_style"

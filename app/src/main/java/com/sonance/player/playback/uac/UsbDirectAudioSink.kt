@@ -5,6 +5,7 @@ import android.media.AudioAttributes as PlatformAudioAttributes
 import android.media.AudioFormat as PlatformAudioFormat
 import android.media.AudioManager
 import android.media.AudioTrack
+import android.os.SystemClock
 import android.util.Log
 import androidx.annotation.OptIn
 import androidx.media3.common.C
@@ -14,9 +15,11 @@ import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.SonicAudioProcessor
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.common.util.Util
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import com.sonance.player.data.Prefs
+import com.sonance.player.playback.PcmBus
 import com.sonance.player.playback.PcmCodec
 import com.sonance.player.playback.SonanceAudioProcessor
 import java.nio.ByteBuffer
@@ -47,6 +50,10 @@ class UsbDirectAudioSink(
     private var sampleRate = 44_100
     private var channels = 2
     private var encoding = C.ENCODING_PCM_16BIT
+    private var sinkInputSampleRate = 0
+    private var sinkInputBytesPerFrame = 0
+    private var lastHandlePtsUs = C.TIME_UNSET
+    private var lastHandleStartPos = 0
     private var playing = false
     private var startPresentationTimeUs = C.TIME_UNSET
     private var startFramesPlayed = 0L
@@ -176,6 +183,21 @@ class UsbDirectAudioSink(
         specifiedBufferSize: Int,
         outputChannels: IntArray?
     ) {
+        sinkInputSampleRate = inputFormat.sampleRate.coerceAtLeast(0)
+        sinkInputBytesPerFrame = if (
+            inputFormat.sampleMimeType == MimeTypes.AUDIO_RAW &&
+            inputFormat.channelCount > 0 &&
+            inputFormat.pcmEncoding != Format.NO_VALUE
+        ) {
+            runCatching { Util.getPcmFrameSize(inputFormat.pcmEncoding, inputFormat.channelCount) }
+                .getOrDefault(0)
+        } else {
+            0
+        }
+        lastHandlePtsUs = C.TIME_UNSET
+        lastHandleStartPos = 0
+        PcmBus.resetTimeline()
+
         if (UsbDacController.isAttached && isDirectEligible(inputFormat)) {
             val desiredBits = when (inputFormat.pcmEncoding) {
                 C.ENCODING_PCM_24BIT -> 24
@@ -229,8 +251,29 @@ class UsbDirectAudioSink(
         presentationTimeUs: Long,
         encodedAccessUnitCount: Int
     ): Boolean {
+        val posBefore = buffer.position()
+        if (presentationTimeUs != C.TIME_UNSET &&
+            (presentationTimeUs != lastHandlePtsUs || posBefore < lastHandleStartPos)
+        ) {
+            lastHandlePtsUs = presentationTimeUs
+            lastHandleStartPos = posBefore
+        }
+        val ringBefore = PcmBus.ring.writePos
+
         if (!directActive) {
-            return delegate.handleBuffer(buffer, presentationTimeUs, encodedAccessUnitCount)
+            val handled = delegate.handleBuffer(buffer, presentationTimeUs, encodedAccessUnitCount)
+            val ringAfter = PcmBus.ring.writePos
+            if (ringAfter > ringBefore &&
+                presentationTimeUs != C.TIME_UNSET &&
+                sinkInputSampleRate > 0 &&
+                sinkInputBytesPerFrame > 0
+            ) {
+                val consumedBytes = (buffer.position() - lastHandleStartPos).coerceAtLeast(0)
+                val consumedFrames = consumedBytes / sinkInputBytesPerFrame
+                val endMediaUs = presentationTimeUs + (consumedFrames.toLong() * 1_000_000L) / sinkInputSampleRate
+                PcmBus.publishWriteAnchor(ringAfter, endMediaUs, playbackParams.speed)
+            }
+            return handled
         }
         if (!callerThreadBoosted) {
             callerThreadBoosted = true
@@ -279,6 +322,17 @@ class UsbDirectAudioSink(
         // 经过清音 64-bit DSP 链路（原声时 1:1 零变换透传）
         audioProcessor.queueInput(dspInput)
         val processed = audioProcessor.getOutput()
+        val ringAfterDirect = PcmBus.ring.writePos
+        if (ringAfterDirect > ringBefore &&
+            presentationTimeUs != C.TIME_UNSET &&
+            sinkInputSampleRate > 0 &&
+            sinkInputBytesPerFrame > 0
+        ) {
+            val consumedBytes = (buffer.position() - lastHandleStartPos).coerceAtLeast(0)
+            val consumedFrames = consumedBytes / sinkInputBytesPerFrame
+            val endMediaUs = presentationTimeUs + (consumedFrames.toLong() * 1_000_000L) / sinkInputSampleRate
+            PcmBus.publishWriteAnchor(ringAfterDirect, endMediaUs, playbackParams.speed)
+        }
         if (!processed.hasRemaining()) return true
 
         val directBuf = ensureDirect(processed)
@@ -356,6 +410,9 @@ class UsbDirectAudioSink(
     }
 
     override fun handleDiscontinuity() {
+        lastHandlePtsUs = C.TIME_UNSET
+        lastHandleStartPos = 0
+        PcmBus.resetTimeline()
         if (directActive) {
             // 无缝自动切下一曲时重新锚定新曲时间基准，确保进度条从 0:00 精准起步
             startPresentationTimeUs = C.TIME_UNSET
@@ -365,6 +422,9 @@ class UsbDirectAudioSink(
     }
 
     override fun flush() {
+        lastHandlePtsUs = C.TIME_UNSET
+        lastHandleStartPos = 0
+        PcmBus.resetTimeline()
         if (directActive) {
             UsbDacController.flush()
             if (sonicActive) sonicProcessor.flush()
@@ -407,7 +467,12 @@ class UsbDirectAudioSink(
         pendingOut = null
         startPresentationTimeUs = C.TIME_UNSET
         startFramesPlayed = 0L
+        lastHandlePtsUs = C.TIME_UNSET
+        lastHandleStartPos = 0
+        sinkInputSampleRate = 0
+        sinkInputBytesPerFrame = 0
         inputEnded = false
+        PcmBus.resetTimeline()
         if (directActive) {
             UsbDacController.flush()
             audioProcessor.reset()
@@ -439,10 +504,18 @@ class UsbDirectAudioSink(
     }
 
     override fun getCurrentPositionUs(sourceEnded: Boolean): Long {
-        if (!directActive) return delegate.getCurrentPositionUs(sourceEnded)
-        if (startPresentationTimeUs == C.TIME_UNSET) return AudioSink.CURRENT_POSITION_NOT_SET
-        val deltaFrames = (UsbDacController.getFramesPlayed() - startFramesPlayed).coerceAtLeast(0L)
-        return startPresentationTimeUs + (deltaFrames * 1_000_000L) / sampleRate.coerceAtLeast(1)
+        val posUs = if (!directActive) {
+            delegate.getCurrentPositionUs(sourceEnded)
+        } else if (startPresentationTimeUs == C.TIME_UNSET) {
+            AudioSink.CURRENT_POSITION_NOT_SET
+        } else {
+            val deltaFrames = (UsbDacController.getFramesPlayed() - startFramesPlayed).coerceAtLeast(0L)
+            startPresentationTimeUs + (deltaFrames * 1_000_000L) / sampleRate.coerceAtLeast(1)
+        }
+        if (posUs != AudioSink.CURRENT_POSITION_NOT_SET && posUs >= 0L) {
+            PcmBus.publishPlayedPosition(posUs, SystemClock.elapsedRealtimeNanos(), playing)
+        }
+        return posUs
     }
 
     override fun setVolume(volume: Float) {

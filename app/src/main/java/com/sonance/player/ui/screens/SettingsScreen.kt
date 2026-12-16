@@ -148,6 +148,7 @@ import com.sonance.player.ui.icon.SonanceIcons
 import com.sonance.player.ui.sheets.ScanScopeSheet
 import com.sonance.player.ui.sheets.sleepCountdownChipLabel
 import com.sonance.player.ui.theme.AppIconCategory
+import com.sonance.player.ui.theme.AppIconTone
 import com.sonance.player.ui.theme.AppIconVariant
 import com.sonance.player.ui.theme.AppIcons
 import com.sonance.player.ui.theme.GlassStyle
@@ -6302,10 +6303,21 @@ internal fun AppIconGrid(currentId: String, onSelect: (String) -> Unit) {
     var activeCategory by remember {
         mutableStateOf(AppIconCategory.LUXURY)
     }
-    val items = remember(activeCategory) { AppIcons.byCategory(activeCategory) }
+    var luxuryTone by remember {
+        mutableStateOf(
+            if (currentVariant?.category == AppIconCategory.LUXURY) currentVariant.tone
+            else AppIconTone.DARK
+        )
+    }
+    val items = remember(activeCategory, luxuryTone) {
+        when (activeCategory) {
+            AppIconCategory.LUXURY -> AppIcons.luxuryByTone(luxuryTone)
+            AppIconCategory.CLASSIC -> AppIcons.classic
+        }
+    }
 
     Column(Modifier.fillMaxWidth()) {
-        // 分组切换胶囊：微质感高定（19 款） / 经典全集（53 款）
+        // 分组切换胶囊：微质感高定（19 款双色） / 经典全集（53 款）
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -6317,7 +6329,7 @@ internal fun AppIconGrid(currentId: String, onSelect: (String) -> Unit) {
         ) {
             AppIconCategory.entries.forEach { cat ->
                 val selectedTab = cat == activeCategory
-                val count = AppIcons.byCategory(cat).size
+                val count = if (cat == AppIconCategory.LUXURY) AppIcons.luxuryDark.size else AppIcons.classic.size
                 val hasCurrent = currentVariant?.category == cat
                 Box(
                     modifier = Modifier
@@ -6362,27 +6374,108 @@ internal fun AppIconGrid(currentId: String, onSelect: (String) -> Unit) {
 
         Spacer(Modifier.height(8.dp))
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = activeCategory.subtitle,
-                style = MaterialTheme.typography.labelSmall,
-                color = skin.textDim,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
-            if (currentVariant != null) {
+        if (activeCategory == AppIconCategory.LUXURY) {
+            // 高定分组专属「暗色 / 亮色」切换开关：原位切换 19 款同源双色，不混排
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = if (luxuryTone == AppIconTone.DARK) "高定暗色套系" else "高定亮色套系",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Medium,
+                        color = skin.text,
+                        maxLines = 1
+                    )
+                    if (currentVariant != null) {
+                        val toneSuffix = if (currentVariant.category == AppIconCategory.LUXURY) {
+                            " · ${currentVariant.tone.title}"
+                        } else ""
+                        Text(
+                            text = "当前：${currentVariant.label.substringBefore(" · ")}$toneSuffix",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = skin.accent,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                Spacer(Modifier.width(10.dp))
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(11.dp))
+                        .background(skin.softPillBg())
+                        .border(0.75.dp, skin.glassCardBorder(), RoundedCornerShape(11.dp))
+                        .padding(2.5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    AppIconTone.entries.forEach { tone ->
+                        val active = tone == luxuryTone
+                        val hasSelectedInTone = currentVariant?.category == AppIconCategory.LUXURY &&
+                            currentVariant.tone == tone
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.5.dp))
+                                .background(
+                                    if (active) skin.accent.copy(alpha = 0.22f) else Color.Transparent
+                                )
+                                .then(
+                                    if (active) Modifier.border(
+                                        0.85.dp,
+                                        skin.accent.copy(alpha = 0.55f),
+                                        RoundedCornerShape(8.5.dp)
+                                    ) else Modifier
+                                )
+                                .clickable { luxuryTone = tone }
+                                .padding(horizontal = 11.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            if (hasSelectedInTone) {
+                                Box(
+                                    Modifier
+                                        .size(5.dp)
+                                        .clip(CircleShape)
+                                        .background(skin.accent)
+                                )
+                            }
+                            Text(
+                                text = tone.title,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                                color = if (active) skin.accent else skin.textMuted,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            }
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Text(
-                    text = "当前：${currentVariant.label.substringBefore(" · ")}",
+                    text = activeCategory.subtitle,
                     style = MaterialTheme.typography.labelSmall,
-                    color = skin.accent,
+                    color = skin.textDim,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
                 )
+                if (currentVariant != null) {
+                    Text(
+                        text = "当前：${currentVariant.label.substringBefore(" · ")}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = skin.accent,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         }
 

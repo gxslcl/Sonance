@@ -72,7 +72,6 @@ import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
@@ -2430,11 +2429,7 @@ private fun CompactLayout(
             shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
             containerColor = skin.surface.solidSurface(),
             scrimColor = Color.Black.copy(alpha = 0.56f),
-            dragHandle = {
-                BottomSheetDefaults.DragHandle(
-                    color = skin.textMuted.copy(alpha = 0.42f)
-                )
-            }
+            dragHandle = null
         ) {
             ViewPickerSheet(
                 vm = vm,
@@ -2523,7 +2518,7 @@ private fun ViewPickerSheet(
         modifier = Modifier
             .fillMaxWidth()
             .drawBehind {
-                // 顶部极轻主题微晕，呼应暗幕/琉璃氛围感
+                // 顶部极轻主题微晕，从弹窗顶边圆角无缝向下过渡
                 val glowH = (size.height * 0.42f).coerceAtLeast(180f)
                 drawRect(
                     brush = Brush.verticalGradient(
@@ -2536,44 +2531,61 @@ private fun ViewPickerSheet(
                 )
             }
     ) {
-        AnimatedContent(
-            targetState = managingTabs,
-            transitionSpec = {
-                if (targetState) {
-                    (slideInHorizontally(tween(260, easing = FastOutSlowInEasing)) { it / 3 } +
-                        fadeIn(tween(220))) togetherWith
-                        (slideOutHorizontally(tween(200, easing = FastOutSlowInEasing)) { -it / 5 } +
-                            fadeOut(tween(160)))
+        Column(modifier = Modifier.fillMaxWidth()) {
+            // 与播放页「更多」弹窗一致的紧凑拖动把手（总高 24dp，融入背景无色差断层）
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 10.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    Modifier
+                        .width(36.dp)
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(skin.textMuted.copy(alpha = 0.36f))
+                )
+            }
+            AnimatedContent(
+                targetState = managingTabs,
+                transitionSpec = {
+                    if (targetState) {
+                        (slideInHorizontally(tween(260, easing = FastOutSlowInEasing)) { it / 3 } +
+                            fadeIn(tween(220))) togetherWith
+                            (slideOutHorizontally(tween(200, easing = FastOutSlowInEasing)) { -it / 5 } +
+                                fadeOut(tween(160)))
+                    } else {
+                        (slideInHorizontally(tween(260, easing = FastOutSlowInEasing)) { -it / 5 } +
+                            fadeIn(tween(220))) togetherWith
+                            (slideOutHorizontally(tween(200, easing = FastOutSlowInEasing)) { it / 3 } +
+                                fadeOut(tween(160)))
+                    }
+                },
+                label = "viewSheetLevel"
+            ) { inManager ->
+                if (!inManager) {
+                    ViewSheetMainPage(
+                        vm = vm,
+                        current = current,
+                        scanning = scanning,
+                        tileSurface = tileSurface,
+                        idleBorder = idleBorder,
+                        hairline = hairline,
+                        onPick = onPick,
+                        onScan = onScan,
+                        onOpenWall = onOpenWall,
+                        onOpenDlna = onOpenDlna,
+                        onOpenTabManager = { managingTabs = true }
+                    )
                 } else {
-                    (slideInHorizontally(tween(260, easing = FastOutSlowInEasing)) { -it / 5 } +
-                        fadeIn(tween(220))) togetherWith
-                        (slideOutHorizontally(tween(200, easing = FastOutSlowInEasing)) { it / 3 } +
-                            fadeOut(tween(160)))
+                    PagerTabBarSubPage(
+                        vm = vm,
+                        tileSurface = tileSurface,
+                        idleBorder = idleBorder,
+                        onBack = { managingTabs = false }
+                    )
                 }
-            },
-            label = "viewSheetLevel"
-        ) { inManager ->
-            if (!inManager) {
-                ViewSheetMainPage(
-                    vm = vm,
-                    current = current,
-                    scanning = scanning,
-                    tileSurface = tileSurface,
-                    idleBorder = idleBorder,
-                    hairline = hairline,
-                    onPick = onPick,
-                    onScan = onScan,
-                    onOpenWall = onOpenWall,
-                    onOpenDlna = onOpenDlna,
-                    onOpenTabManager = { managingTabs = true }
-                )
-            } else {
-                PagerTabBarSubPage(
-                    vm = vm,
-                    tileSurface = tileSurface,
-                    idleBorder = idleBorder,
-                    onBack = { managingTabs = false }
-                )
             }
         }
     }
@@ -2602,7 +2614,7 @@ private fun ViewSheetMainPage(
             .verticalScroll(rememberScrollState())
             .navigationBarsPadding()
             .padding(horizontal = 18.dp)
-            .padding(top = 2.dp, bottom = 20.dp),
+            .padding(bottom = 20.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         // 1) 顶部轻标题栏 + 右上角「扫描曲库」胶囊
@@ -3096,7 +3108,7 @@ private fun PagerTabBarSubPage(
             .verticalScroll(rememberScrollState())
             .navigationBarsPadding()
             .padding(horizontal = 18.dp)
-            .padding(top = 2.dp, bottom = 22.dp),
+            .padding(bottom = 22.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Row(

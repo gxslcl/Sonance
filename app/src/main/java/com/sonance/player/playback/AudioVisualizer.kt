@@ -1,7 +1,5 @@
 package com.sonance.player.playback
 
-import android.content.Context
-import android.media.AudioManager
 import android.os.SystemClock
 import android.util.Log
 import kotlin.math.PI
@@ -10,6 +8,7 @@ import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.ln
 import kotlin.math.pow
+import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
 import kotlin.math.tanh
@@ -56,11 +55,28 @@ class AudioVisualizer(barCount: Int) {
     var emaAlpha: Float = 0.55f
 
     /**
-     * 输出延迟补偿（ms，0..2000）。
-     * 用于把“音频线程采集 PCM”回退到“扬声器 / 蓝牙 / USB DAC 实际出声”的时刻，解决律动柱与音乐节奏错位。
+     * 相对「硬件音频播放时钟」的固定同步偏移（ms，-500..+1000）：
+     * - 0 = 严格锁定当前出声采样；
+     * - 负值 = 律动柱向前推进（提前，用于抵消 EMA/物理惯性滞后）；
+     * - 正值 = 律动柱向后延迟（延后）。
+     * 平时保持完全固定，仅在用户主动点击「检测校准」完成单次检测或手动 ± 微调时更新。
      */
     @Volatile
-    var targetLatencyMs: Long = OUTPUT_LATENCY_MS
+    var syncOffsetMs: Long = 0L
+
+    /** 单次点击校准状态快照（平时为 IDLE，零后台检测开销）。 */
+    @Volatile
+    var syncState: VizSyncState = VizSyncState()
+        private set
+
+    private val spectralSync = SpectralSyncEngine()
+    private val displayedLevels = FloatArray(bars)
+    @Volatile
+    private var hasDisplayedLevels = false
+    @Volatile
+    private var calibrationActive = false
+    @Volatile
+    private var calibBaseOffsetMs = 0L
 
     /**
      * 每根柱子自己的历史峰值，缓慢衰减。
@@ -79,6 +95,10 @@ class AudioVisualizer(barCount: Int) {
     private val fftN = 1024
     private val re = FloatArray(fftN)
     private val im = FloatArray(fftN)
+    private val refRe = FloatArray(fftN)
+    private val refIm = FloatArray(fftN)
+    private val refBands = FloatArray(SpectralSyncEngine.BAND_COUNT)
+    private val vizBands = FloatArray(SpectralSyncEngine.BAND_COUNT)
     private val hann = FloatArray(fftN)
     private val twRe = FloatArray(fftN / 2)
     private val twIm = FloatArray(fftN / 2)
@@ -102,6 +122,8 @@ class AudioVisualizer(barCount: Int) {
     private var lastSeenBuffers = -1L
     private var lastDataAtMs = 0L
     private var lastReadDelaySamples = -1
+    private var lastTimelineEpoch = -1L
+    private var lastSyncEvalAtMs = 0L
     private var lastLogAtMs = 0L
 
     /** 累计真正跑过的 FFT 次数，用来确认门控是否生效 */
@@ -181,12 +203,67 @@ class AudioVisualizer(barCount: Int) {
 
     fun stop() {
         levels.fill(0f)
+        displayedLevels.fill(0f)
+        hasDisplayedLevels = false
+        calibrationActive = false
         lastSeenBuffers = -1L
         lastReadDelaySamples = -1
+        lastTimelineEpoch = -1L
+        lastSyncEvalAtMs = 0L
+        spectralSync.resetAll()
+        if (syncState.phase == VizCalibrationPhase.CALIBRATING) {
+            syncState = VizSyncState(
+                phase = VizCalibrationPhase.IDLE,
+                fixedOffsetMs = syncOffsetMs.toInt()
+            )
+        }
         if (acquiredConsumer) {
             PcmBus.releaseConsumer()
             acquiredConsumer = false
         }
+    }
+
+    /**
+     * 由渲染层在 `physics.step(...)` 之后提交当前真正画在屏幕上的柱高，
+     * 仅在单次点击校准期间参与频率与相位比对。
+     */
+    fun submitDisplayedLevels(pos: FloatArray) {
+        if (!calibrationActive) return
+        val n = minOf(pos.size, displayedLevels.size)
+        if (n <= 0) return
+        System.arraycopy(pos, 0, displayedLevels, 0, n)
+        hasDisplayedLevels = true
+    }
+
+    /**
+     * 用户主动点击「检测校准」时触发一次约 1.8 秒的单次频谱检测：
+     * 检测期间保持读取偏移恒定以获得最清晰的互相关峰，算出需要前进或后退的毫秒数后立刻锁定并停止检测。
+     */
+    fun startOneShotCalibration(currentOffsetMs: Long) {
+        val clamped = currentOffsetMs.coerceIn(MIN_MANUAL_OFFSET_MS, MAX_MANUAL_OFFSET_MS)
+        syncOffsetMs = clamped
+        calibBaseOffsetMs = clamped
+        spectralSync.resetAll()
+        lastSyncEvalAtMs = 0L
+        calibrationActive = true
+        syncState = VizSyncState(
+            phase = VizCalibrationPhase.CALIBRATING,
+            progressPercent = 0,
+            fixedOffsetMs = clamped.toInt()
+        )
+    }
+
+    /** 取消正在进行的单次检测，或手动微调后立刻固定到指定偏移值。 */
+    fun cancelCalibration(fixedOffsetMs: Long = syncOffsetMs) {
+        val clamped = fixedOffsetMs.coerceIn(MIN_MANUAL_OFFSET_MS, MAX_MANUAL_OFFSET_MS)
+        calibrationActive = false
+        syncOffsetMs = clamped
+        spectralSync.resetAll()
+        lastSyncEvalAtMs = 0L
+        syncState = VizSyncState(
+            phase = VizCalibrationPhase.IDLE,
+            fixedOffsetMs = clamped.toInt()
+        )
     }
 
     /**
@@ -197,24 +274,64 @@ class AudioVisualizer(barCount: Int) {
      * @return true 表示当前有有效实时频谱数据，false 表示暂停或已超时断流
      */
     fun poll(level: Float, active: Boolean): Boolean {
-        if (!active || !PcmBus.ready) return false
+        if (!active || !PcmBus.ready) {
+            if (!active && calibrationActive) {
+                calibrationActive = false
+                spectralSync.resetAll()
+                syncState = VizSyncState(
+                    phase = VizCalibrationPhase.FAILED,
+                    fixedOffsetMs = syncOffsetMs.toInt(),
+                    resultMessage = "播放已暂停，请播放歌曲后再点击校准"
+                )
+            }
+            return false
+        }
 
         val seen = PcmBus.buffersSeen
         val now = SystemClock.elapsedRealtime()
+        val nowNanos = SystemClock.elapsedRealtimeNanos()
         val sr = PcmBus.sampleRate.coerceIn(8_000, 384_000)
-        val lastWrite = PcmBus.lastWriteAtMs
-        val elapsedSinceWriteMs = if (lastWrite > 0L) (now - lastWrite).coerceIn(0L, STALE_GRACE_MS) else 0L
-        val configuredLatency = targetLatencyMs.coerceIn(0L, MAX_LATENCY_MS)
-        val targetDelayMs = (configuredLatency - elapsedSinceWriteMs).coerceAtLeast(0L)
-        val delaySamples = ((sr.toLong() * targetDelayMs) / 1000L).toInt()
+
+        val epoch = PcmBus.timelineEpoch
+        if (epoch != lastTimelineEpoch) {
+            lastTimelineEpoch = epoch
+            lastReadDelaySamples = -1
+            if (calibrationActive) {
+                // 检测中途切歌/拖动进度时清空旧片段样本重新采集，避免跨段误判
+                spectralSync.resetAll()
+                lastSyncEvalAtMs = 0L
+            }
+        }
+
+        val clockDelaySamples = PcmBus.computeClockDelaySamples(nowNanos, sr)
+        val hasClock = clockDelaySamples >= 0
+        val baseDelaySamples = if (hasClock) {
+            clockDelaySamples
+        } else {
+            val lastWrite = PcmBus.lastWriteAtMs
+            val elapsedSinceWriteMs = if (lastWrite > 0L) (now - lastWrite).coerceIn(0L, STALE_GRACE_MS) else 0L
+            val fallbackMs = (FALLBACK_PIPELINE_MS - elapsedSinceWriteMs).coerceAtLeast(0L)
+            ((sr.toLong() * fallbackMs) / 1000L).toInt()
+        }
+
+        val activeOffsetMs = (if (calibrationActive) calibBaseOffsetMs else syncOffsetMs)
+            .coerceIn(MIN_MANUAL_OFFSET_MS, MAX_MANUAL_OFFSET_MS)
+        val offsetSamples = ((sr.toDouble() * activeOffsetMs) / 1000.0).roundToInt()
+        val maxAvailDelay = (PcmBus.ring.writePos.coerceAtMost(PcmBus.ring.capacity.toLong()).toInt() - fftN)
+            .coerceAtLeast(0)
+        val delaySamples = (baseDelaySamples + offsetSamples).coerceIn(0, maxAvailDelay)
 
         if (seen == lastSeenBuffers) {
-            if (now - lastDataAtMs > STALE_GRACE_MS) return false
+            val staleGrace = if (hasClock && baseDelaySamples > fftN) STALE_GRACE_WITH_CLOCK_MS else STALE_GRACE_MS
+            if (now - lastDataAtMs > staleGrace) return false
             // 大缓冲间歇送数期间，随着真实播放进度推进滑动延迟读取位置；seek 刚 flush 尚未攒够 1 帧时暂沿用上帧防闪断
             if ((fftCount > 0L && PcmBus.ring.writePos < fftN) ||
                 lastReadDelaySamples < 0 ||
                 abs(delaySamples - lastReadDelaySamples) < fftN / 8
             ) {
+                if (calibrationActive && now - lastSyncEvalAtMs >= SpectralSyncEngine.TICK_MS) {
+                    stepOneShotCalibration(now, sr, baseDelaySamples)
+                }
                 return true
             }
         } else {
@@ -235,18 +352,127 @@ class AudioVisualizer(barCount: Int) {
         computeBands(level, active)
         fftCount++
 
-        // 每 ~3 秒打一条，便于确认门控与灵敏度是否正常
+        if (calibrationActive && now - lastSyncEvalAtMs >= SpectralSyncEngine.TICK_MS) {
+            stepOneShotCalibration(now, sr, baseDelaySamples)
+        }
+
+        // 每 ~3 秒打一条，便于确认门控与固定偏移状态
         if (now - lastLogAtMs > 3000L) {
             lastLogAtMs = now
             var mx = 0f
             for (v in levels) if (v > mx) mx = v
             Log.i(
                 TAG,
-                "levels max=$mx fftCount=$fftCount ready=${PcmBus.ready} " +
-                    "sr=${PcmBus.sampleRate} ch=${PcmBus.channels}"
+                "levels max=$mx fftCount=$fftCount sr=$sr offset=${syncOffsetMs}ms calib=$calibrationActive"
             )
         }
         return true
+    }
+
+    /**
+     * 仅在用户点击「检测校准」后的 ~1.8 秒内运行：采集歌曲当前出声频谱与屏幕律动柱高度，
+     * 采满后一次性计算需要前进或后退的偏移量，立即锁定并彻底停止检测。
+     */
+    private fun stepOneShotCalibration(nowMs: Long, sr: Int, baseDelaySamples: Int) {
+        lastSyncEvalAtMs = nowMs
+        if (PcmBus.ring.readDelayed(refRe, fftN, baseDelaySamples) < fftN) return
+
+        var i = 0
+        while (i < fftN) {
+            refRe[i] *= hann[i]
+            refIm[i] = 0f
+            i++
+        }
+        fft(refRe, refIm)
+
+        if (sr > 0 && sr != activeBandSampleRate) {
+            activeBandSampleRate = sr
+            activeBandEdges = buildBandEdges(levels.size, fftN, sr)
+        }
+        val edges = activeBandEdges
+        val bins = fftN / 2
+        val nBars = levels.size
+        val groups = SpectralSyncEngine.BAND_COUNT
+        val vizSource = if (hasDisplayedLevels) displayedLevels else levels
+
+        var g = 0
+        while (g < groups) {
+            val barStart = (g * nBars) / groups
+            val barEnd = (((g + 1) * nBars) / groups).coerceAtLeast(barStart + 1).coerceAtMost(nBars)
+            val binLo = edges[barStart]
+            val binHi = edges[barEnd]
+
+            var sumSq = 0f
+            var binCount = 0
+            var k = binLo
+            while (k < binHi && k < bins) {
+                val rr = refRe[k]
+                val ii = refIm[k]
+                sumSq += rr * rr + ii * ii
+                binCount++
+                k++
+            }
+            val avg = if (binCount > 0) sqrt(sumSq / binCount) * FFT_SCALE else 0f
+            refBands[g] = (ln(1f + avg) / maxLog * BAND_GAIN).coerceIn(0f, 1.5f)
+
+            var vizSum = 0f
+            var b = barStart
+            while (b < barEnd) {
+                vizSum += vizSource[b].coerceIn(0f, 1.2f)
+                b++
+            }
+            vizBands[g] = vizSum / (barEnd - barStart).coerceAtLeast(1)
+            g++
+        }
+
+        val recorded = spectralSync.recordOneShotSample(refBands, vizBands)
+        val pct = ((recorded * 100) / SpectralSyncEngine.ONE_SHOT_SAMPLES).coerceIn(0, 99)
+        if (recorded < SpectralSyncEngine.ONE_SHOT_SAMPLES) {
+            syncState = VizSyncState(
+                phase = VizCalibrationPhase.CALIBRATING,
+                progressPercent = pct,
+                fixedOffsetMs = calibBaseOffsetMs.toInt()
+            )
+            return
+        }
+
+        // 采满单次窗口 → 一次性结算前进/后退调整量并立即固定停止检测
+        val res = spectralSync.finalizeOneShot()
+        calibrationActive = false
+        spectralSync.resetAll()
+
+        if (!res.confident) {
+            syncState = VizSyncState(
+                phase = VizCalibrationPhase.FAILED,
+                progressPercent = 0,
+                matchPercent = res.matchPercent,
+                fixedOffsetMs = calibBaseOffsetMs.toInt(),
+                resultMessage = "当前片段过安静或节奏不明显，请播放有节奏段落后重试"
+            )
+            return
+        }
+
+        // measuredLagMs > 0 表示律动柱慢了（滞后），需要前进（偏移减小）；< 0 表示律动柱快了，需要后退（偏移增大）
+        val rawShiftMs = if (abs(res.measuredLagMs) <= 10) 0 else -res.measuredLagMs
+        val snappedShiftMs = ((rawShiftMs / 5.0).roundToInt() * 5)
+        val newFixed = (calibBaseOffsetMs + snappedShiftMs)
+            .coerceIn(MIN_MANUAL_OFFSET_MS, MAX_MANUAL_OFFSET_MS)
+        val actualShift = (newFixed - calibBaseOffsetMs).toInt()
+        syncOffsetMs = newFixed
+
+        val msg = when {
+            actualShift < 0 -> "检测完成：已自动前进 ${abs(actualShift)}ms 并固定（频率匹配 ${res.matchPercent}%）"
+            actualShift > 0 -> "检测完成：已自动后退 ${actualShift}ms 并固定（频率匹配 ${res.matchPercent}%）"
+            else -> "检测完成：频率已对齐（匹配 ${res.matchPercent}%），当前进度已固定"
+        }
+        syncState = VizSyncState(
+            phase = VizCalibrationPhase.LOCKED,
+            progressPercent = 100,
+            matchPercent = res.matchPercent,
+            detectedShiftMs = actualShift,
+            fixedOffsetMs = newFixed.toInt(),
+            resultMessage = msg
+        )
     }
 
     /**
@@ -453,14 +679,18 @@ class AudioVisualizer(barCount: Int) {
         /** 历史峰值的每帧衰减；0.986 在 30~60Hz 下保留瞬态响应又快速跟随段落强弱变化 */
         private const val PEAK_DECAY = 0.986f
 
-        /** AudioTrack 流水线从解码器输出到扬声器出声的典型延迟补偿 */
-        private const val OUTPUT_LATENCY_MS = 200L
+        /** 无音频时钟锚点时的兜底管线提前量（仅单测或起播首帧兜底） */
+        private const val FALLBACK_PIPELINE_MS = 120L
 
-        /** 律动同步延迟补偿最大上限（ms） */
-        private const val MAX_LATENCY_MS = 2000L
+        /** 手动相对偏移范围（ms） */
+        const val MIN_MANUAL_OFFSET_MS = -500L
+        const val MAX_MANUAL_OFFSET_MS = 1000L
 
         /** 蓝牙 A2DP / 大缓冲突发解码时的保活容限，避免播放中误切回退动画 */
         private const val STALE_GRACE_MS = 900L
+
+        /** 有有效音频时钟且环形缓冲仍有未播音频时，允许更长解码块间隔避免误判断流 */
+        private const val STALE_GRACE_WITH_CLOCK_MS = 1800L
 
         /** 低于这个峰值就不做归一化，避免除零把噪声放大 */
         private const val MIN_PEAK = 0.06f
@@ -503,49 +733,223 @@ class AudioVisualizer(barCount: Int) {
     }
 }
 
+enum class VizCalibrationPhase {
+    IDLE,
+    CALIBRATING,
+    LOCKED,
+    FAILED
+}
+
 /**
- * 根据当前音频输出路径与系统 AudioFlinger 输出延迟估算律动柱补偿（ms）。
- * 用于「自动匹配」模式：蓝牙 A2DP / USB DAC / 有线耳机 / 扬声器各自匹配对应延迟，并按 0.1s 步幅对齐。
+ * 单次点击频谱检测校准状态快照（平时 IDLE，点击校准后采集 ~1.8s 算出前进/后退并立即固定）。
  */
-object OutputLatencyEstimator {
-    data class Estimate(val delayMs: Long, val routeLabel: String)
+data class VizSyncState(
+    val phase: VizCalibrationPhase = VizCalibrationPhase.IDLE,
+    val progressPercent: Int = 0,
+    val matchPercent: Int = 0,
+    val detectedShiftMs: Int = 0,
+    val fixedOffsetMs: Int = 0,
+    val resultMessage: String = ""
+)
 
-    @Volatile
-    private var outputLatencyMethodResolved = false
-    private var outputLatencyMethod: java.lang.reflect.Method? = null
+/**
+ * 单次点击多频段频谱相位校准引擎（零堆分配）：
+ * - 用户点击「检测校准」后按 32ms 节拍连续采样 [ONE_SHOT_SAMPLES] 帧（约 1.8 秒）；
+ * - 采样期间保持读取指针完全稳定，对 8 频段正向频谱通量（Spectral Flux）做全窗口归一化互相关
+ *   （含 3 点抛物线亚帧插值），一次性求出律动柱相对当前歌曲节奏的准确相位差（前进 / 后退毫秒数）；
+ * - 结算后即刻固定偏移并彻底停止检测，后台零开销、不反复漂移。
+ */
+internal class SpectralSyncEngine {
+    data class OneShotResult(
+        val confident: Boolean,
+        val measuredLagMs: Int,
+        val matchPercent: Int
+    )
 
-    private fun querySystemLatencyMs(am: AudioManager?): Long? {
-        if (am == null) return null
-        if (!outputLatencyMethodResolved) {
-            outputLatencyMethodResolved = true
-            outputLatencyMethod = runCatching {
-                AudioManager::class.java.getMethod("getOutputLatency", Int::class.javaPrimitiveType)
-            }.getOrNull()
-        }
-        val m = outputLatencyMethod ?: return null
-        return runCatching {
-            val v = (m.invoke(am, AudioManager.STREAM_MUSIC) as? Int)?.toLong() ?: return@runCatching null
-            if (v in 1L..2000L) v else null
-        }.getOrNull()
+    private val songFlux = FloatArray(BAND_COUNT * ONE_SHOT_SAMPLES)
+    private val vizFlux = FloatArray(BAND_COUNT * ONE_SHOT_SAMPLES)
+    private val prevSong = FloatArray(BAND_COUNT)
+    private val prevViz = FloatArray(BAND_COUNT)
+    private val corrByLag = FloatArray(MAX_LAG * 2 + 1)
+
+    private var samplesRecorded = 0
+    private var hasPrev = false
+    private var cosineSum = 0f
+    private var cosineCount = 0
+
+    fun resetAll() {
+        samplesRecorded = 0
+        hasPrev = false
+        cosineSum = 0f
+        cosineCount = 0
+        prevSong.fill(0f)
+        prevViz.fill(0f)
+        songFlux.fill(0f)
+        vizFlux.fill(0f)
     }
 
-    fun estimate(context: Context): Estimate {
-        val route = OutputAudioRouter.detectCurrentRoute(context)
-        val am = context.getSystemService(AudioManager::class.java)
-        val sysLatency = querySystemLatencyMs(am)
-        val rawMs = when (route) {
-            AudioOutputRoute.USB_DAC -> {
-                if (com.sonance.player.playback.uac.UsbDacController.isStreamRunning()) {
-                    220L
-                } else {
-                    sysLatency ?: 220L
-                }
+    /** 记录单帧 8 频段对比样本，返回已累计的有效通量帧数。 */
+    fun recordOneShotSample(songBands: FloatArray, vizBands: FloatArray): Int {
+        if (songBands.size < BAND_COUNT || vizBands.size < BAND_COUNT) return samplesRecorded
+
+        var dot = 0f
+        var normS = 0f
+        var normV = 0f
+        var b = 0
+        while (b < BAND_COUNT) {
+            val s = songBands[b].coerceAtLeast(0f)
+            val v = vizBands[b].coerceAtLeast(0f)
+            dot += s * v
+            normS += s * s
+            normV += v * v
+            b++
+        }
+        val magS = sqrt(normS)
+        val magV = sqrt(normV)
+        if (magS > 0.045f && magV > 0.020f) {
+            cosineSum += (dot / (magS * magV)).coerceIn(0f, 1f)
+            cosineCount++
+        }
+
+        if (!hasPrev) {
+            b = 0
+            while (b < BAND_COUNT) {
+                prevSong[b] = songBands[b]
+                prevViz[b] = vizBands[b]
+                b++
             }
-            AudioOutputRoute.BLUETOOTH -> sysLatency ?: 380L
-            AudioOutputRoute.WIRED_HEADPHONE -> sysLatency ?: 120L
-            AudioOutputRoute.PHONE_SPEAKER, AudioOutputRoute.TABLET_SPEAKER -> sysLatency ?: 160L
-        }.coerceIn(0L, 2000L)
-        val snapped = ((rawMs + 50L) / 100L) * 100L
-        return Estimate(delayMs = snapped.coerceIn(0L, 2000L), routeLabel = route.label)
+            hasPrev = true
+            return samplesRecorded
+        }
+
+        if (samplesRecorded < ONE_SHOT_SAMPLES) {
+            val slot = samplesRecorded
+            b = 0
+            while (b < BAND_COUNT) {
+                songFlux[b * ONE_SHOT_SAMPLES + slot] = (songBands[b] - prevSong[b]).coerceAtLeast(0f)
+                vizFlux[b * ONE_SHOT_SAMPLES + slot] = (vizBands[b] - prevViz[b]).coerceAtLeast(0f)
+                prevSong[b] = songBands[b]
+                prevViz[b] = vizBands[b]
+                b++
+            }
+            samplesRecorded++
+        }
+        return samplesRecorded
+    }
+
+    /** 对完整单次采集窗口执行一次性多频段互相关结算。 */
+    fun finalizeOneShot(): OneShotResult {
+        val count = samplesRecorded.coerceAtMost(ONE_SHOT_SAMPLES)
+        val avgCosine = if (cosineCount > 0) (cosineSum / cosineCount).coerceIn(0f, 1f) else 0f
+        if (count < MIN_EVAL_SAMPLES) {
+            return OneShotResult(
+                confident = false,
+                measuredLagMs = 0,
+                matchPercent = (avgCosine * 100f).roundToInt().coerceIn(0, 100)
+            )
+        }
+
+        var bestIdx = MAX_LAG
+        var bestCorr = -1f
+        var activeBandsAtBest = 0
+
+        var lag = -MAX_LAG
+        while (lag <= MAX_LAG) {
+            val overlap = count - abs(lag)
+            if (overlap < 12) {
+                corrByLag[lag + MAX_LAG] = 0f
+                lag++
+                continue
+            }
+            val sStart = if (lag >= 0) 0 else -lag
+            val vStart = if (lag >= 0) lag else 0
+
+            var corrSum = 0f
+            var activeBands = 0
+            var b = 0
+            while (b < BAND_COUNT) {
+                val base = b * ONE_SHOT_SAMPLES
+                var meanS = 0f
+                var meanV = 0f
+                var k = 0
+                while (k < overlap) {
+                    meanS += songFlux[base + sStart + k]
+                    meanV += vizFlux[base + vStart + k]
+                    k++
+                }
+                meanS /= overlap
+                meanV /= overlap
+
+                var cov = 0f
+                var varS = 0f
+                var varV = 0f
+                k = 0
+                while (k < overlap) {
+                    val ds = songFlux[base + sStart + k] - meanS
+                    val dv = vizFlux[base + vStart + k] - meanV
+                    cov += ds * dv
+                    varS += ds * ds
+                    varV += dv * dv
+                    k++
+                }
+                if (varS > MIN_FLUX_VARIANCE && varV > MIN_FLUX_VARIANCE) {
+                    corrSum += cov / sqrt(varS * varV)
+                    activeBands++
+                }
+                b++
+            }
+
+            val avgCorr = if (activeBands > 0) corrSum / activeBands else 0f
+            val idx = lag + MAX_LAG
+            corrByLag[idx] = avgCorr
+            if (activeBands > 0 && avgCorr > bestCorr) {
+                bestCorr = avgCorr
+                bestIdx = idx
+                activeBandsAtBest = activeBands
+            }
+            lag++
+        }
+
+        if (activeBandsAtBest == 0 || bestCorr < MIN_CONFIDENCE) {
+            return OneShotResult(
+                confident = false,
+                measuredLagMs = 0,
+                matchPercent = (avgCosine * 100f).roundToInt().coerceIn(0, 100)
+            )
+        }
+
+        var refinedLagTicks = (bestIdx - MAX_LAG).toFloat()
+        if (bestIdx in 1 until (corrByLag.size - 1)) {
+            val yL = corrByLag[bestIdx - 1]
+            val yC = corrByLag[bestIdx]
+            val yR = corrByLag[bestIdx + 1]
+            val denom = (yL - 2f * yC + yR)
+            if (abs(denom) > 1e-5f) {
+                val delta = (0.5f * (yL - yR) / denom).coerceIn(-0.5f, 0.5f)
+                refinedLagTicks += delta
+            }
+        }
+
+        val measuredLagMs = (refinedLagTicks * TICK_MS).roundToInt()
+        val combined = if (avgCosine > 0.01f) {
+            0.50f * avgCosine + 0.50f * bestCorr.coerceIn(0f, 1f)
+        } else {
+            bestCorr.coerceIn(0f, 1f)
+        }
+        return OneShotResult(
+            confident = true,
+            measuredLagMs = measuredLagMs,
+            matchPercent = (combined * 100f).roundToInt().coerceIn(0, 100)
+        )
+    }
+
+    companion object {
+        const val BAND_COUNT = 8
+        const val TICK_MS = 32L
+        const val ONE_SHOT_SAMPLES = 56 // ~1.8 秒单次检测窗口
+        private const val MAX_LAG = 10  // ±320ms 搜索范围
+        private const val MIN_EVAL_SAMPLES = 26
+        private const val MIN_FLUX_VARIANCE = 1e-5f
+        private const val MIN_CONFIDENCE = 0.28f
     }
 }

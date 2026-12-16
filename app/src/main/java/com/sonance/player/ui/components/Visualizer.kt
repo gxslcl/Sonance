@@ -84,8 +84,9 @@ import com.sonance.player.data.Prefs
 import com.sonance.player.data.Song
 import com.sonance.player.data.formatDuration
 import com.sonance.player.playback.AudioVisualizer
-import com.sonance.player.playback.OutputLatencyEstimator
 import com.sonance.player.playback.PcmBus
+import com.sonance.player.playback.VizCalibrationPhase
+import com.sonance.player.playback.VizSyncState
 import com.sonance.player.ui.icon.SonanceIcons
 import com.sonance.player.ui.theme.GlassStyle
 import com.sonance.player.ui.theme.LocalSkin
@@ -259,19 +260,7 @@ fun VisualizerOverlay(
     var peakHoldTicks by remember { mutableStateOf(prefs.vizPeakHoldTicks) }
     var showPeak by remember { mutableStateOf(prefs.vizShowPeak) }
     var emaAlpha by remember { mutableStateOf(prefs.vizEmaAlpha) }
-    var latencyAutoSync by remember { mutableStateOf(prefs.vizLatencyAutoSync) }
-    var manualLatencyMs by remember { mutableLongStateOf(prefs.vizLatencyMs) }
-    var autoLatencyEstimate by remember { mutableStateOf(OutputLatencyEstimator.Estimate(200L, "")) }
-    LaunchedEffect(latencyAutoSync, isPlaying) {
-        if (!latencyAutoSync) return@LaunchedEffect
-        while (true) {
-            autoLatencyEstimate = withContext(Dispatchers.Default) {
-                OutputLatencyEstimator.estimate(context)
-            }
-            kotlinx.coroutines.delay(2500L)
-        }
-    }
-    val effectiveLatencyMs = if (latencyAutoSync) autoLatencyEstimate.delayMs else manualLatencyMs
+    var syncOffsetMs by remember { mutableLongStateOf(prefs.vizLatencyMs) }
 
     // 选定配色；「跟随皮肤」时用皮肤强调色
     val vizColor = VizColor.entries.getOrNull(colorIndex) ?: VizColor.SKIN
@@ -281,6 +270,24 @@ fun VisualizerOverlay(
     // 每个柱数档位一个 Visualizer 实例，换档重建；绑定生命周期确保息屏/退后台彻底释放消费者（保住省电优化）
     val viz = remember(barCount) { AudioVisualizer(barCount) }
     var live by remember { mutableStateOf(false) }
+    var syncState by remember {
+        mutableStateOf(VizSyncState(fixedOffsetMs = syncOffsetMs.toInt()))
+    }
+    LaunchedEffect(settingsOpen, viz, syncState.phase) {
+        if (!settingsOpen || syncState.phase != VizCalibrationPhase.CALIBRATING) return@LaunchedEffect
+        while (true) {
+            val st = viz.syncState
+            syncState = st
+            if (st.phase == VizCalibrationPhase.LOCKED) {
+                syncOffsetMs = st.fixedOffsetMs.toLong()
+                prefs.vizLatencyMs = syncOffsetMs
+                break
+            } else if (st.phase != VizCalibrationPhase.CALIBRATING) {
+                break
+            }
+            delay(80L)
+        }
+    }
     val showFallbackNotice = rememberShowFallbackNotice(live = live, isPlaying = isPlaying)
     val overlayLifecycleOwner = LocalLifecycleOwner.current
 
@@ -356,7 +363,7 @@ fun VisualizerOverlay(
             peakHoldTicks = peakHoldTicks,
             showPeak = showPeak,
             emaAlpha = emaAlpha,
-            targetLatencyMs = effectiveLatencyMs,
+            syncOffsetMs = syncOffsetMs,
             color = inkPalette?.accentLine ?: barColor,
             colorDim = inkPalette?.washMid ?: barColorDim,
             inkPalette = inkPalette,
@@ -699,24 +706,27 @@ fun VisualizerOverlay(
                     emaAlpha = it
                     prefs.vizEmaAlpha = it
                 },
-                latencyAutoSync = latencyAutoSync,
-                latencyMs = effectiveLatencyMs,
-                autoRouteLabel = autoLatencyEstimate.routeLabel,
-                onToggleLatencyAutoSync = { enabled ->
-                    latencyAutoSync = enabled
-                    prefs.vizLatencyAutoSync = enabled
-                    if (!enabled) {
-                        manualLatencyMs = effectiveLatencyMs
-                        prefs.vizLatencyMs = effectiveLatencyMs
+                syncOffsetMs = syncOffsetMs,
+                syncState = syncState,
+                isPlaying = isPlaying,
+                onTriggerCalibration = {
+                    if (syncState.phase == VizCalibrationPhase.CALIBRATING) {
+                        viz.cancelCalibration(syncOffsetMs)
+                        syncState = viz.syncState
+                    } else if (!isPlaying) {
+                        android.widget.Toast.makeText(context, "请先播放歌曲再点击校准", android.widget.Toast.LENGTH_SHORT).show()
+                    } else {
+                        viz.startOneShotCalibration(syncOffsetMs)
+                        syncState = viz.syncState
                     }
                 },
-                onStepLatency = { dir ->
-                    val next = (effectiveLatencyMs + dir * Prefs.VIZ_LATENCY_STEP_MS)
-                        .coerceIn(0L, Prefs.MAX_VIZ_LATENCY_MS)
-                    latencyAutoSync = false
-                    prefs.vizLatencyAutoSync = false
-                    manualLatencyMs = next
+                onStepOffset = { dir ->
+                    val next = (syncOffsetMs + dir * Prefs.VIZ_LATENCY_STEP_MS)
+                        .coerceIn(Prefs.MIN_VIZ_OFFSET_MS, Prefs.MAX_VIZ_OFFSET_MS)
+                    syncOffsetMs = next
                     prefs.vizLatencyMs = next
+                    viz.cancelCalibration(next)
+                    syncState = viz.syncState
                 },
                 glassStyle = glassStyle,
                 glassBlur = glassBlur,
@@ -754,10 +764,10 @@ fun VisualizerOverlay(
                     prefs.vizShowPeak = true
                     emaAlpha = 0.56f
                     prefs.vizEmaAlpha = 0.56f
-                    latencyAutoSync = true
-                    prefs.vizLatencyAutoSync = true
-                    manualLatencyMs = 200L
-                    prefs.vizLatencyMs = 200L
+                    syncOffsetMs = 0L
+                    prefs.vizLatencyMs = 0L
+                    viz.cancelCalibration(0L)
+                    syncState = viz.syncState
                     applyGlass(GlassStyle.LIQUID)
                     glassBlur = 48
                     prefs.vizGlassBlurDp = 48
@@ -822,20 +832,7 @@ fun PanelVisualizer(
     val peakHoldTicks = remember { prefs.vizPeakHoldTicks }
     val showPeak = remember { prefs.vizShowPeak }
     val emaAlpha = remember { prefs.vizEmaAlpha }
-    val panelContext = LocalContext.current
-    val latencyAutoSync = remember { prefs.vizLatencyAutoSync }
-    val manualLatencyMs = remember { prefs.vizLatencyMs }
-    var autoLatencyMs by remember { mutableLongStateOf(manualLatencyMs) }
-    LaunchedEffect(latencyAutoSync, isPlaying) {
-        if (!latencyAutoSync) return@LaunchedEffect
-        while (true) {
-            autoLatencyMs = withContext(Dispatchers.Default) {
-                OutputLatencyEstimator.estimate(panelContext).delayMs
-            }
-            kotlinx.coroutines.delay(2500L)
-        }
-    }
-    val effectiveLatencyMs = if (latencyAutoSync) autoLatencyMs else manualLatencyMs
+    val syncOffsetMs = remember { prefs.vizLatencyMs }
 
     val vizColor = VizColor.entries.getOrNull(colorIndex) ?: VizColor.SKIN
     val barColor = if (vizColor.isSkin) skin.accent else Color(vizColor.main)
@@ -897,7 +894,7 @@ fun PanelVisualizer(
             peakHoldTicks = peakHoldTicks,
             showPeak = showPeak,
             emaAlpha = emaAlpha,
-            targetLatencyMs = effectiveLatencyMs,
+            syncOffsetMs = syncOffsetMs,
             color = barColor,
             colorDim = barColorDim,
             modifier = Modifier.fillMaxSize()
@@ -959,8 +956,8 @@ private fun VisualizerCanvas(
     showPeak: Boolean,
     /** EMA 平滑系数 */
     emaAlpha: Float,
-    /** 输出延迟补偿（ms） */
-    targetLatencyMs: Long = 200L,
+    /** 已固定的相对偏移（ms，-500..+1000） */
+    syncOffsetMs: Long = 0L,
     color: Color,
     colorDim: Color,
     inkPalette: InkPoemPalette? = null,
@@ -1000,7 +997,7 @@ private fun VisualizerCanvas(
         physics.peakHoldTicks = peakHoldTicks
         physics.peakEnabled = showPeak
         viz.emaAlpha = emaAlpha
-        viz.targetLatencyMs = targetLatencyMs
+        viz.syncOffsetMs = syncOffsetMs
     }
 
     /** 物理的输入：目标高度。live 时是 FFT 结果，否则是程序化回退动画 */
@@ -1081,6 +1078,9 @@ private fun VisualizerCanvas(
                     }
 
                     physics.step(targets, dt)
+                    if (live && isPlaying) {
+                        viz.submitDisplayedLevels(physics.pos)
+                    }
 
                     // ★ 唯一的重绘触发点。frameTick 在 onDrawBehind 里被读，
                     // 所以写它只让这一层重绘、不触发重组。
@@ -1783,11 +1783,11 @@ private fun VizSettingsPanel(
     onPeakHoldTicks: (Int) -> Unit,
     onShowPeak: (Boolean) -> Unit,
     onEmaAlpha: (Float) -> Unit,
-    latencyAutoSync: Boolean,
-    latencyMs: Long,
-    autoRouteLabel: String,
-    onToggleLatencyAutoSync: (Boolean) -> Unit,
-    onStepLatency: (Int) -> Unit,
+    syncOffsetMs: Long,
+    syncState: VizSyncState,
+    isPlaying: Boolean,
+    onTriggerCalibration: () -> Unit,
+    onStepOffset: (Int) -> Unit,
     // ---- 背景玻璃（与歌词页同一套控件，各存一份设置）----
     glassStyle: GlassStyle,
     glassBlur: Int,
@@ -2031,7 +2031,7 @@ private fun VizSettingsPanel(
                 )
             }
 
-            // ---- 节奏同步延迟（0.1s 步幅 + 自动匹配）----
+            // ---- 频谱频率同步（点击单次检测前进/后退后立即固定，不再持续检测 + 手动 50ms 微调）----
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -2040,42 +2040,90 @@ private fun VizSettingsPanel(
                     .padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                val isCalibrating = syncState.phase == VizCalibrationPhase.CALIBRATING
+                val fmtOffsetLabel = { ms: Long ->
+                    when {
+                        ms < 0L -> "提前 ${-ms}ms"
+                        ms > 0L -> "延后 ${ms}ms"
+                        else -> "0ms"
+                    }
+                }
+                val fmtOffsetShort = { ms: Long ->
+                    when {
+                        ms > 0L -> "+${ms}ms"
+                        ms < 0L -> "${ms}ms"
+                        else -> "0ms"
+                    }
+                }
+                val statusSubtitle = when (syncState.phase) {
+                    VizCalibrationPhase.CALIBRATING ->
+                        "正在采样比对歌曲与律动柱频率（${syncState.progressPercent}%），完成后自动固定…"
+                    VizCalibrationPhase.LOCKED ->
+                        syncState.resultMessage.ifBlank {
+                            "已完成单次校准并固定（当前 ${fmtOffsetLabel(syncOffsetMs)}）"
+                        }
+                    VizCalibrationPhase.FAILED ->
+                        syncState.resultMessage.ifBlank { "未检测到明显节奏，请播放歌曲后重试" }
+                    VizCalibrationPhase.IDLE ->
+                        "点击检测一次歌曲与律动频率，自动前进/后退对齐后即固定，平时不持续检测"
+                }
+                val badgeText = when (syncState.phase) {
+                    VizCalibrationPhase.CALIBRATING -> "检测中 ${syncState.progressPercent}%"
+                    VizCalibrationPhase.LOCKED -> "已固定 · ${fmtOffsetShort(syncOffsetMs)}"
+                    VizCalibrationPhase.FAILED -> "请重试"
+                    VizCalibrationPhase.IDLE -> "已固定 · ${fmtOffsetShort(syncOffsetMs)}"
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(Modifier.weight(1f)) {
-                        Text("节奏同步延迟", style = MaterialTheme.typography.labelLarge, color = skin.text)
+                        Text("频谱频率同步", style = MaterialTheme.typography.labelLarge, color = skin.text)
                         Text(
-                            if (latencyAutoSync && autoRouteLabel.isNotBlank()) {
-                                "已自动匹配「$autoRouteLabel」输出延迟，也可按 0.1s 手动微调"
-                            } else {
-                                "律动柱快了往大调、慢了往小调（步幅 0.1 秒）"
-                            },
+                            text = statusSubtitle,
                             style = MaterialTheme.typography.labelSmall,
                             color = skin.textMuted
                         )
                     }
+                    Spacer(Modifier.width(8.dp))
                     Text(
-                        text = if (latencyAutoSync) {
-                            String.format("自动 · %.1fs", latencyMs / 1000.0)
-                        } else {
-                            String.format("%.1fs", latencyMs / 1000.0)
-                        },
+                        text = badgeText,
                         style = MaterialTheme.typography.labelMedium,
-                        color = skin.accent,
+                        color = if (syncState.phase == VizCalibrationPhase.LOCKED) Color(0xFF4ADE80) else skin.accent,
                         fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold
                     )
+                }
+                if (isCalibrating) {
+                    val progFrac = (syncState.progressPercent / 100f).coerceIn(0.04f, 1f)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(3.dp)
+                            .clip(CircleShape)
+                            .background(skin.surface3)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(progFrac)
+                                .height(3.dp)
+                                .clip(CircleShape)
+                                .background(skin.accent)
+                        )
+                    }
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     SmallChip(
-                        label = "自动匹配",
-                        selected = latencyAutoSync,
-                        onClick = { onToggleLatencyAutoSync(!latencyAutoSync) }
+                        label = when {
+                            isCalibrating -> "检测中…"
+                            syncState.phase == VizCalibrationPhase.LOCKED -> "重新校准"
+                            else -> "点击校准"
+                        },
+                        selected = isCalibrating || syncState.phase == VizCalibrationPhase.LOCKED,
+                        onClick = onTriggerCalibration
                     )
                     Spacer(Modifier.weight(1f))
                     Box(
@@ -2083,7 +2131,7 @@ private fun VizSettingsPanel(
                             .size(32.dp)
                             .clip(CircleShape)
                             .background(skin.surface3)
-                            .clickable { onStepLatency(-1) },
+                            .clickable { onStepOffset(-1) },
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
@@ -2094,7 +2142,7 @@ private fun VizSettingsPanel(
                         )
                     }
                     Text(
-                        text = String.format("%.1fs", latencyMs / 1000.0),
+                        text = fmtOffsetShort(syncOffsetMs),
                         style = MaterialTheme.typography.labelLarge,
                         color = skin.text,
                         textAlign = TextAlign.Center,
@@ -2105,7 +2153,7 @@ private fun VizSettingsPanel(
                             .size(32.dp)
                             .clip(CircleShape)
                             .background(skin.surface3)
-                            .clickable { onStepLatency(1) },
+                            .clickable { onStepOffset(1) },
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
