@@ -1,10 +1,15 @@
 package com.sonance.player.ui.components
 
+import android.graphics.RenderEffect
+import android.graphics.RuntimeShader
+import android.os.Build
 import android.os.SystemClock
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animate
@@ -52,6 +57,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableFloatStateOf
@@ -59,6 +65,8 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -127,6 +135,8 @@ import kotlinx.coroutines.launch
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.exp
+import kotlin.math.pow
 import kotlin.math.sin
 
 /* ============================================================
@@ -415,12 +425,98 @@ fun MiniPlayer(
     val coverUri = remember(state.sourceUri) {
         state.sourceUri?.let { android.net.Uri.parse(it) }
     }
+    val switchConfig = LocalSongSwitchEffectConfig.current
+    val coverSnap = remember(state.mediaId, state.albumId, state.title, state.artist, coverUri) {
+        MiniCoverSnap(
+            albumId = state.albumId,
+            seed = state.title + state.artist,
+            sourceUri = coverUri,
+            songId = state.mediaId,
+            coverKey = OnlineCover.keyOf(state.title, state.artist)
+        )
+    }
+    // 悬浮卡片独立切歌动效状态：旧封面翻到 90° 侧身瞬间切换新封面，并触发玻璃内导光潮 / 液镜波
+    var displayedCover by remember { mutableStateOf(coverSnap) }
+    var lastTrackKey by remember { mutableStateOf("${state.mediaId}|${state.albumId}|${state.title}") }
+    val miniFlipAnim = remember { Animatable(1f) }
+    var miniWaveNonce by remember { mutableIntStateOf(0) }
+    val miniWaveStartNanos = remember { mutableLongStateOf(0L) }
+    val miniWaveClockNanos = remember { mutableLongStateOf(0L) }
+    val miniWaveDurNanos = remember { mutableLongStateOf(870_000_000L) }
+    val miniWaveStyleRef = remember { mutableStateOf(switchConfig.rippleStyle) }
+
+    LaunchedEffect(state.mediaId, state.albumId, state.title, coverUri) {
+        val key = "${state.mediaId}|${state.albumId}|${state.title}"
+        if (key == lastTrackKey) {
+            displayedCover = coverSnap
+            return@LaunchedEffect
+        }
+        lastTrackKey = key
+        if (style != MiniPlayerStyle.FLOAT || !switchConfig.miniEnabled || !state.hasItem) {
+            displayedCover = coverSnap
+            miniFlipAnim.snapTo(1f)
+            return@LaunchedEffect
+        }
+        val isDip = switchConfig.coverFx == ListSwitchCoverFx.DIP
+        val durMs = if (isDip) {
+            (switchConfig.flipDurationMs * 2.5f).toInt().coerceIn(460, 740)
+        } else {
+            switchConfig.flipDurationMs.coerceIn(140, 800)
+        }
+        val swapDelayMs = if (isDip) 35L else (durMs * 0.48f).toLong()
+        if (isDip) {
+            displayedCover = coverSnap
+        }
+        val swapJob = launch {
+            delay(swapDelayMs)
+            displayedCover = coverSnap
+            miniWaveStyleRef.value = switchConfig.rippleStyle
+            miniWaveDurNanos.longValue = switchConfig.rippleDurationMs.coerceIn(450, 3400) * 1_000_000L
+            miniWaveStartNanos.longValue = 0L
+            miniWaveNonce++
+        }
+        try {
+            miniFlipAnim.snapTo(0f)
+            miniFlipAnim.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = durMs, easing = LinearEasing)
+            )
+        } finally {
+            swapJob.cancel()
+            displayedCover = coverSnap
+        }
+    }
+
+    LaunchedEffect(miniWaveNonce) {
+        if (miniWaveNonce <= 0) return@LaunchedEffect
+        val dur = miniWaveDurNanos.longValue.coerceAtLeast(100_000_000L)
+        while (true) {
+            var done = false
+            withFrameNanos { nanos ->
+                val start = miniWaveStartNanos.longValue
+                if (start == 0L) {
+                    miniWaveStartNanos.longValue = nanos
+                } else if (nanos - start >= dur) {
+                    miniWaveStartNanos.longValue = 0L
+                    done = true
+                }
+                miniWaveClockNanos.longValue = nanos
+            }
+            if (done) break
+        }
+        miniWaveClockNanos.longValue = miniWaveClockNanos.longValue + 1L
+    }
+
     // 内容要放在 Row 里（中间那列文字要吃掉剩余宽度），所以带上 RowScope
     val body: @Composable RowScope.() -> Unit = {
         MiniPlayerBody(
             state = state,
             song = song,
-            coverUri = coverUri,
+            coverSnap = if (style == MiniPlayerStyle.FLOAT) displayedCover else coverSnap,
+            flipProgressProvider = if (style == MiniPlayerStyle.FLOAT && switchConfig.miniEnabled) {
+                { miniFlipAnim.value }
+            } else null,
+            coverFx = switchConfig.coverFx,
             posProvider = effectivePosProvider,
             fracProvider = fracProvider,
             coverScale = coverScale,
@@ -546,6 +642,22 @@ fun MiniPlayer(
             val haptic = LocalHapticFeedback.current
             val isSlot = swipeStyle == MiniSwipeStyle.INNER_SLOT
             val useLiveGlass = backdropMaterial.isLiveBackdrop && !skin.inkTheme
+            val isDarkVeil = backdropMaterial == MiniBackdropMaterial.DARK_VEIL_GLASS && useLiveGlass
+            val canMiniCrystalAgsl = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && supportsHardwareRenderBlur()
+            val miniCrystalShader = remember(canMiniCrystalAgsl) {
+                if (canMiniCrystalAgsl) runCatching { RuntimeShader(CRYSTAL_REFRACT_AGSL) }.getOrNull() else null
+            }
+            val avgCornerDp = ((topCornerDp + bottomCornerDp) / 2f).dp
+            val darkVeilSkin = remember(skin, isDarkVeil) {
+                if (isDarkVeil && skin.isLight) {
+                    skin.copy(
+                        isLight = false,
+                        text = Color(0xFFF3F7F4),
+                        textMuted = Color(0xB8E6EFE9),
+                        textDim = Color(0x8ADBE6DF)
+                    )
+                } else skin
+            }
             val outerOriginRef = remember { FloatArray(2) }
             val homeVisible = LocalHomeVisible.current
 
@@ -767,6 +879,41 @@ fun MiniPlayer(
                                 this.shape = shape
                                 this.clip = true
                             }
+                            // 悬浮卡片琉璃液镜波（v9 方案 B）：仅在切歌活跃帧施加 AGSL 像素级单脊折射，静止时为 null 零开销
+                            val startN = miniWaveStartNanos.longValue
+                            val nowN = miniWaveClockNanos.longValue
+                            if (
+                                switchConfig.miniEnabled &&
+                                miniWaveStyleRef.value == ListSwitchRippleStyle.CRYSTAL_REFRACT &&
+                                canMiniCrystalAgsl &&
+                                miniCrystalShader != null &&
+                                Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                startN > 0L &&
+                                nowN >= startN &&
+                                size.width > 2f &&
+                                size.height > 2f
+                            ) {
+                                val p = ((nowN - startN).toFloat() / miniWaveDurNanos.longValue.toFloat()).coerceIn(0f, 1f)
+                                if (p < 1f) {
+                                    val cx = (12f + 21f * coverScale) * density
+                                    val cy = size.height * 0.5f
+                                    val (r, a) = evalCrystalWaveRadiusAlpha(cx, cy, size.width, size.height, density, p)
+                                    renderEffect = if (a > 0.002f) {
+                                        runCatching {
+                                            miniCrystalShader.setFloatUniform("size", size.width, size.height)
+                                            miniCrystalShader.setFloatUniform("density", density)
+                                            miniCrystalShader.setFloatUniform("strength", (switchConfig.refractPct / 100f).coerceIn(0.4f, 1.7f))
+                                            miniCrystalShader.setFloatUniform("isLight", if (darkVeilSkin.isLight) 1f else 0f)
+                                            miniCrystalShader.setFloatUniform("wave0", cx, cy, r, a)
+                                            RenderEffect.createRuntimeShaderEffect(miniCrystalShader, "content").asComposeRenderEffect()
+                                        }.getOrNull()
+                                    } else null
+                                } else {
+                                    renderEffect = null
+                                }
+                            } else {
+                                renderEffect = null
+                            }
                         }
                         // 实时液态玻璃模式下不叠灰圈暗底投影，避免破坏玻璃通透感；非实时玻璃保持原有外扩柔和投影
                         .let { m -> if (!isSlot && !isDragging && !useLiveGlass) m.outerCardShadow(topCornerDp.dp, bottomCornerDp.dp) else m }
@@ -793,13 +940,13 @@ fun MiniPlayer(
                             onClick = onOpen
                         )
                 ) {
-                    // 真·实时透底玻璃（柔光玻璃 / 轻透磨砂）优先接管背景；否则沿用原有宣纸远山或封面模糊玻璃
+                    // 真·实时透底玻璃（柔光玻璃 / 暗幕玻璃）优先接管背景；否则沿用原有宣纸远山或封面模糊玻璃
                     if (useLiveGlass) {
                         MiniLiveGlassBackdrop(
                             material = backdropMaterial,
                             blurDp = glassBlur,
                             tintOpacityPct = cardOpacity,
-                            cornerRadiusDp = ((topCornerDp + bottomCornerDp) / 2f).dp,
+                            cornerRadiusDp = avgCornerDp,
                             outerOriginRef = outerOriginRef,
                             dragXProvider = { dragXState.floatValue },
                             modifier = Modifier.matchParentSize()
@@ -822,32 +969,64 @@ fun MiniPlayer(
                             modifier = Modifier.matchParentSize()
                         )
                     }
-                    Column(Modifier.fillMaxWidth()) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(
-                                    horizontal = 12.dp,
-                                    // 高度倍数只加"上下留白"，不动内部元素 ——
-                                    // 这样调高度不会把字挤小、也不会把按钮撑变形
-                                    vertical = 10.dp * heightScale
-                                ),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) { body() }
-                        // 未开丝绸声浪时沿用原有底部细进度线；开启后由丝绸声浪层融合承载进度
-                        if (!visualizerEnabled && progressStyle.showsBar) {
-                            MiniProgressLine(fracProvider = fracProvider, thickness = 2.5.dp, rounded = true)
+                    // 悬浮卡片切歌内导柔光潮（复刻视频 1 宽幅光潮点亮边框 / 视频 2 丝绒慢散，严格位于封面与文字背后）
+                    if (switchConfig.miniEnabled) {
+                        Canvas(modifier = Modifier.matchParentSize().graphicsLayer()) {
+                            val startN = miniWaveStartNanos.longValue
+                            val nowN = miniWaveClockNanos.longValue
+                            if (startN <= 0L || nowN < startN) return@Canvas
+                            val st = miniWaveStyleRef.value
+                            if (st == ListSwitchRippleStyle.CRYSTAL_REFRACT && canMiniCrystalAgsl && miniCrystalShader != null) {
+                                return@Canvas
+                            }
+                            val p = ((nowN - startN).toFloat() / miniWaveDurNanos.longValue.toFloat()).coerceIn(0f, 1f)
+                            if (p >= 1f) return@Canvas
+                            val cx = (12.dp + 21.dp * coverScale).toPx()
+                            val cy = size.height * 0.5f
+                            val effectiveStyle = if (st == ListSwitchRippleStyle.CRYSTAL_REFRACT) {
+                                ListSwitchRippleStyle.VELVET_MIST
+                            } else st
+                            drawVelvetGlassWave(
+                                cx = cx,
+                                cy = cy,
+                                progress = p,
+                                style = effectiveStyle,
+                                bandDp = switchConfig.rippleWidthDp.toFloat(),
+                                alphaScale = switchConfig.rippleAlphaPct / 100f,
+                                fadePct = switchConfig.rippleFadePct,
+                                isLight = darkVeilSkin.isLight,
+                                rimCornerRadiusPx = avgCornerDp.toPx()
+                            )
                         }
                     }
-                    // 脱离文档流的液态丝绸声浪层：绘制在封面与内容之上（纯 Canvas 不拦截点击），避免被封面遮挡且 0dp 撑高卡片
-                    if (visualizerEnabled) {
-                        MiniProgressVisualizer(
-                            fracProvider = fracProvider,
-                            isPlaying = state.isPlaying,
-                            isScrubbing = isScrubbingState.value,
-                            active = homeVisible,
-                            modifier = Modifier.matchParentSize()
-                        )
+                    CompositionLocalProvider(LocalSkin provides darkVeilSkin) {
+                        Column(Modifier.fillMaxWidth()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(
+                                        horizontal = 12.dp,
+                                        // 高度倍数只加"上下留白"，不动内部元素 ——
+                                        // 这样调高度不会把字挤小、也不会把按钮撑变形
+                                        vertical = 10.dp * heightScale
+                                    ),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) { body() }
+                            // 未开丝绸声浪时沿用原有底部细进度线；开启后由丝绸声浪层融合承载进度
+                            if (!visualizerEnabled && progressStyle.showsBar) {
+                                MiniProgressLine(fracProvider = fracProvider, thickness = 2.5.dp, rounded = true)
+                            }
+                        }
+                        // 脱离文档流的液态丝绸声浪层：绘制在封面与内容之上（纯 Canvas 不拦截点击），避免被封面遮挡且 0dp 撑高卡片
+                        if (visualizerEnabled) {
+                            MiniProgressVisualizer(
+                                fracProvider = fracProvider,
+                                isPlaying = state.isPlaying,
+                                isScrubbing = isScrubbingState.value,
+                                active = homeVisible,
+                                modifier = Modifier.matchParentSize()
+                            )
+                        }
                     }
                 }
             }
@@ -1131,11 +1310,21 @@ private fun miniGlassArt(
     return art
 }
 
+private data class MiniCoverSnap(
+    val albumId: Long,
+    val seed: String,
+    val sourceUri: android.net.Uri?,
+    val songId: Long,
+    val coverKey: String?
+)
+
 @Composable
 private fun RowScope.MiniPlayerBody(
     state: PlayerUiState,
     song: Song?,
-    coverUri: android.net.Uri?,
+    coverSnap: MiniCoverSnap,
+    flipProgressProvider: (() -> Float)? = null,
+    coverFx: ListSwitchCoverFx = ListSwitchCoverFx.FLIP,
     /** 播放进度毫秒读取器：供孤立时间文字读取，避免 500ms 整卡重组 */
     posProvider: () -> Long,
     /** 播放进度 0~1 读取器：环形进度绘制层直读 */
@@ -1158,15 +1347,55 @@ private fun RowScope.MiniPlayerBody(
     val palette = rememberPlayerControlPalette(state, song)
     val totalMs = if (state.durationMs > 0L) state.durationMs else (song?.durationMs ?: 0L)
     CoverArt(
-        albumId = state.albumId,
-        seed = state.title + state.artist,
-        modifier = Modifier.size(42.dp * coverScale),
+        albumId = coverSnap.albumId,
+        seed = coverSnap.seed,
+        modifier = Modifier
+            .size(42.dp * coverScale)
+            .then(
+                if (flipProgressProvider != null) {
+                    Modifier.graphicsLayer {
+                        val rawP = flipProgressProvider()
+                        if (rawP >= 0.999f) {
+                            rotationY = 0f
+                            scaleX = 1f
+                            scaleY = 1f
+                            clip = false
+                        } else if (coverFx == ListSwitchCoverFx.DIP) {
+                            val s = if (rawP < 0.24f) {
+                                1f - 0.068f * sin((rawP / 0.24f) * PI * 0.5).toFloat()
+                            } else {
+                                val q = (rawP - 0.24f) / 0.76f
+                                val spring = (exp(-4.6 * q) * cos(PI * 1.45 * q)).toFloat()
+                                1f - 0.068f * spring
+                            }
+                            rotationY = 0f
+                            scaleX = s
+                            scaleY = s
+                            clip = false
+                        } else {
+                            val ease = if (rawP < 0.5f) {
+                                2f * rawP * rawP
+                            } else {
+                                1f - (-2f * rawP + 2f).pow(2.4f) / 2f
+                            }
+                            val theta = 180f * ease
+                            rotationY = if (theta <= 90f) theta else theta - 180f
+                            val lift = 1f + 0.055f * sin(PI * ease).toFloat()
+                            scaleX = lift
+                            scaleY = lift
+                            cameraDistance = 12f * density
+                            shape = RoundedCornerShape(coverCornerDp.dp)
+                            clip = true
+                        }
+                    }
+                } else Modifier
+            ),
         cornerRadius = coverCornerDp.dp,
         // 解码尺寸跟着放大，不然 2 倍下是拉糊的 200px
         sizePx = (200 * coverScale).toInt(),
-        sourceUri = coverUri,
-        songId = state.mediaId,
-        coverKey = OnlineCover.keyOf(state.title, state.artist)
+        sourceUri = coverSnap.sourceUri,
+        songId = coverSnap.songId,
+        coverKey = coverSnap.coverKey
     )
     Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
         Text(

@@ -60,8 +60,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -157,10 +161,56 @@ private fun PlaylistListPage(
             Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            PillButton(label = "＋ 新建歌单", onClick = { showCreate = true }, compact = true)
-            PillButton(label = "导入歌单", onClick = { showImport = true }, filled = false, compact = true)
+            Row(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(skin.accent)
+                    .clickable { showCreate = true }
+                    .padding(horizontal = 14.dp, vertical = 7.5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Icon(
+                    imageVector = SonanceIcons.Plus,
+                    contentDescription = null,
+                    tint = skin.onAccent,
+                    modifier = Modifier.size(14.dp)
+                )
+                Text(
+                    text = "新建歌单",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = skin.onAccent
+                )
+            }
+            val importBg = if (skin.isLight) Color.White.copy(alpha = 0.78f) else Color.White.copy(alpha = 0.08f)
+            val importBorder = if (skin.isLight) Color(0xFF141E1A).copy(alpha = 0.10f) else Color.White.copy(alpha = 0.12f)
+            Row(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(importBg)
+                    .border(0.75.dp, importBorder, CircleShape)
+                    .clickable { showImport = true }
+                    .padding(horizontal = 14.dp, vertical = 7.5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Icon(
+                    imageVector = SonanceIcons.Download,
+                    contentDescription = null,
+                    tint = skin.text,
+                    modifier = Modifier.size(14.dp)
+                )
+                Text(
+                    text = "导入歌单",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = skin.text
+                )
+            }
         }
         if (playlists.isEmpty()) {
             if (vm.userPlaylists.isEmpty()) {
@@ -185,10 +235,10 @@ private fun PlaylistListPage(
                     start = 16.dp,
                     end = 16.dp,
                     top = 4.dp,
-                    bottom = 16.dp + com.sonance.player.ui.components.LocalBottomOverlayReserve.current
+                    bottom = 18.dp + com.sonance.player.ui.components.LocalBottomOverlayReserve.current
                 ),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                horizontalArrangement = Arrangement.spacedBy(11.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 items(playlists, key = { it.id }) { pl ->
                     PlaylistCard(
@@ -268,7 +318,7 @@ private fun PlaylistListPage(
     }
 }
 
-/** 歌单卡片：四宫格拼贴封面 + 名称 + 曲目数/时长。 */
+/** 方案 B · 琉璃唱片架：双列沉浸暗幕渐层玻璃海报卡（统一有效曲目数 + 右下角一键悬浮播放）。 */
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun PlaylistCard(
@@ -279,45 +329,115 @@ private fun PlaylistCard(
 ) {
     val skin = LocalSkin.current
     val songs = remember(playlist, vm.songs) { vm.userPlaylistSongs(playlist) }
-    val totalMs = songs.sumOf { it.durationMs }
-    Column(
-        Modifier
+    val totalMs = remember(songs) { songs.sumOf { it.durationMs } }
+    val cardShape = RoundedCornerShape(20.dp)
+    val cardBorder = if (skin.isLight) Color(0xFF141E1A).copy(alpha = 0.09f) else Color.White.copy(alpha = 0.12f)
+
+    Box(
+        modifier = Modifier
             .fillMaxWidth()
+            .aspectRatio(0.86f)
+            .shadow(
+                elevation = 10.dp,
+                shape = cardShape,
+                ambientColor = Color.Black.copy(alpha = 0.22f),
+                spotColor = Color.Black.copy(alpha = 0.30f)
+            )
+            .clip(cardShape)
+            .background(skin.surface2)
+            .border(0.75.dp, cardBorder, cardShape)
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
     ) {
-        PlaylistCollage(songs = songs, seed = playlist.name, modifier = Modifier.fillMaxWidth())
-        Spacer(Modifier.height(7.dp))
-        Text(
-            text = playlist.name,
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.SemiBold,
-            color = skin.text,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+        PlaylistCollage(
+            songs = songs,
+            seed = playlist.name,
+            modifier = Modifier.fillMaxSize(),
+            cornerRadiusDp = 0
         )
-        Spacer(Modifier.height(2.dp))
-        Text(
-            text = if (playlist.desc.isNotBlank()) playlist.desc
-            else "${playlist.entries.size} 首 · ${formatDuration(totalMs)}",
-            style = MaterialTheme.typography.labelSmall,
-            color = skin.textMuted,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+
+        // 底部丝滑暗幕渐层底膜：确保明暗主题与任意亮色封面下文字始终锐利清晰
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        0.00f to Color.Transparent,
+                        0.34f to Color.Black.copy(alpha = 0.06f),
+                        0.68f to Color(0xFF080C0B).copy(alpha = 0.72f),
+                        1.00f to Color(0xFF080C0B).copy(alpha = 0.94f)
+                    )
+                )
         )
+
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 11.dp)
+        ) {
+            Text(
+                text = playlist.name,
+                fontSize = 14.sp,
+                lineHeight = 18.sp,
+                fontWeight = FontWeight.Bold,
+                color = Color.White,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(Modifier.height(5.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = if (playlist.desc.isNotBlank()) playlist.desc
+                    else "${songs.size} 首 · ${formatDuration(totalMs)}",
+                    fontSize = 10.5.sp,
+                    color = Color.White.copy(alpha = 0.74f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                if (songs.isNotEmpty()) {
+                    Spacer(Modifier.width(6.dp))
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.18f))
+                            .border(0.75.dp, Color.White.copy(alpha = 0.30f), CircleShape)
+                            .clickable { vm.playAll(songs) },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = SonanceIcons.Play,
+                            contentDescription = "播放歌单",
+                            tint = Color.White,
+                            modifier = Modifier.size(12.dp)
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
 /** 2×2 封面拼贴；不足四张用占位图补齐，空歌单整块占位。 */
 @Composable
-private fun PlaylistCollage(songs: List<Song>, seed: String, modifier: Modifier = Modifier) {
+private fun PlaylistCollage(
+    songs: List<Song>,
+    seed: String,
+    modifier: Modifier = Modifier,
+    cornerRadiusDp: Int = 12
+) {
     val skin = LocalSkin.current
     val four = songs.take(4)
+    val baseMod = if (cornerRadiusDp > 0) {
+        modifier.clip(RoundedCornerShape(cornerRadiusDp.dp))
+    } else modifier
     Box(
-        modifier
-            .fillMaxWidth()
-            .aspectRatio(1f)
-            .clip(RoundedCornerShape(12.dp))
-            .background(skin.surface2)
+        baseMod.background(skin.surface2)
     ) {
         if (four.isEmpty()) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -329,7 +449,7 @@ private fun PlaylistCollage(songs: List<Song>, seed: String, modifier: Modifier 
                 )
             }
         } else {
-            Column(Modifier.fillMaxWidth()) {
+            Column(Modifier.fillMaxSize()) {
                 Row(Modifier.fillMaxWidth().weight(1f)) {
                     CollageCell(four.getOrNull(0), seed + "0", Modifier.weight(1f).fillMaxSize())
                     CollageCell(four.getOrNull(1), seed + "1", Modifier.weight(1f).fillMaxSize())
@@ -381,6 +501,8 @@ private fun UserPlaylistDetailScreen(
 
     var sortField by remember(playlist.id) { mutableStateOf<SortField?>(null) }
     var sortAscending by remember(playlist.id) { mutableStateOf(true) }
+    var detailQuery by remember(playlist.id) { mutableStateOf("") }
+    var showDetailSearch by remember(playlist.id) { mutableStateOf(false) }
     val playlistSortKeys = remember(songs, vm.sortKeys) {
         buildMap<Long, IndexKeys>(songs.size) {
             for (s in songs) {
@@ -388,10 +510,16 @@ private fun UserPlaylistDetailScreen(
             }
         }
     }
-    val sortedSongs = remember(songs, sortField, sortAscending, playlistSortKeys) {
+    val sortedSongs = remember(songs, sortField, sortAscending, playlistSortKeys, detailQuery) {
+        val q = detailQuery.trim()
+        val filtered = if (q.isEmpty()) songs else songs.filter {
+            it.title.contains(q, ignoreCase = true) ||
+                it.artist.contains(q, ignoreCase = true) ||
+                it.album.contains(q, ignoreCase = true)
+        }
         val f = sortField
-        if (f == null) songs
-        else MediaRepository.sortSongs(songs, f, sortAscending, vm.songStats(), playlistSortKeys)
+        if (f == null) filtered
+        else MediaRepository.sortSongs(filtered, f, sortAscending, vm.songStats(), playlistSortKeys)
     }
 
     // 详情页内的返回：先回歌单列表，而不是退出整个 tab
@@ -436,21 +564,33 @@ private fun UserPlaylistDetailScreen(
     val dense = LocalDenseLayout.current
     val motion = LocalMotionConfig.current
 
-    // 居中高定 Hero 头部（对齐艺术家详情美学：大封面投影 + 居中标题元数据 + 双大气胶囊 + 轻量次级动作）
+    // 方案 B · 精炼居中光晕舞台 + 高对比度统一工具眉栏
     val playlistHeroHeader: @Composable () -> Unit = {
-        val coverSize = if (dense) 124.dp else 156.dp
+        val coverSize = if (dense) 114.dp else 134.dp
         val coverRadius = if (dense) 16.dp else 20.dp
         val coverShape = RoundedCornerShape(coverRadius)
-        val secondaryBg = if (skin.immersive) Color.White.copy(alpha = 0.12f) else skin.surface2
-        val secondaryBorder = if (skin.immersive) Color.White.copy(alpha = 0.18f) else skin.border
+        val secondaryBg = if (skin.isLight) Color.White.copy(alpha = 0.82f) else Color.White.copy(alpha = 0.085f)
+        val secondaryBorder = if (skin.isLight) Color(0xFF141E1A).copy(alpha = 0.10f) else Color.White.copy(alpha = 0.13f)
+        val stripBg = if (skin.isLight) Color.White.copy(alpha = 0.78f) else Color.White.copy(alpha = 0.055f)
+        val stripBorder = if (skin.isLight) Color(0xFF141E1A).copy(alpha = 0.08f) else Color.White.copy(alpha = 0.095f)
 
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(
-                    horizontal = 8.dp,
-                    vertical = if (dense) 8.dp else 14.dp
-                ),
+                .drawBehind {
+                    val glowR = size.width * 0.44f
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            0f to skin.accent.copy(alpha = if (skin.isLight) 0.14f else 0.20f),
+                            1f to Color.Transparent,
+                            center = Offset(size.width * 0.5f, coverSize.toPx() * 0.6f),
+                            radius = glowR
+                        ),
+                        radius = glowR,
+                        center = Offset(size.width * 0.5f, coverSize.toPx() * 0.6f)
+                    )
+                }
+                .padding(top = if (dense) 4.dp else 8.dp, bottom = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             PlaylistCollage(
@@ -461,36 +601,38 @@ private fun UserPlaylistDetailScreen(
                     .shadow(
                         elevation = 16.dp,
                         shape = coverShape,
-                        ambientColor = Color.Black.copy(alpha = 0.25f),
-                        spotColor = Color.Black.copy(alpha = 0.35f)
+                        ambientColor = Color.Black.copy(alpha = 0.28f),
+                        spotColor = Color.Black.copy(alpha = 0.38f)
                     )
                     .clip(coverShape)
-                    .border(0.6.dp, Color.White.copy(alpha = 0.14f), coverShape)
+                    .border(0.75.dp, Color.White.copy(alpha = 0.18f), coverShape),
+                cornerRadiusDp = 0
             )
 
-            Spacer(Modifier.height(if (dense) 12.dp else 16.dp))
+            Spacer(Modifier.height(if (dense) 10.dp else 13.dp))
 
             Text(
                 text = playlist.name,
-                style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+                fontSize = 18.sp,
+                fontWeight = FontWeight.ExtraBold,
                 color = skin.text,
                 textAlign = TextAlign.Center,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
 
-            Spacer(Modifier.height(4.dp))
+            Spacer(Modifier.height(3.dp))
 
             Text(
                 text = "${songs.size} 首 · ${formatDuration(songs.sumOf { it.durationMs })}",
-                style = MaterialTheme.typography.bodySmall,
+                fontSize = 12.sp,
                 color = skin.textDim,
                 textAlign = TextAlign.Center,
                 maxLines = 1
             )
 
             if (playlist.desc.isNotBlank()) {
-                Spacer(Modifier.height(4.dp))
+                Spacer(Modifier.height(3.dp))
                 Text(
                     text = playlist.desc,
                     style = MaterialTheme.typography.labelSmall,
@@ -502,17 +644,17 @@ private fun UserPlaylistDetailScreen(
                 )
             }
 
-            Spacer(Modifier.height(if (dense) 14.dp else 18.dp))
+            Spacer(Modifier.height(if (dense) 12.dp else 14.dp))
 
-            // 核心双胶囊：播放全部 + 随机播放（与艺术家详情保持统一的高级感与视觉重心）
+            // 核心双胶囊：播放全部 + 随机播放
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .height(44.dp)
+                        .height(42.dp)
                         .alpha(if (songs.isNotEmpty()) 1f else 0.45f)
                         .pressSpring(enabled = motion.touchSpringFeedback && songs.isNotEmpty(), pressedScale = 0.96f)
                         .clip(CircleShape)
@@ -522,19 +664,19 @@ private fun UserPlaylistDetailScreen(
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(7.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Icon(
                             imageVector = SonanceIcons.Play,
                             contentDescription = null,
                             tint = skin.onAccent,
-                            modifier = Modifier.size(16.dp)
+                            modifier = Modifier.size(15.dp)
                         )
                         Text(
                             text = "播放全部",
                             style = MaterialTheme.typography.labelLarge,
                             color = skin.onAccent,
-                            fontWeight = FontWeight.SemiBold,
+                            fontWeight = FontWeight.Bold,
                             maxLines = 1
                         )
                     }
@@ -543,7 +685,7 @@ private fun UserPlaylistDetailScreen(
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .height(44.dp)
+                        .height(42.dp)
                         .alpha(if (songs.isNotEmpty()) 1f else 0.45f)
                         .pressSpring(enabled = motion.touchSpringFeedback && songs.isNotEmpty(), pressedScale = 0.96f)
                         .clip(CircleShape)
@@ -554,63 +696,70 @@ private fun UserPlaylistDetailScreen(
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(7.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Icon(
                             imageVector = SonanceIcons.Shuffle,
                             contentDescription = null,
                             tint = skin.text,
-                            modifier = Modifier.size(16.dp)
+                            modifier = Modifier.size(15.dp)
                         )
                         Text(
                             text = "随机播放",
                             style = MaterialTheme.typography.labelLarge,
                             color = skin.text,
-                            fontWeight = FontWeight.Medium,
+                            fontWeight = FontWeight.SemiBold,
                             maxLines = 1
                         )
                     }
                 }
             }
 
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(11.dp))
 
-            // 轻量次级动作行：「添加歌曲」与「批量下载」+ 右侧歌单排序（与全部歌曲一致）
+            // 方案 B 高对比度统一工具眉栏：添加歌曲 / 批量下载 / 歌单内搜索 / 排序
+            val stripShape = RoundedCornerShape(14.dp)
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(stripShape)
+                    .background(stripBg)
+                    .border(0.7.dp, stripBorder, stripShape)
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Box(
+                    Row(
                         modifier = Modifier
-                            .clip(CircleShape)
-                            .background(secondaryBg.copy(alpha = 0.72f))
-                            .border(0.7.dp, secondaryBorder.copy(alpha = 0.75f), CircleShape)
+                            .clip(RoundedCornerShape(8.dp))
                             .clickable { showAddSongs = true }
-                            .padding(horizontal = 14.dp, vertical = 6.dp)
+                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
+                        Icon(
+                            imageVector = SonanceIcons.Plus,
+                            contentDescription = null,
+                            tint = skin.accent,
+                            modifier = Modifier.size(14.dp)
+                        )
                         Text(
-                            text = "＋ 添加歌曲",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = skin.textDim,
-                            fontWeight = FontWeight.Medium
+                            text = "添加歌曲",
+                            fontSize = 12.sp,
+                            color = skin.accent,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
                         )
                     }
                     if (hasRemoteSongs) {
                         val activeDownload = downloadSelectMode
-                        Box(
+                        Row(
                             modifier = Modifier
-                                .clip(CircleShape)
-                                .background(if (activeDownload) skin.accentGlow else secondaryBg.copy(alpha = 0.72f))
-                                .border(
-                                    0.7.dp,
-                                    if (activeDownload) skin.accent else secondaryBorder.copy(alpha = 0.75f),
-                                    CircleShape
-                                )
+                                .clip(RoundedCornerShape(8.dp))
                                 .clickable {
                                     if (downloadSelectMode) {
                                         exitDownloadSelect()
@@ -619,68 +768,113 @@ private fun UserPlaylistDetailScreen(
                                         downloadSelectMode = true
                                     }
                                 }
-                                .padding(horizontal = 14.dp, vertical = 6.dp)
+                                .padding(horizontal = 6.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
+                            Icon(
+                                imageVector = SonanceIcons.Download,
+                                contentDescription = null,
+                                tint = if (activeDownload) skin.accent else skin.textDim,
+                                modifier = Modifier.size(13.dp)
+                            )
                             Text(
-                                text = if (activeDownload) "退出下载" else "↓ 批量下载",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (activeDownload) skin.accent else skin.textDim,
-                                fontWeight = FontWeight.Medium
+                                text = if (activeDownload) "退出" else "下载",
+                                fontSize = 12.sp,
+                                color = if (activeDownload) skin.accent else skin.text,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1
                             )
                         }
                     }
                 }
-                if (songs.isNotEmpty()) {
-                    SortButton(
-                        field = sortField ?: SortField.TITLE,
-                        ascending = sortAscending,
-                        isDefaultOrder = sortField == null,
-                        onResetDefault = { sortField = null },
-                        onSelect = { f ->
-                            if (sortField == f) {
-                                sortAscending = !sortAscending
-                            } else {
-                                sortField = f
-                                sortAscending = f != SortField.PLAY_COUNT && f != SortField.RECENT_PLAYED
-                            }
-                        },
-                        height = 32.dp
-                    )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (songs.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable {
+                                    showDetailSearch = !showDetailSearch
+                                    if (!showDetailSearch) detailQuery = ""
+                                }
+                                .padding(horizontal = 6.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Icon(
+                                imageVector = SonanceIcons.Search,
+                                contentDescription = "歌单内搜索",
+                                tint = if (showDetailSearch || detailQuery.isNotBlank()) skin.accent else skin.textDim,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = "搜索",
+                                fontSize = 11.5.sp,
+                                color = if (showDetailSearch || detailQuery.isNotBlank()) skin.accent else skin.text,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                        SortButton(
+                            field = sortField ?: SortField.TITLE,
+                            ascending = sortAscending,
+                            isDefaultOrder = sortField == null,
+                            onResetDefault = { sortField = null },
+                            onSelect = { f ->
+                                if (sortField == f) {
+                                    sortAscending = !sortAscending
+                                } else {
+                                    sortField = f
+                                    sortAscending = f != SortField.PLAY_COUNT && f != SortField.RECENT_PLAYED
+                                }
+                            },
+                            height = 28.dp
+                        )
+                    }
                 }
             }
 
-            Spacer(Modifier.height(6.dp))
+            if (showDetailSearch) {
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = detailQuery,
+                    onValueChange = { detailQuery = it },
+                    placeholder = { Text("在「${playlist.name}」内搜索歌曲或歌手…", fontSize = 12.5.sp) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
         }
     }
 
     Column(modifier.fillMaxSize()) {
-        // 顶部精简栏：返回「全部歌单」 + 多歌单快捷切换胶囊 + 右侧「⋮」歌单管理
+        // 顶部精简栏：圆形返回键 + 多歌单快捷切换胶囊 + 右侧圆形「⋮」歌单管理
+        val topBtnBg = if (skin.isLight) Color.White.copy(alpha = 0.80f) else Color.White.copy(alpha = 0.075f)
+        val topBtnBorder = if (skin.isLight) Color(0xFF141E1A).copy(alpha = 0.09f) else Color.White.copy(alpha = 0.11f)
         Row(
             Modifier
                 .fillMaxWidth()
-                .padding(start = 16.dp, end = 8.dp, top = 6.dp, bottom = 4.dp),
+                .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Row(
+            Box(
                 Modifier
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(skin.surface2)
-                    .clickable { vm.closeUserPlaylist() }
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .background(topBtnBg)
+                    .border(0.75.dp, topBtnBorder, CircleShape)
+                    .clickable { vm.closeUserPlaylist() },
+                contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = SonanceIcons.ArrowLeft,
                     contentDescription = "返回全部歌单",
                     tint = skin.text,
-                    modifier = Modifier.size(15.dp)
-                )
-                Text(
-                    text = "全部歌单",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = skin.text
+                    modifier = Modifier.size(16.dp)
                 )
             }
             if (vm.userPlaylists.size > 1) {
@@ -692,22 +886,26 @@ private fun UserPlaylistDetailScreen(
                         val active = item.id == playlist.id
                         Box(
                             Modifier
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(if (active) skin.accentGlow else skin.surface2)
+                                .clip(CircleShape)
+                                .background(
+                                    if (active) skin.accent.copy(alpha = if (skin.isLight) 0.15f else 0.18f)
+                                    else topBtnBg
+                                )
                                 .border(
-                                    1.dp,
-                                    if (active) skin.accent else Color.Transparent,
-                                    RoundedCornerShape(999.dp)
+                                    0.8.dp,
+                                    if (active) skin.accent.copy(alpha = 0.44f) else topBtnBorder,
+                                    CircleShape
                                 )
                                 .clickable(enabled = !active) {
                                     exitDownloadSelect()
                                     vm.openUserPlaylist(item.id)
                                 }
-                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                                .padding(horizontal = 11.dp, vertical = 6.dp)
                         ) {
                             Text(
                                 text = item.name,
-                                style = MaterialTheme.typography.labelSmall,
+                                fontSize = 11.5.sp,
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
                                 color = if (active) skin.accent else skin.textDim,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -718,13 +916,22 @@ private fun UserPlaylistDetailScreen(
             } else {
                 Spacer(Modifier.weight(1f))
             }
-            IconAction(
-                icon = SonanceIcons.MoreVertical,
-                contentDescription = "歌单操作",
-                onClick = { showMenu = true },
-                iconSize = 20.dp,
-                tint = skin.textDim
-            )
+            Box(
+                Modifier
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .background(topBtnBg)
+                    .border(0.75.dp, topBtnBorder, CircleShape)
+                    .clickable { showMenu = true },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = SonanceIcons.MoreVertical,
+                    contentDescription = "歌单操作",
+                    tint = skin.text,
+                    modifier = Modifier.size(17.dp)
+                )
+            }
         }
 
         if (vm.playlistDownloadActive && vm.playlistDownloadOwner == playlist.id) {
@@ -900,15 +1107,19 @@ private fun UserPlaylistDetailScreen(
                     listState = listState,
                     headerContent = playlistHeroHeader
                 )
+                val railPad = Modifier
+                    .align(Alignment.CenterEnd)
+                    .padding(
+                        end = 2.dp,
+                        bottom = com.sonance.player.ui.components.LocalBottomOverlayReserve.current
+                    )
                 if (useLetters) {
                     LetterIndexBar(
                         sections = sections,
                         firstIndex = { (listState.firstVisibleItemIndex - headerOffset).coerceAtLeast(0) },
                         hapticEnabled = vm.scrollHaptic,
                         onSeek = { index -> scope.launch { listState.scrollToItem(index + headerOffset) } },
-                        modifier = Modifier
-                            .align(Alignment.CenterEnd)
-                            .padding(end = 2.dp)
+                        modifier = railPad
                     )
                 } else {
                     FastScrollBar(
@@ -917,9 +1128,7 @@ private fun UserPlaylistDetailScreen(
                         firstIndex = { listState.firstVisibleItemIndex },
                         hapticEnabled = vm.scrollHaptic,
                         onSeek = { index -> scope.launch { listState.scrollToItem(index) } },
-                        modifier = Modifier
-                            .align(Alignment.CenterEnd)
-                            .padding(end = 2.dp)
+                        modifier = railPad
                     )
                 }
             }

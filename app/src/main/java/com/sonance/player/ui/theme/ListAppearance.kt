@@ -24,9 +24,9 @@ enum class MiniProgressStyle(val label: String) {
 }
 
 /**
- * 悬浮播放卡片的实时透底材质风格（对标柔光液态玻璃与轻透磨砂）。
+ * 悬浮播放卡片的实时透底材质风格（柔光玻璃 / 暗幕玻璃 / 原有样式）。
  * - [LIQUID_GLASS]：柔光玻璃（中心通透、胶囊圆角边缘 AGSL 透镜折射 + 对角线镜面高光）
- * - [FROSTED]：轻透磨砂（全卡均匀实时高斯模糊 + 细腻柔边）
+ * - [DARK_VEIL_GLASS]：暗幕玻璃（上半偏黑承托封面与字色、越往下越透出实时液态玻璃折射）
  * - [OFF]：原有样式（纯色或封面模糊卡片，不实时透出列表）
  */
 enum class MiniBackdropMaterial(val id: String, val label: String, val hint: String) {
@@ -35,10 +35,10 @@ enum class MiniBackdropMaterial(val id: String, val label: String, val hint: Str
         label = "柔光玻璃",
         hint = "中心通透、边缘弧面透镜折射与镜面高光，实时透出后方列表"
     ),
-    FROSTED(
-        id = "frosted",
-        label = "轻透磨砂",
-        hint = "全卡均匀实时高斯模糊，柔和透出后方列表色块与流动感"
+    DARK_VEIL_GLASS(
+        id = "dark_veil_glass",
+        label = "暗幕玻璃",
+        hint = "上半偏黑深邃、越往下越通透的液态玻璃折射背景，文字清晰高级"
     ),
     OFF(
         id = "off",
@@ -49,8 +49,10 @@ enum class MiniBackdropMaterial(val id: String, val label: String, val hint: Str
     val isLiveBackdrop: Boolean get() = this != OFF
 
     companion object {
-        fun fromId(id: String?): MiniBackdropMaterial =
-            entries.firstOrNull { it.id == id } ?: LIQUID_GLASS
+        fun fromId(id: String?): MiniBackdropMaterial = when (id) {
+            "frosted" -> DARK_VEIL_GLASS
+            else -> entries.firstOrNull { it.id == id } ?: LIQUID_GLASS
+        }
     }
 }
 

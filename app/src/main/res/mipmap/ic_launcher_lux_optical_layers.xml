@@ -1,0 +1,81 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="120dp"
+    android:height="120dp"
+    android:viewportWidth="120"
+    android:viewportHeight="120">
+    <path android:pathData="M0,0 H120 V120 H0 Z" >
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="linear"
+                android:startX="12.00" android:startY="0.00"
+                android:endX="102.00" android:endY="120.00">
+                <item android:offset="0.0" android:color="#FF181B24" />
+                <item android:offset="0.58" android:color="#FF0E1017" />
+                <item android:offset="1.0" android:color="#FF07080C" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path android:pathData="M0,0 H120 V120 H0 Z" >
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="radial"
+                android:centerX="60.00" android:centerY="55.20"
+                android:gradientRadius="62.40">
+                <item android:offset="0.0" android:color="#3D60A5FA" />
+                <item android:offset="1.0" android:color="#0007080C" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <group android:translateX="60" android:translateY="76" android:scaleX="1" android:scaleY="0.58">
+        <group android:rotation="45">
+            <path android:pathData="M-13.00,-24.00 H13.00 A11.00,11.00 0 0,1 24.00,-13.00 V13.00 A11.00,11.00 0 0,1 13.00,24.00 H-13.00 A11.00,11.00 0 0,1 -24.00,13.00 V-13.00 A11.00,11.00 0 0,1 -13.00,-24.00 Z" android:strokeColor="#FFA5B4FC" android:strokeAlpha="0.26" android:strokeWidth="1.2">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="linear"
+                android:startX="-24.00" android:startY="-24.00"
+                android:endX="24.00" android:endY="24.00">
+                <item android:offset="0.0" android:color="#57818CF8" />
+                <item android:offset="1.0" android:color="#1F4F46E5" />
+            </gradient>
+        </aapt:attr>
+    </path>
+        </group>
+    </group>
+    <group android:translateX="60" android:translateY="60" android:scaleX="1" android:scaleY="0.58">
+        <group android:rotation="45">
+            <path android:pathData="M-13.00,-24.00 H13.00 A11.00,11.00 0 0,1 24.00,-13.00 V13.00 A11.00,11.00 0 0,1 13.00,24.00 H-13.00 A11.00,11.00 0 0,1 -24.00,13.00 V-13.00 A11.00,11.00 0 0,1 -13.00,-24.00 Z" android:strokeColor="#FFBAE6FD" android:strokeAlpha="0.42" android:strokeWidth="1.2">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="linear"
+                android:startX="-24.00" android:startY="-24.00"
+                android:endX="24.00" android:endY="24.00">
+                <item android:offset="0.0" android:color="#9493C5FD" />
+                <item android:offset="1.0" android:color="#3838BDF8" />
+            </gradient>
+        </aapt:attr>
+    </path>
+        </group>
+    </group>
+    <group android:translateX="60" android:translateY="44" android:scaleX="1" android:scaleY="0.58">
+        <group android:rotation="45">
+            <path android:pathData="M-13.00,-24.00 H13.00 A11.00,11.00 0 0,1 24.00,-13.00 V13.00 A11.00,11.00 0 0,1 13.00,24.00 H-13.00 A11.00,11.00 0 0,1 -24.00,13.00 V-13.00 A11.00,11.00 0 0,1 -13.00,-24.00 Z" android:strokeColor="#FFFFFFFF" android:strokeAlpha="0.72" android:strokeWidth="1.2">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="linear"
+                android:startX="-24.00" android:startY="-24.00"
+                android:endX="24.00" android:endY="24.00">
+                <item android:offset="0.0" android:color="#F2FFFFFF" />
+                <item android:offset="1.0" android:color="#A6DBEAFE" />
+            </gradient>
+        </aapt:attr>
+    </path>
+        </group>
+    </group>
+    <path android:pathData="M28.80,0.80 H91.20 A28.00,28.00 0 0,1 119.20,28.80 V91.20 A28.00,28.00 0 0,1 91.20,119.20 H28.80 A28.00,28.00 0 0,1 0.80,91.20 V28.80 A28.00,28.00 0 0,1 28.80,0.80 Z" android:strokeWidth="1.2">
+        <aapt:attr name="android:strokeColor">
+            <gradient android:type="linear"
+                android:startX="60.00" android:startY="0.00"
+                android:endX="60.00" android:endY="54.00">
+                <item android:offset="0.0" android:color="#1FFFFFFF" />
+                <item android:offset="1.0" android:color="#00FFFFFF" />
+            </gradient>
+        </aapt:attr>
+    </path>
+</vector>

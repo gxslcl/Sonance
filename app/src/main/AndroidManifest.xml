@@ -1159,6 +1159,292 @@
             </intent-filter>
         </activity-alias>
 
+        <!-- ===== 微质感高定分组（方案 B · 19 款全新重绘） ===== -->
+        <!-- 清韵双涟 · S 丝带 -->
+        <activity-alias
+            android:name=".alias.Icon_lux_swave"
+            android:targetActivity=".MainActivity"
+            android:icon="@mipmap/ic_launcher_lux_swave"
+            android:roundIcon="@mipmap/ic_launcher_lux_swave"
+            android:label="@string/app_name"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <!-- 声澜三峰 · 丝绸波 -->
+        <activity-alias
+            android:name=".alias.Icon_lux_crest"
+            android:targetActivity=".MainActivity"
+            android:icon="@mipmap/ic_launcher_lux_crest"
+            android:roundIcon="@mipmap/ic_launcher_lux_crest"
+            android:label="@string/app_name"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <!-- 静谧回响 · 渐收声翼 -->
+        <activity-alias
+            android:name=".alias.Icon_lux_petal"
+            android:targetActivity=".MainActivity"
+            android:icon="@mipmap/ic_launcher_lux_petal"
+            android:roundIcon="@mipmap/ic_launcher_lux_petal"
+            android:label="@string/app_name"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <!-- 丝绸黑曜 · 静谧唱片 -->
+        <activity-alias
+            android:name=".alias.Icon_lux_silk_disc"
+            android:targetActivity=".MainActivity"
+            android:icon="@mipmap/ic_launcher_lux_silk_disc"
+            android:roundIcon="@mipmap/ic_launcher_lux_silk_disc"
+            android:label="@string/app_name"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <!-- 琉璃和弦 · 三层音片 -->
+        <activity-alias
+            android:name=".alias.Icon_lux_glass_chord"
+            android:targetActivity=".MainActivity"
+            android:icon="@mipmap/ic_launcher_lux_glass_chord"
+            android:roundIcon="@mipmap/ic_launcher_lux_glass_chord"
+            android:label="@string/app_name"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <!-- 月白玉翼 · 浅瓷旗舰 -->
+        <activity-alias
+            android:name=".alias.Icon_lux_porcelain_wing"
+            android:targetActivity=".MainActivity"
+            android:icon="@mipmap/ic_launcher_lux_porcelain_wing"
+            android:roundIcon="@mipmap/ic_launcher_lux_porcelain_wing"
+            android:label="@string/app_name"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <!-- 松烟流金 · 声螺新韵 -->
+        <activity-alias
+            android:name=".alias.Icon_lux_celadon_flow"
+            android:targetActivity=".MainActivity"
+            android:icon="@mipmap/ic_launcher_lux_celadon_flow"
+            android:roundIcon="@mipmap/ic_launcher_lux_celadon_flow"
+            android:label="@string/app_name"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <!-- 丝绒绯韵 · 琉璃音符 -->
+        <activity-alias
+            android:name=".alias.Icon_lux_crimson_note"
+            android:targetActivity=".MainActivity"
+            android:icon="@mipmap/ic_launcher_lux_crimson_note"
+            android:roundIcon="@mipmap/ic_launcher_lux_crimson_note"
+            android:label="@string/app_name"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <!-- 曜黑声场 · 静谧空间 -->
+        <activity-alias
+            android:name=".alias.Icon_lux_obsidian_aura"
+            android:targetActivity=".MainActivity"
+            android:icon="@mipmap/ic_launcher_lux_obsidian_aura"
+            android:roundIcon="@mipmap/ic_launcher_lux_obsidian_aura"
+            android:label="@string/app_name"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <!-- 冰川音弧 · 三阶折光 -->
+        <activity-alias
+            android:name=".alias.Icon_lux_glacier_arc"
+            android:targetActivity=".MainActivity"
+            android:icon="@mipmap/ic_launcher_lux_glacier_arc"
+            android:roundIcon="@mipmap/ic_launcher_lux_glacier_arc"
+            android:label="@string/app_name"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <!-- 鎏金弦月 · 双弧环抱 -->
+        <activity-alias
+            android:name=".alias.Icon_lux_gilded_crescent"
+            android:targetActivity=".MainActivity"
+            android:icon="@mipmap/ic_launcher_lux_gilded_crescent"
+            android:roundIcon="@mipmap/ic_launcher_lux_gilded_crescent"
+            android:label="@string/app_name"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <!-- 宣纸墨韵 · 东方禅环 -->
+        <activity-alias
+            android:name=".alias.Icon_lux_calligraphy_disc"
+            android:targetActivity=".MainActivity"
+            android:icon="@mipmap/ic_launcher_lux_calligraphy_disc"
+            android:roundIcon="@mipmap/ic_launcher_lux_calligraphy_disc"
+            android:label="@string/app_name"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <!-- 绯金双柱 · 斜切声阶 -->
+        <activity-alias
+            android:name=".alias.Icon_lux_velvet_chord"
+            android:targetActivity=".MainActivity"
+            android:icon="@mipmap/ic_launcher_lux_velvet_chord"
+            android:roundIcon="@mipmap/ic_launcher_lux_velvet_chord"
+            android:label="@string/app_name"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <!-- 棱镜叠层 · 空间解析 -->
+        <activity-alias
+            android:name=".alias.Icon_lux_optical_layers"
+            android:targetActivity=".MainActivity"
+            android:icon="@mipmap/ic_launcher_lux_optical_layers"
+            android:roundIcon="@mipmap/ic_launcher_lux_optical_layers"
+            android:label="@string/app_name"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <!-- 翡翠玉玦 · 偏心玉环 -->
+        <activity-alias
+            android:name=".alias.Icon_lux_jade_resonance"
+            android:targetActivity=".MainActivity"
+            android:icon="@mipmap/ic_launcher_lux_jade_resonance"
+            android:roundIcon="@mipmap/ic_launcher_lux_jade_resonance"
+            android:label="@string/app_name"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <!-- 晨曦双片 · 柔光磨砂 -->
+        <activity-alias
+            android:name=".alias.Icon_lux_dawn_glass"
+            android:targetActivity=".MainActivity"
+            android:icon="@mipmap/ic_launcher_lux_dawn_glass"
+            android:roundIcon="@mipmap/ic_launcher_lux_dawn_glass"
+            android:label="@string/app_name"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <!-- 夜曲破框 · 偏心黑胶 -->
+        <activity-alias
+            android:name=".alias.Icon_lux_nocturne_platter"
+            android:targetActivity=".MainActivity"
+            android:icon="@mipmap/ic_launcher_lux_nocturne_platter"
+            android:roundIcon="@mipmap/ic_launcher_lux_nocturne_platter"
+            android:label="@string/app_name"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <!-- 深海折浪 · 宽幅丝绸 -->
+        <activity-alias
+            android:name=".alias.Icon_lux_abyssal_ribbon"
+            android:targetActivity=".MainActivity"
+            android:icon="@mipmap/ic_launcher_lux_abyssal_ribbon"
+            android:roundIcon="@mipmap/ic_launcher_lux_abyssal_ribbon"
+            android:label="@string/app_name"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <!-- 暗刻曜黑 · 低奢声翼 -->
+        <activity-alias
+            android:name=".alias.Icon_lux_stealth_play"
+            android:targetActivity=".MainActivity"
+            android:icon="@mipmap/ic_launcher_lux_stealth_play"
+            android:roundIcon="@mipmap/ic_launcher_lux_stealth_play"
+            android:label="@string/app_name"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
     </application>
 
 </manifest>

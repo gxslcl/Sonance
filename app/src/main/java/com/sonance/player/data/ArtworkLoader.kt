@@ -392,20 +392,28 @@ object ArtworkLoader {
     private suspend fun <T> withDecodeGate(lowPriority: Boolean = false, block: suspend () -> T): T =
         if (lowPriority) {
             prefetchGate.withPermit { block() }
-        } else if (paused) {
+        } else if (isScrollPaused) {
             visibleScrollGate.withPermit { block() }
         } else {
             visibleIdleGate.withPermit { block() }
         }
 
     /**
-     * 列表 / 网格滚动中 —— 只用来**降低**解码并发（见 [withDecodeGate]），不再用来跳过加载。
-     *
-     * 它**不再是 `LaunchedEffect` 的 key**：当 key 用的话，滚动开始和结束各会重启一次
-     * 整列表的 effect，几十行同时重新发起加载 —— 那正是"停下后集体开工"的成因之一。
-     * 保持 [mutableStateOf] 是因为它仍然由列表那边写入、并要参与快照。
+     * 引用计数式滚动降并发状态：任意列表 / 网格 / 分页器滚动期间 +1、停止或销毁时 -1。
+     * 彻底根除多容器共享单布尔值时「新建子列表的 false 覆盖外层横滑 true」的并发踩踏问题。
      */
-    var paused: Boolean by mutableStateOf(false)
+    private val scrollPauseCount = java.util.concurrent.atomic.AtomicInteger(0)
+
+    val isScrollPaused: Boolean
+        get() = scrollPauseCount.get() > 0
+
+    fun beginScrollPause() {
+        scrollPauseCount.incrementAndGet()
+    }
+
+    fun endScrollPause() {
+        scrollPauseCount.updateAndGet { cur -> (cur - 1).coerceAtLeast(0) }
+    }
 
     /** onlineCovers 的上限：缩紧到 16 张并按 LRU 淘汰，防止 Native Heap 飙升 */
     private const val MAX_ONLINE = 16
@@ -771,7 +779,7 @@ object ArtworkLoader {
      * **不阻塞调用方**，也不受调用方生命周期影响（见 [workScope]）。
      */
     fun prefetch(context: Context, requests: List<CoverRequest>, sizePx: Int) {
-        if (requests.isEmpty() || paused) return
+        if (requests.isEmpty() || isScrollPaused) return
         val app = context.applicationContext
         val size = bucketOf(sizePx)
         // 限制单次预取批次，避免快速翻页时往线程池灌入几十个即将过期的任务
@@ -782,7 +790,7 @@ object ArtworkLoader {
             if (peek(r.albumId, size, r.sourceUri, r.coverKey) != null) continue
             scheduled++
             workScope.launch {
-                if (paused) return@launch
+                if (isScrollPaused) return@launch
                 try {
                     loadInternal(app, r.albumId, size, r.sourceUri, r.coverKey, lowPriority = true)
                 } catch (c: CancellationException) {

@@ -17,11 +17,20 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -32,6 +41,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.changedToDownIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
 import kotlinx.coroutines.CoroutineStart
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -91,8 +101,16 @@ import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.graphics.Color
@@ -111,7 +129,10 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -1445,21 +1466,27 @@ private fun Shell(vm: SonanceViewModel, playerState: PlayerUiState) {
         ) {
         val switchEffectConfig = remember(
             vm.listSwitchEffectEnabled,
+            vm.miniSwitchEffectEnabled,
             vm.listSwitchFlipMs,
+            vm.listSwitchCoverFx,
             vm.listSwitchRippleMs,
             vm.listSwitchRippleWidthDp,
             vm.listSwitchRippleAlphaPct,
             vm.listSwitchRippleStyle,
-            vm.listSwitchRippleFadePct
+            vm.listSwitchRippleFadePct,
+            vm.listSwitchRefractPct
         ) {
             com.sonance.player.ui.components.SongSwitchEffectConfig(
                 enabled = vm.listSwitchEffectEnabled,
+                miniEnabled = vm.miniSwitchEffectEnabled,
                 flipDurationMs = vm.listSwitchFlipMs,
+                coverFx = vm.listSwitchCoverFx,
                 rippleDurationMs = vm.listSwitchRippleMs,
                 rippleWidthDp = vm.listSwitchRippleWidthDp,
                 rippleAlphaPct = vm.listSwitchRippleAlphaPct,
                 rippleStyle = vm.listSwitchRippleStyle,
-                rippleFadePct = vm.listSwitchRippleFadePct
+                rippleFadePct = vm.listSwitchRippleFadePct,
+                refractPct = vm.listSwitchRefractPct
             )
         }
         com.sonance.player.ui.components.SongSwitchRippleHost(config = switchEffectConfig) {
@@ -1971,19 +1998,50 @@ private fun CompactLayout(
             CompositionLocalProvider(
                 com.sonance.player.ui.components.LocalBottomOverlayReserve provides bottomReserve
             ) {
-            Column(
-                Modifier
-                    .fillMaxSize()
-                    // 沉浸模式或宣纸主题下不画实底：让根部的画卷背景透出来；非沉浸模式把底色挂在录制层内，确保实时玻璃截取完整画面
-                    .then(if (!skin.immersive && !skin.inkTheme) Modifier.background(skin.bg) else Modifier)
-                    .captureBackdropForGlass(
-                        state = backdropCapture,
-                        enabled = liveGlassOn,
-                        underlayer = shellBg,
-                        fallbackBg = skin.bg
-                    )
-            ) {
+            Column(Modifier.fillMaxSize()) {
             val inLxHome = detail == null && vm.tab == LibraryTab.ONLINE && vm.onlineMode == OnlineMode.LX
+            val topHeaderDimOn = detail == null &&
+                !skin.inkTheme &&
+                vm.listHeaderDimPct > 0 &&
+                vm.tab != LibraryTab.SETTINGS &&
+                vm.tab != LibraryTab.STATS &&
+                vm.tab != LibraryTab.ONLINE
+            val topHeaderContinues = topHeaderDimOn && (
+                (vm.tab in vm.pagerTabs && !(vm.tab == LibraryTab.PLAYLISTS && vm.activeUserPlaylistId != null)) ||
+                    vm.tab == LibraryTab.ALBUMS ||
+                    vm.tab == LibraryTab.ARTISTS ||
+                    vm.tab == LibraryTab.FOLDERS
+                )
+            val topBarCurtainMod = if (topHeaderDimOn) {
+                val dim = (vm.listHeaderDimPct / 100f).coerceIn(0f, 0.95f)
+                val curtainBase = if (skin.isLight) skin.surface2 else Color(0xFF0A0705)
+                Modifier.drawBehind {
+                    drawRect(
+                        brush = Brush.verticalGradient(
+                            0.0f to curtainBase.copy(alpha = dim * if (topHeaderContinues) 1.00f else 0.92f),
+                            1.0f to curtainBase.copy(alpha = dim * if (topHeaderContinues) 0.92f else 0.54f)
+                        )
+                    )
+                    if (!topHeaderContinues) {
+                        val lineBase = if (skin.isLight) Color(0xFF141E1A) else Color.White
+                        val lineA = if (skin.isLight) 0.16f else 0.28f
+                        val inset = 18.dp.toPx()
+                        drawRect(
+                            brush = Brush.horizontalGradient(
+                                0.00f to Color.Transparent,
+                                0.28f to lineBase.copy(alpha = lineA * 0.80f),
+                                0.50f to lineBase.copy(alpha = lineA),
+                                0.72f to lineBase.copy(alpha = lineA * 0.80f),
+                                1.00f to Color.Transparent,
+                                startX = inset,
+                                endX = (size.width - inset).coerceAtLeast(inset + 1f)
+                            ),
+                            topLeft = Offset(inset, size.height - 1.dp.toPx()),
+                            size = Size((size.width - inset * 2f).coerceAtLeast(0f), 1.dp.toPx())
+                        )
+                    }
+                }
+            } else Modifier
             AppTopBar(
                 // 主页面标题固定成**应用名**：原来跟着页签换（"全部歌曲 · 共 N 首 ·
                 // 21 小时"），每切一次页文字都在变，顶栏永远没有稳定锚点。
@@ -1993,7 +2051,7 @@ private fun CompactLayout(
                 // 列表页把统计并进标题行（省一整行）；详情页标题可能是长专辑名，
                 // 挤一行会把标题截没，所以保持两行
                 subtitleInline = detail == null,
-                modifier = Modifier.statusBarsPadding(),
+                modifier = topBarCurtainMod.statusBarsPadding(),
                 centerContent = if (inLxHome) {
                     {
                         com.sonance.player.ui.screens.LxTopDiscoverChartsToggle(
@@ -2181,6 +2239,13 @@ private fun CompactLayout(
                     Modifier
                         .weight(1f)
                         .fillMaxWidth()
+                        // 仅录制列表/内容视口本身，将顶栏 AppTopBar 完全隔离在液态玻璃捕获范围之外
+                        .captureBackdropForGlass(
+                            state = backdropCapture,
+                            enabled = liveGlassOn,
+                            underlayer = shellBg,
+                            fallbackBg = skin.bg
+                        )
                 ) {
                     val routeKey = ContentStageKey(
                         detail = detail,
@@ -2362,12 +2427,12 @@ private fun CompactLayout(
         ModalBottomSheet(
             onDismissRequest = { showViewSheet = false },
             sheetState = viewSheetState,
-            shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp),
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
             containerColor = skin.surface.solidSurface(),
             scrimColor = Color.Black.copy(alpha = 0.56f),
             dragHandle = {
                 BottomSheetDefaults.DragHandle(
-                    color = skin.textMuted.copy(alpha = 0.45f)
+                    color = skin.textMuted.copy(alpha = 0.42f)
                 )
             }
         ) {
@@ -2378,6 +2443,9 @@ private fun CompactLayout(
                     vm.selectTab(tab)
                     onCloseDetail()
                     showViewSheet = false
+                },
+                onScan = {
+                    if (vm.scanState != ScanState.SCANNING) vm.scan()
                 },
                 onOpenWall = {
                     showViewSheet = false
@@ -2397,32 +2465,136 @@ private fun CompactLayout(
 }
 
 /**
- * 「视图」弹层：把歌单 / 专辑 / 艺术家 / 文件夹 + 统计 / 封面墙 / 投屏收进统一软玻璃面板。
- *
- * 使用 skipPartiallyExpanded = true 确保点击打开时一次完整展开，不截断下方扩展功能。
+ * 方案 A · 琉璃中枢（Bento 黄金拼图 + 顶部扫描胶囊 + 统一柔光探索组 + 二级滑入顶部切换栏管理页）。
  */
+private enum class ViewSheetGlyph {
+    SONGS, PLAYLISTS, ALBUMS, ARTISTS, FOLDERS, STATS, COVER_WALL, DLAN, TAB_BAR
+}
+
+private fun formatViewCount(n: Int): String {
+    val s = n.coerceAtLeast(0).toString()
+    if (s.length <= 3) return s
+    return buildString {
+        val rem = s.length % 3
+        if (rem > 0) {
+            append(s.substring(0, rem))
+            if (rem < s.length) append(',')
+        }
+        var i = rem
+        while (i < s.length) {
+            append(s.substring(i, i + 3))
+            i += 3
+            if (i < s.length) append(',')
+        }
+    }
+}
+
 @Composable
 private fun ViewPickerSheet(
     vm: SonanceViewModel,
     current: LibraryTab,
     onPick: (LibraryTab) -> Unit,
+    onScan: () -> Unit,
     onOpenWall: () -> Unit,
     onOpenDlna: () -> Unit = {}
 ) {
     val skin = LocalSkin.current
-    val options = listOf(
-        Triple(LibraryTab.SONGS, SonanceIcons.Music, "歌曲"),
-        Triple(LibraryTab.PLAYLISTS, SonanceIcons.Queue, "歌单"),
-        Triple(LibraryTab.ALBUMS, SonanceIcons.Album, "专辑"),
-        Triple(LibraryTab.ARTISTS, SonanceIcons.Users, "艺术家"),
-        Triple(LibraryTab.FOLDERS, SonanceIcons.Folder, "文件夹")
-    )
+    var managingTabs by remember { mutableStateOf(false) }
+    BackHandler(enabled = managingTabs) { managingTabs = false }
+
     val tileSurface = when {
-        skin.immersive && skin.isLight -> Color.White.copy(alpha = 0.62f)
-        skin.immersive -> Color.White.copy(alpha = 0.06f)
+        skin.isLight -> Color.White.copy(alpha = 0.84f)
+        skin.immersive -> Color.White.copy(alpha = 0.052f)
         else -> skin.surface2
     }
-    val idleBorder = skin.glassCardBorder(highlighted = false)
+    val idleBorder = if (skin.isLight) {
+        Color(0xFF141E1A).copy(alpha = 0.08f)
+    } else {
+        Color.White.copy(alpha = 0.085f)
+    }
+    val hairline = if (skin.isLight) {
+        Color(0xFF141E1A).copy(alpha = 0.065f)
+    } else {
+        Color.White.copy(alpha = 0.068f)
+    }
+    val scanning = vm.scanState == ScanState.SCANNING
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .drawBehind {
+                // 顶部极轻主题微晕，呼应暗幕/琉璃氛围感
+                val glowH = (size.height * 0.42f).coerceAtLeast(180f)
+                drawRect(
+                    brush = Brush.verticalGradient(
+                        0f to skin.accent.copy(alpha = if (skin.isLight) 0.08f else 0.11f),
+                        1f to Color.Transparent,
+                        startY = 0f,
+                        endY = glowH
+                    ),
+                    size = Size(size.width, glowH)
+                )
+            }
+    ) {
+        AnimatedContent(
+            targetState = managingTabs,
+            transitionSpec = {
+                if (targetState) {
+                    (slideInHorizontally(tween(260, easing = FastOutSlowInEasing)) { it / 3 } +
+                        fadeIn(tween(220))) togetherWith
+                        (slideOutHorizontally(tween(200, easing = FastOutSlowInEasing)) { -it / 5 } +
+                            fadeOut(tween(160)))
+                } else {
+                    (slideInHorizontally(tween(260, easing = FastOutSlowInEasing)) { -it / 5 } +
+                        fadeIn(tween(220))) togetherWith
+                        (slideOutHorizontally(tween(200, easing = FastOutSlowInEasing)) { it / 3 } +
+                            fadeOut(tween(160)))
+                }
+            },
+            label = "viewSheetLevel"
+        ) { inManager ->
+            if (!inManager) {
+                ViewSheetMainPage(
+                    vm = vm,
+                    current = current,
+                    scanning = scanning,
+                    tileSurface = tileSurface,
+                    idleBorder = idleBorder,
+                    hairline = hairline,
+                    onPick = onPick,
+                    onScan = onScan,
+                    onOpenWall = onOpenWall,
+                    onOpenDlna = onOpenDlna,
+                    onOpenTabManager = { managingTabs = true }
+                )
+            } else {
+                PagerTabBarSubPage(
+                    vm = vm,
+                    tileSurface = tileSurface,
+                    idleBorder = idleBorder,
+                    onBack = { managingTabs = false }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ViewSheetMainPage(
+    vm: SonanceViewModel,
+    current: LibraryTab,
+    scanning: Boolean,
+    tileSurface: Color,
+    idleBorder: Color,
+    hairline: Color,
+    onPick: (LibraryTab) -> Unit,
+    onScan: () -> Unit,
+    onOpenWall: () -> Unit,
+    onOpenDlna: () -> Unit,
+    onOpenTabManager: () -> Unit
+) {
+    val skin = LocalSkin.current
+    val songCountText = formatViewCount(vm.songs.size)
 
     Column(
         Modifier
@@ -2433,181 +2605,596 @@ private fun ViewPickerSheet(
             .padding(top = 2.dp, bottom = 20.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        PagerTabBarManager(vm = vm, tileSurface = tileSurface, idleBorder = idleBorder)
+        // 1) 顶部轻标题栏 + 右上角「扫描曲库」胶囊
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 2.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = "曲库视图",
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = skin.text
+                )
+                Text(
+                    text = if (scanning) "正在扫描本地音频与元数据…" else "本地曲库 · 共 $songCountText 首",
+                    fontSize = 11.5.sp,
+                    color = skin.textDim
+                )
+            }
+            ViewSheetScanPill(
+                scanning = scanning,
+                onClick = onScan
+            )
+        }
 
-        Text(
-            text = "曲库浏览方式",
-            style = androidx.compose.material3.MaterialTheme.typography.labelMedium,
-            fontWeight = FontWeight.SemiBold,
-            color = skin.textMuted,
-            modifier = Modifier.padding(horizontal = 4.dp)
-        )
-
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            options.chunked(2).forEach { rowItems ->
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    rowItems.forEach { (tab, icon, label) ->
-                        val on = current == tab
-                        Row(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(if (on) skin.accentGlow else tileSurface)
-                                .border(
-                                    width = if (on) 1.dp else 0.7.dp,
-                                    color = if (on) skin.accent.copy(alpha = 0.45f) else idleBorder,
-                                    shape = RoundedCornerShape(16.dp)
+        // 2) 5 格黄金 Bento 拼图（左大右双 + 下方均分双格，零奇数空缺）
+        Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(9.dp)
+            ) {
+                // 左大 Hero 卡：全部歌曲
+                val songsActive = current == LibraryTab.SONGS
+                val heroShape = RoundedCornerShape(20.dp)
+                val heroBorderColor = if (songsActive) skin.accent.copy(alpha = 0.48f) else idleBorder
+                Box(
+                    modifier = Modifier
+                        .weight(1.16f)
+                        .height(132.dp)
+                        .clip(heroShape)
+                        .then(
+                            if (songsActive) {
+                                Modifier.background(
+                                    Brush.linearGradient(
+                                        0f to skin.accent.copy(alpha = if (skin.isLight) 0.18f else 0.22f),
+                                        1f to skin.accent.copy(alpha = if (skin.isLight) 0.05f else 0.06f)
+                                    )
                                 )
-                                .clickable { onPick(tab) }
-                                .padding(horizontal = 12.dp, vertical = 11.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Box(
-                                Modifier
-                                    .size(32.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(if (on) skin.accent else skin.softPillBg()),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                androidx.compose.material3.Icon(
-                                    imageVector = icon,
-                                    contentDescription = null,
-                                    tint = if (on) skin.onAccent else skin.textDim,
-                                    modifier = Modifier.size(16.dp)
+                            } else {
+                                Modifier.background(tileSurface)
+                            }
+                        )
+                        .drawBehind {
+                            if (songsActive) {
+                                drawCircle(
+                                    brush = Brush.radialGradient(
+                                        0f to skin.accent.copy(alpha = if (skin.isLight) 0.18f else 0.24f),
+                                        1f to Color.Transparent,
+                                        center = Offset(size.width * 0.92f, size.height * 0.92f),
+                                        radius = size.minDimension * 0.72f
+                                    ),
+                                    radius = size.minDimension * 0.72f,
+                                    center = Offset(size.width * 0.92f, size.height * 0.92f)
                                 )
                             }
-                            Text(
-                                text = label,
-                                style = androidx.compose.material3.MaterialTheme.typography.bodyMedium,
-                                fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium,
-                                color = if (on) skin.accent else skin.text,
-                                modifier = Modifier.weight(1f)
-                            )
-                            if (on) {
+                        }
+                        .border(if (songsActive) 1.dp else 0.7.dp, heroBorderColor, heroShape)
+                        .clickable { onPick(LibraryTab.SONGS) }
+                        .padding(horizontal = 14.dp, vertical = 14.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxSize(),
+                        verticalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            ViewSheetDuotoneIcon(ViewSheetGlyph.SONGS, size = 24.dp)
+                            if (songsActive) {
                                 Box(
                                     Modifier
-                                        .size(6.dp)
+                                        .size(7.dp)
                                         .clip(CircleShape)
                                         .background(skin.accent)
                                 )
                             }
                         }
+                        Column {
+                            Text(
+                                text = songCountText,
+                                fontSize = 25.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = skin.text,
+                                style = androidx.compose.material3.MaterialTheme.typography.headlineSmall.copy(
+                                    fontFeatureSettings = "tnum"
+                                ),
+                                maxLines = 1
+                            )
+                            Text(
+                                text = if (songsActive) "全部歌曲 · 当前浏览" else "全部歌曲",
+                                fontSize = 11.5.sp,
+                                color = if (songsActive) skin.accent else skin.textDim,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
-                    if (rowItems.size == 1) {
-                        Spacer(Modifier.weight(1f))
+                }
+
+                // 右侧竖排双格：歌单 + 专辑
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(9.dp)
+                ) {
+                    ViewSheetBentoTile(
+                        glyph = ViewSheetGlyph.PLAYLISTS,
+                        title = "歌单",
+                        countText = "${vm.userPlaylists.size} 个自建",
+                        active = current == LibraryTab.PLAYLISTS,
+                        tileSurface = tileSurface,
+                        idleBorder = idleBorder,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(61.5.dp),
+                        onClick = { onPick(LibraryTab.PLAYLISTS) }
+                    )
+                    ViewSheetBentoTile(
+                        glyph = ViewSheetGlyph.ALBUMS,
+                        title = "专辑",
+                        countText = "${formatViewCount(vm.albums.size)} 张",
+                        active = current == LibraryTab.ALBUMS,
+                        tileSurface = tileSurface,
+                        idleBorder = idleBorder,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(61.5.dp),
+                        onClick = { onPick(LibraryTab.ALBUMS) }
+                    )
+                }
+            }
+
+            // 下方均分双格：艺术家 + 文件夹
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(9.dp)
+            ) {
+                ViewSheetBentoTile(
+                    glyph = ViewSheetGlyph.ARTISTS,
+                    title = "艺术家",
+                    countText = "${formatViewCount(vm.artists.size)} 位",
+                    active = current == LibraryTab.ARTISTS,
+                    tileSurface = tileSurface,
+                    idleBorder = idleBorder,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(61.5.dp),
+                    onClick = { onPick(LibraryTab.ARTISTS) }
+                )
+                ViewSheetBentoTile(
+                    glyph = ViewSheetGlyph.FOLDERS,
+                    title = "文件夹",
+                    countText = "${formatViewCount(vm.folders.size)} 个目录",
+                    active = current == LibraryTab.FOLDERS,
+                    tileSurface = tileSurface,
+                    idleBorder = idleBorder,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(61.5.dp),
+                    onClick = { onPick(LibraryTab.FOLDERS) }
+                )
+            }
+        }
+
+        // 3) 更多探索（无重框统一柔光玻璃分组容器）
+        Text(
+            text = "更多探索",
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = skin.textMuted,
+            modifier = Modifier.padding(start = 4.dp, top = 4.dp)
+        )
+        val groupShape = RoundedCornerShape(20.dp)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(groupShape)
+                .background(tileSurface)
+                .border(0.7.dp, idleBorder, groupShape)
+        ) {
+            ViewSheetExploreRow(
+                glyph = ViewSheetGlyph.STATS,
+                title = "听歌统计",
+                subtitle = "收听时长 · 歌手偏好 · 连续天数",
+                selected = current == LibraryTab.STATS,
+                onClick = { onPick(LibraryTab.STATS) }
+            )
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(start = 48.dp, end = 14.dp)
+                    .height(0.65.dp)
+                    .background(hairline)
+            )
+            ViewSheetExploreRow(
+                glyph = ViewSheetGlyph.COVER_WALL,
+                title = "封面墙 · 随便听听",
+                subtitle = "沉浸式 3D 浏览全部专辑",
+                selected = false,
+                onClick = onOpenWall
+            )
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(start = 48.dp, end = 14.dp)
+                    .height(0.65.dp)
+                    .background(hairline)
+            )
+            ViewSheetExploreRow(
+                glyph = ViewSheetGlyph.DLAN,
+                title = "D-LAN 共享与投屏",
+                subtitle = "浏览局域网曲库并投屏到音箱或电视",
+                selected = false,
+                onClick = onOpenDlna
+            )
+        }
+
+        // 4) 底部收拢的「自定义顶部切换栏」预览入口条 → 点击丝滑左滑进二级页
+        val tabs = vm.pagerTabs
+        val entryShape = RoundedCornerShape(18.dp)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 2.dp)
+                .clip(entryShape)
+                .background(tileSurface)
+                .border(0.7.dp, idleBorder, entryShape)
+                .clickable(onClick = onOpenTabManager)
+                .padding(horizontal = 14.dp, vertical = 11.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(11.dp)
+        ) {
+            ViewSheetDuotoneIcon(ViewSheetGlyph.TAB_BAR, size = 21.dp)
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "自定义顶部切换栏",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = skin.text,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        text = "${tabs.size} / 5",
+                        fontSize = 11.sp,
+                        color = skin.textMuted
+                    )
+                    Spacer(Modifier.width(3.dp))
+                    androidx.compose.material3.Icon(
+                        imageVector = SonanceIcons.ArrowLeft,
+                        contentDescription = null,
+                        tint = skin.textMuted,
+                        modifier = Modifier
+                            .size(13.dp)
+                            .rotate(180f)
+                    )
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    tabs.forEachIndexed { idx, tab ->
+                        val pinned = idx == 0
+                        val chipBg = if (pinned) {
+                            skin.accent.copy(alpha = if (skin.isLight) 0.13f else 0.15f)
+                        } else {
+                            if (skin.isLight) Color.Black.copy(alpha = 0.045f) else Color.White.copy(alpha = 0.065f)
+                        }
+                        val chipBorder = if (pinned) skin.accent.copy(alpha = 0.30f) else hairline
+                        Text(
+                            text = pagerShortLabel(tab),
+                            fontSize = 10.5.sp,
+                            fontWeight = if (pinned) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (pinned) skin.accent else skin.textDim,
+                            maxLines = 1,
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(chipBg)
+                                .border(0.6.dp, chipBorder, CircleShape)
+                                .padding(horizontal = 7.5.dp, vertical = 2.dp)
+                        )
                     }
                 }
             }
         }
+    }
+}
 
-        Spacer(Modifier.height(2.dp))
-        Text(
-            text = "更多探索",
-            style = androidx.compose.material3.MaterialTheme.typography.labelMedium,
-            fontWeight = FontWeight.SemiBold,
-            color = skin.textMuted,
-            modifier = Modifier.padding(horizontal = 4.dp)
+@Composable
+private fun ViewSheetScanPill(
+    scanning: Boolean,
+    onClick: () -> Unit
+) {
+    val skin = LocalSkin.current
+    val spinAngle = if (scanning) {
+        val transition = rememberInfiniteTransition(label = "viewScanSpin")
+        val deg by transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 850, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "viewScanDeg"
         )
+        deg
+    } else 0f
 
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            ViewSheetFeatureCard(
-                icon = SonanceIcons.EqualizerBars,
-                title = "听歌统计",
-                subtitle = "收听时长 · 歌手偏好 · 连续天数",
-                selected = current == LibraryTab.STATS,
-                tileSurface = tileSurface,
-                idleBorder = idleBorder,
-                onClick = { onPick(LibraryTab.STATS) }
+    val shape = CircleShape
+    Row(
+        modifier = Modifier
+            .clip(shape)
+            .background(
+                Brush.linearGradient(
+                    0f to skin.accent.copy(alpha = if (skin.isLight) 0.16f else 0.18f),
+                    1f to skin.accent.copy(alpha = if (skin.isLight) 0.07f else 0.07f)
+                )
             )
-            ViewSheetFeatureCard(
-                icon = SonanceIcons.CoverWall,
-                title = "封面墙 · 随便听听",
-                subtitle = "沉浸式 3D 浏览全部专辑",
-                selected = false,
-                tileSurface = tileSurface,
-                idleBorder = idleBorder,
-                onClick = onOpenWall
+            .border(0.85.dp, skin.accent.copy(alpha = 0.34f), shape)
+            .clickable(enabled = !scanning, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        androidx.compose.material3.Icon(
+            imageVector = SonanceIcons.Refresh,
+            contentDescription = "扫描本地歌曲",
+            tint = skin.accent,
+            modifier = Modifier
+                .size(14.dp)
+                .rotate(spinAngle)
+        )
+        Text(
+            text = if (scanning) "扫描中…" else "扫描曲库",
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = skin.accent,
+            maxLines = 1
+        )
+    }
+}
+
+@Composable
+private fun ViewSheetBentoTile(
+    glyph: ViewSheetGlyph,
+    title: String,
+    countText: String,
+    active: Boolean,
+    tileSurface: Color,
+    idleBorder: Color,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val skin = LocalSkin.current
+    val shape = RoundedCornerShape(17.dp)
+    Row(
+        modifier = modifier
+            .clip(shape)
+            .background(
+                if (active) skin.accent.copy(alpha = if (skin.isLight) 0.13f else 0.15f)
+                else tileSurface
             )
-            ViewSheetFeatureCard(
-                icon = SonanceIcons.Cast,
-                title = "D-LAN 共享与投屏",
-                subtitle = "浏览局域网曲库并投屏到音箱或电视",
-                selected = false,
-                tileSurface = tileSurface,
-                idleBorder = idleBorder,
-                onClick = onOpenDlna
+            .border(
+                width = if (active) 1.dp else 0.7.dp,
+                color = if (active) skin.accent.copy(alpha = 0.45f) else idleBorder,
+                shape = shape
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        ViewSheetDuotoneIcon(glyph, size = 21.dp)
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = title,
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = if (active) skin.accent else skin.text,
+                maxLines = 1
+            )
+            Text(
+                text = countText,
+                fontSize = 11.sp,
+                color = skin.textMuted,
+                style = androidx.compose.material3.MaterialTheme.typography.labelSmall.copy(
+                    fontFeatureSettings = "tnum"
+                ),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        if (active) {
+            Box(
+                Modifier
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(skin.accent)
             )
         }
     }
 }
 
 @Composable
-private fun PagerTabBarManager(
+private fun ViewSheetExploreRow(
+    glyph: ViewSheetGlyph,
+    title: String,
+    subtitle: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    val skin = LocalSkin.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(
+                if (selected) Modifier.background(skin.accent.copy(alpha = if (skin.isLight) 0.10f else 0.12f))
+                else Modifier
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        ViewSheetDuotoneIcon(glyph, size = 21.dp)
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = title,
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = if (selected) skin.accent else skin.text,
+                maxLines = 1
+            )
+            Text(
+                text = subtitle,
+                fontSize = 11.5.sp,
+                color = skin.textDim,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        androidx.compose.material3.Icon(
+            imageVector = SonanceIcons.ArrowLeft,
+            contentDescription = null,
+            tint = if (selected) skin.accent else skin.textMuted,
+            modifier = Modifier
+                .size(14.dp)
+                .rotate(180f)
+        )
+    }
+}
+
+/** 二级页：管理顶部切换栏（增删、调序，从主面板丝滑滑入） */
+@Composable
+private fun PagerTabBarSubPage(
     vm: SonanceViewModel,
     tileSurface: Color,
-    idleBorder: Color
+    idleBorder: Color,
+    onBack: () -> Unit
 ) {
     val skin = LocalSkin.current
     val tabs = vm.pagerTabs
     val maxTabs = 5
     val available = vm.pagerTabCandidates.filter { it !in tabs }
 
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .navigationBarsPadding()
+            .padding(horizontal = 18.dp)
+            .padding(top = 2.dp, bottom = 22.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
         Row(
-            Modifier
+            modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 4.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .padding(bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            Box(
+                modifier = Modifier
+                    .size(32.dp)
+                    .clip(CircleShape)
+                    .background(tileSurface)
+                    .border(0.7.dp, idleBorder, CircleShape)
+                    .clickable(onClick = onBack),
+                contentAlignment = Alignment.Center
+            ) {
+                androidx.compose.material3.Icon(
+                    imageVector = SonanceIcons.ArrowLeft,
+                    contentDescription = "返回",
+                    tint = skin.text,
+                    modifier = Modifier.size(15.dp)
+                )
+            }
             Text(
-                text = "顶部切换栏",
-                style = androidx.compose.material3.MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = skin.textMuted,
+                text = "管理顶部切换栏",
+                fontSize = 15.5.sp,
+                fontWeight = FontWeight.Bold,
+                color = skin.text,
                 modifier = Modifier.weight(1f)
             )
             Text(
                 text = "${tabs.size} / $maxTabs",
-                style = androidx.compose.material3.MaterialTheme.typography.labelSmall,
-                color = skin.textDim
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = skin.accent,
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(skin.accent.copy(alpha = 0.14f))
+                    .padding(horizontal = 9.dp, vertical = 3.dp)
             )
         }
+
         Text(
-            text = "「全部」固定保留，其余可增删、调整顺序，最多 5 个。",
-            style = androidx.compose.material3.MaterialTheme.typography.labelSmall,
+            text = "「全部」固定在首位，其余可自由增删与调整左右滑动顺序，最多保留 5 个页签。",
+            fontSize = 12.sp,
             color = skin.textDim,
-            modifier = Modifier.padding(horizontal = 4.dp)
+            modifier = Modifier.padding(horizontal = 2.dp, vertical = 2.dp)
         )
 
         tabs.forEachIndexed { index, tab ->
             val locked = tab == LibraryTab.SONGS
+            val rowShape = RoundedCornerShape(14.dp)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
+                    .clip(rowShape)
                     .background(tileSurface)
-                    .border(0.7.dp, idleBorder, RoundedCornerShape(14.dp))
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                    .border(0.7.dp, idleBorder, rowShape)
+                    .padding(start = 12.dp, end = 8.dp, top = 7.dp, bottom = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                Box(
+                    modifier = Modifier
+                        .size(20.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(
+                            if (skin.isLight) Color.Black.copy(alpha = 0.06f)
+                            else Color.White.copy(alpha = 0.07f)
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "${index + 1}",
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = skin.textMuted
+                    )
+                }
                 Text(
                     text = pagerShortLabel(tab),
-                    style = androidx.compose.material3.MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Medium,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.SemiBold,
                     color = skin.text,
                     modifier = Modifier.weight(1f)
                 )
                 if (locked) {
                     Text(
-                        text = "固定",
-                        style = androidx.compose.material3.MaterialTheme.typography.labelSmall,
-                        color = skin.textDim,
-                        modifier = Modifier.padding(end = 6.dp)
+                        text = "固定首位",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = skin.accent,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(skin.accent.copy(alpha = 0.13f))
+                            .padding(horizontal = 8.dp, vertical = 3.dp)
                     )
                 } else {
                     ManagerIconButton(
@@ -2641,6 +3228,13 @@ private fun PagerTabBarManager(
         }
 
         if (available.isNotEmpty()) {
+            Text(
+                text = "可添加的页签",
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = skin.textMuted,
+                modifier = Modifier.padding(start = 2.dp, top = 8.dp)
+            )
             Row(
                 Modifier
                     .fillMaxWidth()
@@ -2651,11 +3245,18 @@ private fun PagerTabBarManager(
                     val canAdd = tabs.size < maxTabs
                     Row(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(if (canAdd) skin.softPillBg() else tileSurface)
-                            .border(0.7.dp, idleBorder, RoundedCornerShape(50))
+                            .clip(CircleShape)
+                            .background(
+                                if (canAdd) skin.accent.copy(alpha = if (skin.isLight) 0.10f else 0.11f)
+                                else tileSurface
+                            )
+                            .border(
+                                width = 0.8.dp,
+                                color = if (canAdd) skin.accent.copy(alpha = 0.36f) else idleBorder,
+                                shape = CircleShape
+                            )
                             .clickable(enabled = canAdd) { vm.changePagerTabs(tabs + tab) }
-                            .padding(horizontal = 12.dp, vertical = 7.dp),
+                            .padding(horizontal = 13.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
@@ -2667,11 +3268,179 @@ private fun PagerTabBarManager(
                         )
                         Text(
                             text = pagerShortLabel(tab),
-                            style = androidx.compose.material3.MaterialTheme.typography.labelSmall,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
                             color = if (canAdd) skin.text else skin.textDim
                         )
                     }
                 }
+            }
+        }
+    }
+}
+
+/** 方案 A 专属无框双色精致彩色图标（矢量绘制，零额外资源膨胀，自适应明暗主题） */
+@Composable
+private fun ViewSheetDuotoneIcon(
+    glyph: ViewSheetGlyph,
+    size: Dp = 21.dp
+) {
+    val skin = LocalSkin.current
+    val mint = if (skin.isLight) Color(0xFF0EA57A) else Color(0xFF3ED6A8)
+    val amber = if (skin.isLight) Color(0xFFE08E2A) else Color(0xFFF6B365)
+    val sky = if (skin.isLight) Color(0xFF2B87E8) else Color(0xFF6EB5FF)
+    val rose = if (skin.isLight) Color(0xFFE0526B) else Color(0xFFF47C8E)
+    val violet = if (skin.isLight) Color(0xFF7B5CE0) else Color(0xFFA78BFA)
+    val neutral = if (skin.isLight) Color(0xFF1A2420).copy(alpha = 0.16f) else Color.White.copy(alpha = 0.16f)
+
+    Canvas(Modifier.size(size)) {
+        val u = this.size.minDimension / 24f
+        when (glyph) {
+            ViewSheetGlyph.SONGS -> {
+                drawRoundRect(
+                    color = mint.copy(alpha = 0.22f),
+                    topLeft = Offset(3f * u, 4f * u),
+                    size = Size(18f * u, 16f * u),
+                    cornerRadius = CornerRadius(5f * u, 5f * u)
+                )
+                // 双音符主杆 + 符头
+                drawLine(
+                    color = mint,
+                    start = Offset(10f * u, 15.6f * u),
+                    end = Offset(10f * u, 8.6f * u),
+                    strokeWidth = 2.0f * u,
+                    cap = StrokeCap.Round
+                )
+                drawLine(
+                    color = mint,
+                    start = Offset(16.2f * u, 14.4f * u),
+                    end = Offset(16.2f * u, 7.4f * u),
+                    strokeWidth = 2.0f * u,
+                    cap = StrokeCap.Round
+                )
+                drawLine(
+                    color = mint,
+                    start = Offset(10f * u, 8.6f * u),
+                    end = Offset(16.2f * u, 7.4f * u),
+                    strokeWidth = 2.2f * u,
+                    cap = StrokeCap.Round
+                )
+                drawCircle(color = mint, radius = 2.15f * u, center = Offset(8.4f * u, 16.0f * u))
+                drawCircle(color = mint, radius = 2.15f * u, center = Offset(14.6f * u, 14.8f * u))
+            }
+
+            ViewSheetGlyph.PLAYLISTS -> {
+                drawRoundRect(amber, Offset(3f * u, 5.2f * u), Size(14f * u, 2.4f * u), CornerRadius(1.2f * u, 1.2f * u))
+                drawRoundRect(amber.copy(alpha = 0.72f), Offset(3f * u, 10.6f * u), Size(10.8f * u, 2.4f * u), CornerRadius(1.2f * u, 1.2f * u))
+                drawRoundRect(amber.copy(alpha = 0.44f), Offset(3f * u, 16.0f * u), Size(8f * u, 2.4f * u), CornerRadius(1.2f * u, 1.2f * u))
+                drawCircle(amber, radius = 3.2f * u, center = Offset(17.5f * u, 15.6f * u))
+            }
+
+            ViewSheetGlyph.ALBUMS -> {
+                val c = Offset(12f * u, 12f * u)
+                drawCircle(sky.copy(alpha = 0.24f), radius = 9f * u, center = c)
+                drawCircle(sky, radius = 5.9f * u, center = c, style = Stroke(width = 1.8f * u))
+                drawCircle(sky, radius = 2.2f * u, center = c)
+            }
+
+            ViewSheetGlyph.ARTISTS -> {
+                drawCircle(rose, radius = 3.6f * u, center = Offset(10f * u, 8.5f * u))
+                drawCircle(rose.copy(alpha = 0.52f), radius = 2.3f * u, center = Offset(17.2f * u, 9.8f * u))
+                val bodyPath = Path().apply {
+                    moveTo(3.5f * u, 19.2f * u)
+                    cubicTo(4.2f * u, 15.6f * u, 6.8f * u, 14f * u, 10f * u, 14f * u)
+                    cubicTo(13.2f * u, 14f * u, 15.8f * u, 15.6f * u, 16.5f * u, 19.2f * u)
+                    close()
+                }
+                drawPath(bodyPath, color = rose.copy(alpha = 0.36f))
+            }
+
+            ViewSheetGlyph.FOLDERS -> {
+                val tabPath = Path().apply {
+                    moveTo(3f * u, 7.6f * u)
+                    cubicTo(3f * u, 6f * u, 4.1f * u, 5f * u, 5.6f * u, 5f * u)
+                    lineTo(9.8f * u, 5f * u)
+                    lineTo(11.8f * u, 7.2f * u)
+                    lineTo(18.5f * u, 7.2f * u)
+                    cubicTo(20f * u, 7.2f * u, 21f * u, 8.2f * u, 21f * u, 9.7f * u)
+                    lineTo(21f * u, 17.5f * u)
+                    cubicTo(21f * u, 19f * u, 20f * u, 20f * u, 18.5f * u, 20f * u)
+                    lineTo(5.5f * u, 20f * u)
+                    cubicTo(4f * u, 20f * u, 3f * u, 19f * u, 3f * u, 17.5f * u)
+                    close()
+                }
+                drawPath(tabPath, color = violet.copy(alpha = 0.30f))
+                drawRoundRect(
+                    color = violet,
+                    topLeft = Offset(3f * u, 9.6f * u),
+                    size = Size(18f * u, 10.4f * u),
+                    cornerRadius = CornerRadius(2.6f * u, 2.6f * u)
+                )
+            }
+
+            ViewSheetGlyph.STATS -> {
+                drawRoundRect(mint.copy(alpha = 0.56f), Offset(4f * u, 12f * u), Size(3.6f * u, 8f * u), CornerRadius(1.8f * u, 1.8f * u))
+                drawRoundRect(mint, Offset(10.2f * u, 5.8f * u), Size(3.6f * u, 14.2f * u), CornerRadius(1.8f * u, 1.8f * u))
+                drawRoundRect(sky, Offset(16.4f * u, 9.4f * u), Size(3.6f * u, 10.6f * u), CornerRadius(1.8f * u, 1.8f * u))
+            }
+
+            ViewSheetGlyph.COVER_WALL -> {
+                val r = CornerRadius(2.4f * u, 2.4f * u)
+                val sz = Size(7.5f * u, 7.5f * u)
+                drawRoundRect(amber, Offset(3.5f * u, 3.5f * u), sz, r)
+                drawRoundRect(rose.copy(alpha = 0.85f), Offset(13f * u, 3.5f * u), sz, r)
+                drawRoundRect(violet.copy(alpha = 0.80f), Offset(3.5f * u, 13f * u), sz, r)
+                drawRoundRect(mint.copy(alpha = 0.88f), Offset(13f * u, 13f * u), sz, r)
+            }
+
+            ViewSheetGlyph.DLAN -> {
+                drawRoundRect(
+                    color = sky.copy(alpha = 0.22f),
+                    topLeft = Offset(3f * u, 4.5f * u),
+                    size = Size(18f * u, 13.5f * u),
+                    cornerRadius = CornerRadius(3f * u, 3f * u)
+                )
+                val sw = 2.0f * u
+                drawCircle(sky, radius = 1.4f * u, center = Offset(5.6f * u, 18.6f * u))
+                drawArc(
+                    color = sky,
+                    startAngle = -90f,
+                    sweepAngle = 90f,
+                    useCenter = false,
+                    topLeft = Offset(0.4f * u, 13.4f * u),
+                    size = Size(10.4f * u, 10.4f * u),
+                    style = Stroke(width = sw, cap = StrokeCap.Round)
+                )
+                drawArc(
+                    color = sky,
+                    startAngle = -90f,
+                    sweepAngle = 90f,
+                    useCenter = false,
+                    topLeft = Offset(-3.2f * u, 9.8f * u),
+                    size = Size(17.6f * u, 17.6f * u),
+                    style = Stroke(width = sw, cap = StrokeCap.Round)
+                )
+            }
+
+            ViewSheetGlyph.TAB_BAR -> {
+                drawRoundRect(
+                    color = mint.copy(alpha = 0.26f),
+                    topLeft = Offset(3f * u, 5f * u),
+                    size = Size(18f * u, 5.2f * u),
+                    cornerRadius = CornerRadius(2.6f * u, 2.6f * u)
+                )
+                drawRoundRect(
+                    color = mint,
+                    topLeft = Offset(4.1f * u, 6.1f * u),
+                    size = Size(7f * u, 3f * u),
+                    cornerRadius = CornerRadius(1.5f * u, 1.5f * u)
+                )
+                drawRoundRect(
+                    color = neutral,
+                    topLeft = Offset(3f * u, 13f * u),
+                    size = Size(18f * u, 6f * u),
+                    cornerRadius = CornerRadius(2.6f * u, 2.6f * u)
+                )
             }
         }
     }
@@ -2695,72 +3464,10 @@ private fun ManagerIconButton(
         androidx.compose.material3.Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = if (enabled) skin.textMuted else skin.textDim.copy(alpha = 0.4f),
+            tint = if (enabled) skin.textMuted else skin.textDim.copy(alpha = 0.35f),
             modifier = Modifier
                 .size(15.dp)
                 .rotate(rotate)
-        )
-    }
-}
-
-@Composable
-private fun ViewSheetFeatureCard(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    title: String,
-    subtitle: String,
-    selected: Boolean,
-    tileSurface: Color,
-    idleBorder: Color,
-    onClick: () -> Unit
-) {
-    val skin = LocalSkin.current
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(if (selected) skin.accentGlow else tileSurface)
-            .border(
-                width = if (selected) 1.dp else 0.7.dp,
-                color = if (selected) skin.accent.copy(alpha = 0.45f) else idleBorder,
-                shape = RoundedCornerShape(16.dp)
-            )
-            .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 11.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        Box(
-            Modifier
-                .size(36.dp)
-                .clip(RoundedCornerShape(11.dp))
-                .background(if (selected) skin.accent else skin.softPillBg()),
-            contentAlignment = Alignment.Center
-        ) {
-            androidx.compose.material3.Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = if (selected) skin.onAccent else skin.textDim,
-                modifier = Modifier.size(18.dp)
-            )
-        }
-        Column(Modifier.weight(1f)) {
-            Text(
-                text = title,
-                style = androidx.compose.material3.MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.Medium,
-                color = if (selected) skin.accent else skin.text
-            )
-            Text(
-                text = subtitle,
-                style = androidx.compose.material3.MaterialTheme.typography.labelSmall,
-                color = skin.textMuted
-            )
-        }
-        androidx.compose.material3.Icon(
-            imageVector = SonanceIcons.ArrowLeft,
-            contentDescription = null,
-            tint = skin.textMuted,
-            modifier = Modifier.size(15.dp).rotate(180f)
         )
     }
 }
@@ -2841,16 +3548,7 @@ private fun MediumLayout(
                     com.sonance.player.ui.components.LocalBottomOverlayReserve provides
                         if (mediumFloating && playerState.hasItem) mediumMiniReserve else 0.dp
                 ) {
-                    Column(
-                        Modifier
-                            .fillMaxSize()
-                            .captureBackdropForGlass(
-                                state = mediumBackdropCapture,
-                                enabled = mediumLiveGlass,
-                                underlayer = mediumShellBg,
-                                fallbackBg = skin.bg
-                            )
-                    ) {
+                    Column(Modifier.fillMaxSize()) {
                         AppTopBar(
                             title = detail?.let { detailTitle(vm, it) } ?: vm.tab.label,
                             subtitle = detail?.let { detailSubtitle(vm, it) } ?: tabSubtitle(vm),
@@ -2871,7 +3569,17 @@ private fun MediumLayout(
                                 }
                             }
                         )
-                        Box(Modifier.weight(1f).fillMaxWidth()) {
+                        Box(
+                            Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .captureBackdropForGlass(
+                                    state = mediumBackdropCapture,
+                                    enabled = mediumLiveGlass,
+                                    underlayer = mediumShellBg,
+                                    fallbackBg = skin.bg
+                                )
+                        ) {
                             val mediumRouteKey = ContentStageKey(detail = detail, nonPagerTab = vm.tab)
                             AnimatedContent(
                                 targetState = mediumRouteKey,
@@ -3455,7 +4163,7 @@ private fun tabSubtitle(vm: SonanceViewModel): String {
     }
     LibraryTab.FAVORITES -> "已收藏 ${vm.favorites.size} 首"
     LibraryTab.PLAYLISTS -> if (vm.activeUserPlaylistId != null) {
-        vm.userPlaylistById(vm.activeUserPlaylistId!!)?.let { "${it.entries.size} 首" } ?: "我的歌单"
+        vm.userPlaylistById(vm.activeUserPlaylistId!!)?.let { "${vm.userPlaylistSongs(it).size} 首" } ?: "我的歌单"
     } else {
         "共 ${vm.userPlaylists.size} 个歌单"
     }

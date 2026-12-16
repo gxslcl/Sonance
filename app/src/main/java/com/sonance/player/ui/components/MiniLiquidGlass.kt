@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.compositionLocalOf
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -21,15 +20,20 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asComposeRenderEffect
+import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
-import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.node.DrawModifierNode
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.invalidateDraw
+import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
@@ -55,8 +59,22 @@ class BackdropCaptureState(val layer: GraphicsLayer) {
     var originX: Float = 0f
     var originY: Float = 0f
     var recorded: Boolean = false
-    /** 每次底层列表/背景重绘时递增，仅由悬浮卡玻璃 Canvas 在绘制阶段读取，驱动 120fps 实时刷新且零重组 */
-    val version = mutableLongStateOf(0L)
+    private val consumers = mutableListOf<() -> Unit>()
+
+    fun registerConsumer(invalidate: () -> Unit) {
+        if (invalidate !in consumers) consumers.add(invalidate)
+    }
+
+    fun unregisterConsumer(invalidate: () -> Unit) {
+        consumers.remove(invalidate)
+    }
+
+    /** 直接失效下游 DrawModifierNode 图层，零 Snapshot 状态写入、零 Recomposer 唤醒、零重组 */
+    fun notifyConsumers() {
+        for (i in 0 until consumers.size) {
+            consumers[i]()
+        }
+    }
 }
 
 /** 根部全屏沉浸背景快照（GlassBackdrop / 自定义壁纸），供列表录制层先垫底合成，保证录制画布 100% 不透明 */
@@ -83,29 +101,24 @@ fun Modifier.captureBackdropForGlass(
     fallbackBg: Color = Color.Transparent
 ): Modifier {
     if (state == null || !enabled) return this
+    // 仅录制当前节点自身内容（不在此处重复垫底合成 underlayer/fallbackBg），
+    // 避免遮盖位于底层背景与列表之间的切歌柔光潮；完整背景由 MiniLiveGlassBackdrop 绘制期直接合成后统一模糊折射。
+    @Suppress("UNUSED_VARIABLE")
+    val unusedUnderlayer = underlayer
+    @Suppress("UNUSED_VARIABLE")
+    val unusedFallback = fallbackBg
     return this
-        .onGloballyPositioned { coords ->
+        .onPlaced { coords ->
             val pos = coords.positionInRoot()
             state.originX = pos.x
             state.originY = pos.y
         }
         .drawWithContent {
             state.layer.record {
-                if (fallbackBg.alpha > 0f) {
-                    drawRect(fallbackBg)
-                }
-                if (underlayer != null && underlayer.recorded) {
-                    translate(
-                        left = underlayer.originX - state.originX,
-                        top = underlayer.originY - state.originY
-                    ) {
-                        drawLayer(underlayer.layer)
-                    }
-                }
                 this@drawWithContent.drawContent()
             }
             state.recorded = true
-            state.version.longValue = state.version.longValue + 1L
+            state.notifyConsumers()
             drawLayer(state.layer)
         }
 }
@@ -162,8 +175,8 @@ half4 main(float2 fragCoord) {
 /**
  * 悬浮播放卡片的真·实时透底玻璃背景：
  * - [MiniBackdropMaterial.LIQUID_GLASS]（柔光玻璃）：API 33+ 串联可调轻模糊 + AGSL 胶囊弧面透镜折射 + 棱镜微色散 + 菲涅尔光线提亮 + 对角线镜面高光丝线；
- * - [MiniBackdropMaterial.FROSTED]（轻透磨砂）：API 31+ 均匀实时高斯模糊（直接响应模糊滑杆 0..40dp）+ 扎实磨砂底膜 + 柔和细边；
- * - API 24–30 自动平滑降级为半透明磨砂质感。
+ * - [MiniBackdropMaterial.DARK_VEIL_GLASS]（暗幕玻璃）：同样使用 AGSL 实时液态玻璃折射，顶部深邃暗幕承托封面与字色、越往下越通透露出液态折射列表；
+ * - API 24–30 自动平滑降级为半透明渐变质感。
  */
 @Composable
 fun MiniLiveGlassBackdrop(
@@ -177,23 +190,25 @@ fun MiniLiveGlassBackdrop(
 ) {
     val skin = LocalSkin.current
     val capture = LocalBackdropCapture.current
+    val shellBg = LocalShellBgCapture.current
     val density = LocalDensity.current
     val sizeState = remember { mutableStateOf(IntSize.Zero) }
 
-    val isLiquid = material == MiniBackdropMaterial.LIQUID_GLASS
+    val isDarkVeil = material == MiniBackdropMaterial.DARK_VEIL_GLASS
+    val isLiquid = material == MiniBackdropMaterial.LIQUID_GLASS || isDarkVeil
     val canBlur = supportsHardwareRenderBlur()
     val canAgsl = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && canBlur
 
     // 模糊度滑杆（0..40dp）直接线性映射到真实模糊半径：0dp=无模糊，拖拽即刻可见平滑变化
-    val effectiveBlurDp = if (isLiquid) {
-        (blurDp * 0.70f).coerceIn(0f, 32f)
+    val effectiveBlurDp = if (isDarkVeil) {
+        (blurDp * 0.85f).coerceIn(0f, 36f)
     } else {
-        (blurDp * 1.15f).coerceIn(0f, 48f)
+        (blurDp * 0.70f).coerceIn(0f, 32f)
     }
     val blurPx = with(density) { effectiveBlurDp.dp.toPx() }
     val cornerPx = with(density) { cornerRadiusDp.toPx() }
-    val bevelPx = with(density) { 22.dp.toPx() }
-    val refractPx = with(density) { 24.dp.toPx() }
+    val bevelPx = with(density) { (if (isDarkVeil) 20.dp else 22.dp).toPx() }
+    val refractPx = with(density) { (if (isDarkVeil) 20.dp else 24.dp).toPx() }
 
     val liquidShader = remember(canAgsl, isLiquid) {
         if (canAgsl && isLiquid) {
@@ -225,8 +240,8 @@ fun MiniLiveGlassBackdrop(
                     liquidShader.setFloatUniform("cornerRadius", cornerPx)
                     liquidShader.setFloatUniform("bevelPx", bevelPx)
                     liquidShader.setFloatUniform("refractPx", refractPx)
-                    liquidShader.setFloatUniform("dispersion", 0.24f)
-                    liquidShader.setFloatUniform("rimGlow", if (skin.isLight) 0.16f else 0.12f)
+                    liquidShader.setFloatUniform("dispersion", if (isDarkVeil) 0.18f else 0.24f)
+                    liquidShader.setFloatUniform("rimGlow", if (isDarkVeil) 0.08f else if (skin.isLight) 0.16f else 0.12f)
                     val refractEffect = RenderEffect.createRuntimeShaderEffect(liquidShader, "content")
                     if (blurEffect != null) {
                         RenderEffect.createChainEffect(refractEffect, blurEffect)
@@ -241,14 +256,10 @@ fun MiniLiveGlassBackdrop(
         }
     }
 
-    // 均衡通透 + 文字清晰可读的染色底膜（解决初始过透导致列表文字与歌名打架）
+    // 均衡通透 + 文字清晰可读的染色底膜
     val normOpacity = (tintOpacityPct / 100f).coerceIn(0f, 1f)
     val tintAlpha = if (canBlur) {
-        if (isLiquid) {
-            if (skin.isLight) 0.24f + normOpacity * 0.34f else 0.24f + normOpacity * 0.36f
-        } else {
-            if (skin.isLight) 0.34f + normOpacity * 0.34f else 0.32f + normOpacity * 0.36f
-        }
+        if (skin.isLight) 0.24f + normOpacity * 0.34f else 0.24f + normOpacity * 0.36f
     } else {
         if (skin.isLight) 0.66f + normOpacity * 0.22f else 0.64f + normOpacity * 0.24f
     }
@@ -261,44 +272,90 @@ fun MiniLiveGlassBackdrop(
                 if (sizeState.value != it) sizeState.value = it
             }
     ) {
-        // 1) 实时背景截取 + 硬件 Blur / AGSL 折射层（完全不透明覆盖下方原始像素，彻底杜绝未模糊文字穿帮）
+        // 1) 实时背景截取 + 硬件 Blur / AGSL 折射层（通过 DrawModifierNode 直连失效，零绘制期 Snapshot 写状态）
         if (capture != null && canBlur) {
-            Canvas(
+            Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
                         renderEffect = composeRenderEffect
                     }
-            ) {
-                // 订阅底层录制版本号：列表滚动或切歌时自动刷新折射/模糊画面，零重组
-                @Suppress("UNUSED_VARIABLE")
-                val rev = capture.version.longValue
-                if (!capture.recorded) return@Canvas
-                // 先垫一层不透明底色，确保极端边缘处也不会露出下方未模糊像素
-                drawRect(skin.bg)
-                val left = capture.originX - outerOriginRef[0] - dragXProvider()
-                val top = capture.originY - outerOriginRef[1]
-                translate(left = left, top = top) {
-                    drawLayer(capture.layer)
-                }
-            }
+                    .then(
+                        LiveGlassBackdropElement(
+                            capture = capture,
+                            shellBg = shellBg,
+                            bgColor = skin.bg,
+                            outerOriginRef = outerOriginRef,
+                            dragXProvider = dragXProvider
+                        )
+                    )
+            )
         }
 
-        // 2) 玻璃薄透染色膜 + 液态对角镜面高光 / 轻透磨砂柔边
+        // 2) 柔光玻璃 / 暗幕玻璃表层遮罩与镜面高光细边
         Canvas(modifier = Modifier.fillMaxSize()) {
             val r = cornerPx.coerceAtMost(size.minDimension * 0.5f)
             val cr = CornerRadius(r, r)
 
-            drawRoundRect(
-                brush = Brush.verticalGradient(
-                    0.0f to tintBase.copy(alpha = (tintAlpha * 1.06f).coerceAtMost(0.92f)),
-                    0.5f to tintBase.copy(alpha = tintAlpha),
-                    1.0f to tintBase.copy(alpha = (tintAlpha * 0.94f).coerceAtMost(0.92f))
-                ),
-                cornerRadius = cr
-            )
-
-            if (isLiquid) {
+            if (isDarkVeil) {
+                // 暗幕液态玻璃：上半深邃偏黑承托封面与字色，越往下越渐透露出实时液态玻璃折射列表
+                val obsidian = Color(0xFF0E110F)
+                val topA = if (canBlur) {
+                    (0.72f + normOpacity * 0.22f).coerceIn(0.64f, 0.94f)
+                } else {
+                    (0.84f + normOpacity * 0.12f).coerceIn(0.78f, 0.96f)
+                }
+                val midUpperA = (topA * 0.84f).coerceIn(0.45f, 0.86f)
+                val midLowerA = (topA * 0.44f).coerceIn(0.18f, 0.52f)
+                val bottomA = if (canBlur) {
+                    (0.10f + normOpacity * 0.20f).coerceIn(0.06f, 0.36f)
+                } else {
+                    (0.48f + normOpacity * 0.20f).coerceIn(0.42f, 0.72f)
+                }
+                drawRoundRect(
+                    brush = Brush.verticalGradient(
+                        0.00f to obsidian.copy(alpha = topA),
+                        0.40f to obsidian.copy(alpha = midUpperA),
+                        0.72f to obsidian.copy(alpha = midLowerA),
+                        1.00f to obsidian.copy(alpha = bottomA),
+                        startY = 0f,
+                        endY = size.height
+                    ),
+                    cornerRadius = cr
+                )
+                // 底部极淡液态玻璃反光雾感 + 精致暗银玻璃细边（对标参考图）
+                drawRoundRect(
+                    brush = Brush.verticalGradient(
+                        0.00f to Color.White.copy(alpha = 0.05f),
+                        0.22f to Color.Transparent,
+                        0.78f to Color.Transparent,
+                        1.00f to Color.White.copy(alpha = 0.08f),
+                        startY = 0f,
+                        endY = size.height
+                    ),
+                    cornerRadius = cr
+                )
+                drawRoundRect(
+                    brush = Brush.linearGradient(
+                        0.00f to Color.White.copy(alpha = 0.26f),
+                        0.38f to Color.White.copy(alpha = 0.11f),
+                        0.72f to Color.White.copy(alpha = 0.09f),
+                        1.00f to Color.White.copy(alpha = 0.22f),
+                        start = Offset.Zero,
+                        end = Offset(size.width, size.height)
+                    ),
+                    cornerRadius = cr,
+                    style = Stroke(width = 1.15.dp.toPx())
+                )
+            } else {
+                drawRoundRect(
+                    brush = Brush.verticalGradient(
+                        0.0f to tintBase.copy(alpha = (tintAlpha * 1.06f).coerceAtMost(0.92f)),
+                        0.5f to tintBase.copy(alpha = tintAlpha),
+                        1.0f to tintBase.copy(alpha = (tintAlpha * 0.94f).coerceAtMost(0.92f))
+                    ),
+                    cornerRadius = cr
+                )
                 // 顶部极柔镜面反光带 + 底部微弱内反光，强化曲面透明玻璃质感
                 drawRoundRect(
                     brush = Brush.verticalGradient(
@@ -327,15 +384,118 @@ fun MiniLiveGlassBackdrop(
                     cornerRadius = cr,
                     style = Stroke(width = 1.35.dp.toPx())
                 )
-            } else {
-                // 轻透磨砂：均匀细腻的柔和边缘高光
-                val rimColor = if (skin.isLight) Color.White.copy(alpha = 0.68f) else Color.White.copy(alpha = 0.24f)
-                drawRoundRect(
-                    color = rimColor,
-                    cornerRadius = cr,
-                    style = Stroke(width = 1.dp.toPx())
-                )
             }
+        }
+    }
+}
+
+private data class LiveGlassBackdropElement(
+    val capture: BackdropCaptureState?,
+    val shellBg: BackdropCaptureState?,
+    val bgColor: Color,
+    val outerOriginRef: FloatArray,
+    val dragXProvider: () -> Float
+) : ModifierNodeElement<LiveGlassBackdropNode>() {
+    override fun create(): LiveGlassBackdropNode = LiveGlassBackdropNode(
+        capture = capture,
+        shellBg = shellBg,
+        bgColor = bgColor,
+        outerOriginRef = outerOriginRef,
+        dragXProvider = dragXProvider
+    )
+
+    override fun update(node: LiveGlassBackdropNode) {
+        node.update(capture, shellBg, bgColor, outerOriginRef, dragXProvider)
+    }
+
+    override fun InspectorInfo.inspectableProperties() {
+        name = "liveGlassBackdrop"
+    }
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is LiveGlassBackdropElement) return false
+        return capture === other.capture &&
+            shellBg === other.shellBg &&
+            bgColor == other.bgColor &&
+            outerOriginRef === other.outerOriginRef &&
+            dragXProvider == other.dragXProvider
+    }
+
+    override fun hashCode(): Int {
+        var r = System.identityHashCode(capture)
+        r = 31 * r + System.identityHashCode(shellBg)
+        r = 31 * r + bgColor.hashCode()
+        r = 31 * r + System.identityHashCode(outerOriginRef)
+        r = 31 * r + dragXProvider.hashCode()
+        return r
+    }
+}
+
+private class LiveGlassBackdropNode(
+    private var capture: BackdropCaptureState?,
+    private var shellBg: BackdropCaptureState?,
+    private var bgColor: Color,
+    private var outerOriginRef: FloatArray,
+    private var dragXProvider: () -> Float
+) : Modifier.Node(), DrawModifierNode {
+    private val triggerInvalidate: () -> Unit = {
+        if (isAttached) invalidateDraw()
+    }
+
+    override fun onAttach() {
+        capture?.registerConsumer(triggerInvalidate)
+        shellBg?.registerConsumer(triggerInvalidate)
+    }
+
+    override fun onDetach() {
+        capture?.unregisterConsumer(triggerInvalidate)
+        shellBg?.unregisterConsumer(triggerInvalidate)
+    }
+
+    fun update(
+        newCapture: BackdropCaptureState?,
+        newShellBg: BackdropCaptureState?,
+        newBgColor: Color,
+        newOuterOriginRef: FloatArray,
+        newDragXProvider: () -> Float
+    ) {
+        if (capture !== newCapture) {
+            capture?.unregisterConsumer(triggerInvalidate)
+            capture = newCapture
+            if (isAttached) capture?.registerConsumer(triggerInvalidate)
+        }
+        if (shellBg !== newShellBg) {
+            shellBg?.unregisterConsumer(triggerInvalidate)
+            shellBg = newShellBg
+            if (isAttached) shellBg?.registerConsumer(triggerInvalidate)
+        }
+        val visualChanged = bgColor != newBgColor || outerOriginRef !== newOuterOriginRef
+        bgColor = newBgColor
+        outerOriginRef = newOuterOriginRef
+        dragXProvider = newDragXProvider
+        if (visualChanged && isAttached) invalidateDraw()
+    }
+
+    override fun ContentDrawScope.draw() {
+        val cap = capture
+        if (cap == null || !cap.recorded) return
+        // 1) 垫实底色；2) 叠入根部沉浸大背景；3) 叠入透明列表前景 —— 三层统一走硬件 Blur + AGSL 折射
+        drawRect(bgColor)
+        val dragX = dragXProvider()
+        val bg = shellBg
+        if (bg != null && bg.recorded) {
+            translate(
+                left = bg.originX - outerOriginRef[0] - dragX,
+                top = bg.originY - outerOriginRef[1]
+            ) {
+                drawLayer(bg.layer)
+            }
+        }
+        val left = cap.originX - outerOriginRef[0] - dragX
+        val top = cap.originY - outerOriginRef[1]
+        translate(left = left, top = top) {
+            drawLayer(cap.layer)
         }
     }
 }

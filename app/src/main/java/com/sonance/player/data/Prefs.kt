@@ -240,41 +240,57 @@ class Prefs(context: Context) {
         get() = sp.getBoolean(KEY_PLAYER_SHARED_BACKDROP_FLING, true)
         set(v) = sp.edit().putBoolean(KEY_PLAYER_SHARED_BACKDROP_FLING, v).apply()
 
-    /** 列表切歌「封面翻转 + 全页白光晕涟漪」总开关 */
+    /** 列表切歌动效独立开关（封面微动效 + 背景光潮/液镜折射） */
     var listSwitchEffectEnabled: Boolean
         get() = sp.getBoolean(KEY_LIST_SWITCH_EFFECT_ENABLED, true)
         set(v) = sp.edit().putBoolean(KEY_LIST_SWITCH_EFFECT_ENABLED, v).apply()
 
-    /** 列表切歌封面翻转时长 (260..1200ms) */
+    /** 底部悬浮卡片切歌动效独立开关（封面 90° 翻转换图 + 玻璃内导光潮点亮边框） */
+    var miniSwitchEffectEnabled: Boolean
+        get() = sp.getBoolean(KEY_MINI_SWITCH_EFFECT_ENABLED, true)
+        set(v) = sp.edit().putBoolean(KEY_MINI_SWITCH_EFFECT_ENABLED, v).apply()
+
+    /** 切歌封面动效时长 (140..800ms，默认 210ms 复刻参考视频干脆节奏) */
     var listSwitchFlipMs: Int
-        get() = sp.getInt(KEY_LIST_SWITCH_FLIP_MS, DEFAULT_LIST_SWITCH_FLIP_MS).coerceIn(260, 1200)
-        set(v) = sp.edit().putInt(KEY_LIST_SWITCH_FLIP_MS, v.coerceIn(260, 1200)).apply()
+        get() = sp.getInt(KEY_LIST_SWITCH_FLIP_MS, DEFAULT_LIST_SWITCH_FLIP_MS).coerceIn(140, 800)
+        set(v) = sp.edit().putInt(KEY_LIST_SWITCH_FLIP_MS, v.coerceIn(140, 800)).apply()
 
-    /** 列表切歌全页涟漪扩散时长 (450..1800ms) */
+    /** 切歌封面微动效风格："flip"(干脆3D翻面) | "dip"(水滴轻触) */
+    var listSwitchCoverFx: String
+        get() = sp.getString(KEY_LIST_SWITCH_COVER_FX, DEFAULT_LIST_SWITCH_COVER_FX)
+            ?: DEFAULT_LIST_SWITCH_COVER_FX
+        set(v) = sp.edit().putString(KEY_LIST_SWITCH_COVER_FX, v).apply()
+
+    /** 切歌光潮/水波扩散时长 (450..3400ms) */
     var listSwitchRippleMs: Int
-        get() = sp.getInt(KEY_LIST_SWITCH_RIPPLE_MS, DEFAULT_LIST_SWITCH_RIPPLE_MS).coerceIn(450, 1800)
-        set(v) = sp.edit().putInt(KEY_LIST_SWITCH_RIPPLE_MS, v.coerceIn(450, 1800)).apply()
+        get() = sp.getInt(KEY_LIST_SWITCH_RIPPLE_MS, DEFAULT_LIST_SWITCH_RIPPLE_MS).coerceIn(450, 3400)
+        set(v) = sp.edit().putInt(KEY_LIST_SWITCH_RIPPLE_MS, v.coerceIn(450, 3400)).apply()
 
-    /** 列表切歌涟漪光晕宽度 (24..160dp) */
+    /** 切歌光潮宽度 (24..160dp) */
     var listSwitchRippleWidthDp: Int
         get() = sp.getInt(KEY_LIST_SWITCH_RIPPLE_WIDTH_DP, DEFAULT_LIST_SWITCH_RIPPLE_WIDTH_DP).coerceIn(24, 160)
         set(v) = sp.edit().putInt(KEY_LIST_SWITCH_RIPPLE_WIDTH_DP, v.coerceIn(24, 160)).apply()
 
-    /** 列表切歌白光晕浓度 (15..100%) */
+    /** 切歌光潮浓度 (15..100%) */
     var listSwitchRippleAlphaPct: Int
         get() = sp.getInt(KEY_LIST_SWITCH_RIPPLE_ALPHA_PCT, DEFAULT_LIST_SWITCH_RIPPLE_ALPHA_PCT).coerceIn(15, 100)
         set(v) = sp.edit().putInt(KEY_LIST_SWITCH_RIPPLE_ALPHA_PCT, v.coerceIn(15, 100)).apply()
 
-    /** 列表切歌光晕样式："clean_ring"(纯净光圈) | "soft_halo"(柔和光晕) */
+    /** 切歌动效样式："glass_tide"(宽幅玻璃光潮) | "velvet_mist"(丝绒慢散柔雾) | "crystal_refract"(琉璃液镜波) */
     var listSwitchRippleStyle: String
         get() = sp.getString(KEY_LIST_SWITCH_RIPPLE_STYLE, DEFAULT_LIST_SWITCH_RIPPLE_STYLE)
             ?: DEFAULT_LIST_SWITCH_RIPPLE_STYLE
         set(v) = sp.edit().putString(KEY_LIST_SWITCH_RIPPLE_STYLE, v).apply()
 
-    /** 列表切歌光晕扩散变淡强度 (20..100%，越大衰减越快) */
+    /** 切歌光潮扩散变淡强度 (20..100%，越大衰减越快) */
     var listSwitchRippleFadePct: Int
         get() = sp.getInt(KEY_LIST_SWITCH_RIPPLE_FADE_PCT, DEFAULT_LIST_SWITCH_RIPPLE_FADE_PCT).coerceIn(20, 100)
         set(v) = sp.edit().putInt(KEY_LIST_SWITCH_RIPPLE_FADE_PCT, v.coerceIn(20, 100)).apply()
+
+    /** 琉璃液镜波折射深度 (40..170%，对应 v9 原型折射深度滑杆) */
+    var listSwitchRefractPct: Int
+        get() = sp.getInt(KEY_LIST_SWITCH_REFRACT_PCT, DEFAULT_LIST_SWITCH_REFRACT_PCT).coerceIn(40, 170)
+        set(v) = sp.edit().putInt(KEY_LIST_SWITCH_REFRACT_PCT, v.coerceIn(40, 170)).apply()
 
     /** 触控微弹反馈（按钮/卡片按压轻盈回弹） */
     var touchSpringFeedback: Boolean
@@ -437,6 +453,11 @@ class Prefs(context: Context) {
     var showPlayModeIcon: Boolean
         get() = sp.getBoolean(KEY_SHOW_PLAY_MODE_ICON, true)
         set(v) = sp.edit().putBoolean(KEY_SHOW_PLAY_MODE_ICON, v).apply()
+
+    /** 主列表顶部区域（顶栏 + 搜索 + 切换胶囊）深墨天幕压暗程度（0..95%，0%=关闭，默认 76%）。 */
+    var listHeaderDimPct: Int
+        get() = sp.getInt(KEY_LIST_HEADER_DIM_PCT, DEFAULT_LIST_HEADER_DIM_PCT).coerceIn(0, 95)
+        set(v) = sp.edit().putInt(KEY_LIST_HEADER_DIM_PCT, v.coerceIn(0, 95)).apply()
 
     /** 播放主界面封面下方双行歌词是否开启（持久化保存，打开即保持打开，关闭即保持关闭） */
     var coverLyricsInline: Boolean
@@ -2166,6 +2187,8 @@ class Prefs(context: Context) {
         private const val KEY_SHOW_VIEW_ICON = "show_view_icon"
         private const val KEY_SHOW_ONLINE_ICON = "show_online_icon"
         private const val KEY_SHOW_PLAY_MODE_ICON = "show_play_mode_icon"
+        const val DEFAULT_LIST_HEADER_DIM_PCT = 76
+        private const val KEY_LIST_HEADER_DIM_PCT = "list_header_dim_pct"
         private const val KEY_FAV = "favorites"
         private const val KEY_ONLINE_FAVORITES = "online_favorites"
         private const val KEY_RECENT = "recent"
@@ -2330,18 +2353,23 @@ class Prefs(context: Context) {
         private const val KEY_TOP_BAR_LOGO = "top_bar_logo_id"
         private const val KEY_PLAYER_SHARED_BACKDROP_FLING = "player_shared_backdrop_fling"
         private const val KEY_LIST_SWITCH_EFFECT_ENABLED = "list_switch_effect_enabled"
+        private const val KEY_MINI_SWITCH_EFFECT_ENABLED = "mini_switch_effect_enabled"
         private const val KEY_LIST_SWITCH_FLIP_MS = "list_switch_flip_ms"
+        private const val KEY_LIST_SWITCH_COVER_FX = "list_switch_cover_fx"
         private const val KEY_LIST_SWITCH_RIPPLE_MS = "list_switch_ripple_ms"
         private const val KEY_LIST_SWITCH_RIPPLE_WIDTH_DP = "list_switch_ripple_width_dp"
         private const val KEY_LIST_SWITCH_RIPPLE_ALPHA_PCT = "list_switch_ripple_alpha_pct"
         private const val KEY_LIST_SWITCH_RIPPLE_STYLE = "list_switch_ripple_style"
         private const val KEY_LIST_SWITCH_RIPPLE_FADE_PCT = "list_switch_ripple_fade_pct"
-        const val DEFAULT_LIST_SWITCH_FLIP_MS = 620
-        const val DEFAULT_LIST_SWITCH_RIPPLE_MS = 1050
-        const val DEFAULT_LIST_SWITCH_RIPPLE_WIDTH_DP = 76
-        const val DEFAULT_LIST_SWITCH_RIPPLE_ALPHA_PCT = 56
-        const val DEFAULT_LIST_SWITCH_RIPPLE_STYLE = "clean_ring"
-        const val DEFAULT_LIST_SWITCH_RIPPLE_FADE_PCT = 55
+        private const val KEY_LIST_SWITCH_REFRACT_PCT = "list_switch_refract_pct"
+        const val DEFAULT_LIST_SWITCH_FLIP_MS = 210
+        const val DEFAULT_LIST_SWITCH_COVER_FX = "flip"
+        const val DEFAULT_LIST_SWITCH_RIPPLE_MS = 870
+        const val DEFAULT_LIST_SWITCH_RIPPLE_WIDTH_DP = 96
+        const val DEFAULT_LIST_SWITCH_RIPPLE_ALPHA_PCT = 52
+        const val DEFAULT_LIST_SWITCH_RIPPLE_STYLE = "glass_tide"
+        const val DEFAULT_LIST_SWITCH_RIPPLE_FADE_PCT = 45
+        const val DEFAULT_LIST_SWITCH_REFRACT_PCT = 100
         private const val KEY_PLAYER_COVER_SIZE = "player_cover_size"
         private const val KEY_PLAYER_BG_FOLLOW_LIST = "player_bg_follow_list"
         private const val KEY_SCROLL_HAPTIC = "scroll_haptic_enabled"

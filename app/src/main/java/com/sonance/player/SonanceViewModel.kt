@@ -3170,8 +3170,8 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
             com.sonance.player.ui.theme.MiniBackdropMaterial.LIQUID_GLASS -> {
                 if (miniGlassBlur == 0 || miniGlassBlur > 22) changeMiniGlassBlur(12)
             }
-            com.sonance.player.ui.theme.MiniBackdropMaterial.FROSTED -> {
-                if (miniGlassBlur < 12) changeMiniGlassBlur(18)
+            com.sonance.player.ui.theme.MiniBackdropMaterial.DARK_VEIL_GLASS -> {
+                if (miniGlassBlur == 0 || miniGlassBlur > 26) changeMiniGlassBlur(14)
             }
             com.sonance.player.ui.theme.MiniBackdropMaterial.OFF -> Unit
         }
@@ -3599,6 +3599,16 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
         prefs.topBarIconSize = size
     }
 
+    /** 列表顶部区域（顶栏 + 搜索 + 切换胶囊）深墨天幕压暗程度（0..95%，默认 76%）。 */
+    var listHeaderDimPct by mutableIntStateOf(prefs.listHeaderDimPct)
+        private set
+
+    fun changeListHeaderDimPct(pct: Int) {
+        val clamped = pct.coerceIn(0, 95)
+        listHeaderDimPct = clamped
+        prefs.listHeaderDimPct = clamped
+    }
+
     /** 所有文件访问权限变化检测：用户从系统设置授权返回后立刻清掉侧车 miss 缓存并刷新歌词。 */
     private var lastAllFilesAccess = com.sonance.player.data.SidecarAssetResolver.hasAllFilesAccess()
 
@@ -3750,7 +3760,13 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
 
     var listSwitchEffectEnabled by mutableStateOf(prefs.listSwitchEffectEnabled)
         private set
+    var miniSwitchEffectEnabled by mutableStateOf(prefs.miniSwitchEffectEnabled)
+        private set
     var listSwitchFlipMs by mutableIntStateOf(prefs.listSwitchFlipMs)
+        private set
+    var listSwitchCoverFx by mutableStateOf(
+        com.sonance.player.ui.components.ListSwitchCoverFx.fromId(prefs.listSwitchCoverFx)
+    )
         private set
     var listSwitchRippleMs by mutableIntStateOf(prefs.listSwitchRippleMs)
         private set
@@ -3763,6 +3779,8 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
     )
         private set
     var listSwitchRippleFadePct by mutableIntStateOf(prefs.listSwitchRippleFadePct)
+        private set
+    var listSwitchRefractPct by mutableIntStateOf(prefs.listSwitchRefractPct)
         private set
 
     /** 触控微弹反馈开关 */
@@ -3810,14 +3828,24 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
         prefs.listSwitchEffectEnabled = enabled
     }
 
+    fun changeMiniSwitchEffectEnabled(enabled: Boolean) {
+        miniSwitchEffectEnabled = enabled
+        prefs.miniSwitchEffectEnabled = enabled
+    }
+
     fun changeListSwitchFlipMs(ms: Int) {
-        val v = ms.coerceIn(260, 1200)
+        val v = ms.coerceIn(140, 800)
         listSwitchFlipMs = v
         prefs.listSwitchFlipMs = v
     }
 
+    fun changeListSwitchCoverFx(fx: com.sonance.player.ui.components.ListSwitchCoverFx) {
+        listSwitchCoverFx = fx
+        prefs.listSwitchCoverFx = fx.id
+    }
+
     fun changeListSwitchRippleMs(ms: Int) {
-        val v = ms.coerceIn(450, 1800)
+        val v = ms.coerceIn(450, 3400)
         listSwitchRippleMs = v
         prefs.listSwitchRippleMs = v
     }
@@ -3837,6 +3865,18 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
     fun changeListSwitchRippleStyle(style: com.sonance.player.ui.components.ListSwitchRippleStyle) {
         listSwitchRippleStyle = style
         prefs.listSwitchRippleStyle = style.id
+        // 切换风格时自动匹配该风格的黄金默认扩散时长，仍可随时手动拖动微调
+        when (style) {
+            com.sonance.player.ui.components.ListSwitchRippleStyle.CRYSTAL_REFRACT -> {
+                if (listSwitchRippleMs < 1500) changeListSwitchRippleMs(2200)
+            }
+            com.sonance.player.ui.components.ListSwitchRippleStyle.GLASS_TIDE -> {
+                if (listSwitchRippleMs > 1500) changeListSwitchRippleMs(870)
+            }
+            com.sonance.player.ui.components.ListSwitchRippleStyle.VELVET_MIST -> {
+                if (listSwitchRippleMs > 1500) changeListSwitchRippleMs(750)
+            }
+        }
     }
 
     fun changeListSwitchRippleFadePct(pct: Int) {
@@ -3845,15 +3885,25 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
         prefs.listSwitchRippleFadePct = v
     }
 
+    fun changeListSwitchRefractPct(pct: Int) {
+        val v = pct.coerceIn(40, 170)
+        listSwitchRefractPct = v
+        prefs.listSwitchRefractPct = v
+    }
+
     fun resetListSwitchEffectDefaults() {
         changeListSwitchFlipMs(Prefs.DEFAULT_LIST_SWITCH_FLIP_MS)
-        changeListSwitchRippleMs(Prefs.DEFAULT_LIST_SWITCH_RIPPLE_MS)
-        changeListSwitchRippleWidthDp(Prefs.DEFAULT_LIST_SWITCH_RIPPLE_WIDTH_DP)
-        changeListSwitchRippleAlphaPct(Prefs.DEFAULT_LIST_SWITCH_RIPPLE_ALPHA_PCT)
+        changeListSwitchCoverFx(
+            com.sonance.player.ui.components.ListSwitchCoverFx.fromId(Prefs.DEFAULT_LIST_SWITCH_COVER_FX)
+        )
         changeListSwitchRippleStyle(
             com.sonance.player.ui.components.ListSwitchRippleStyle.fromId(Prefs.DEFAULT_LIST_SWITCH_RIPPLE_STYLE)
         )
+        changeListSwitchRippleMs(Prefs.DEFAULT_LIST_SWITCH_RIPPLE_MS)
+        changeListSwitchRippleWidthDp(Prefs.DEFAULT_LIST_SWITCH_RIPPLE_WIDTH_DP)
+        changeListSwitchRippleAlphaPct(Prefs.DEFAULT_LIST_SWITCH_RIPPLE_ALPHA_PCT)
         changeListSwitchRippleFadePct(Prefs.DEFAULT_LIST_SWITCH_RIPPLE_FADE_PCT)
+        changeListSwitchRefractPct(Prefs.DEFAULT_LIST_SWITCH_REFRACT_PCT)
     }
 
     fun changeTouchSpringFeedback(enabled: Boolean) {

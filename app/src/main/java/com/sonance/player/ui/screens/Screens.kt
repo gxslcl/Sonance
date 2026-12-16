@@ -4,9 +4,13 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -29,6 +33,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -65,7 +70,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -73,7 +78,9 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.positionInParent
@@ -89,6 +96,7 @@ import androidx.compose.ui.unit.sp
 import com.sonance.player.ScanState
 import com.sonance.player.SonanceViewModel
 import com.sonance.player.data.Album
+import com.sonance.player.data.Artist
 import com.sonance.player.data.ArtworkLoader
 import com.sonance.player.data.CoverRequest
 import com.sonance.player.data.INDEXABLE_SORT_FIELDS
@@ -124,6 +132,7 @@ import com.sonance.player.ui.icon.SonanceIcons
 import com.sonance.player.ui.isCompactLandscapePhone
 import com.sonance.player.ui.theme.ListRowStyle
 import com.sonance.player.ui.theme.LocalSkin
+import com.sonance.player.ui.theme.softPillBg
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlin.math.roundToInt
@@ -187,6 +196,8 @@ fun SongList(
      * 多页同时上报会互相覆盖。
      */
     reportCurrentVisibility: Boolean = false,
+    /** 是否响应全局「定位到当前播放歌曲」信号；常驻多页签里仅当前停稳页为 true，避免离屏页跟着白滚 */
+    acceptScrollToCurrent: Boolean = true,
     /** 可选顶部内容（如歌单详情 Hero 头部），随列表一起顺滑滚动不占固定可视空间 */
     headerContent: (@Composable () -> Unit)? = null
 ) {
@@ -258,11 +269,8 @@ fun SongList(
     var addToPlaylistTarget by remember { mutableStateOf<Song?>(null) }
     var addSelectionToPlaylist by remember { mutableStateOf(false) }
 
-    // 滚动期间**降低**封面解码并发（不是停掉，见 ArtworkLoader.withDecodeGate）。
-    // 这一句同时被下面几个列表复用，所以放在 SongList 里，不散到每个调用点。
-    LaunchedEffect(listState) {
-        snapshotFlow { listState.isScrollInProgress }.collect { ArtworkLoader.paused = it }
-    }
+    // 滚动期间**降低**封面解码并发（引用计数，杜绝多列表互相踩踏清空并发保护）。
+    com.sonance.player.ui.components.TrackArtworkScrollPause(listState) { listState.isScrollInProgress }
 
     // ---- 封面预取 ----
     //
@@ -306,8 +314,9 @@ fun SongList(
 
     // 「回到列表时滚到正在播放的歌」。
     // 已经在可视区里就不动 —— 用户自己滚到哪就是哪，别硬拽。
+    val acceptScrollNow by rememberUpdatedState(acceptScrollToCurrent)
     LaunchedEffect(scrollToCurrentSignal) {
-        if (scrollToCurrentSignal <= 0) return@LaunchedEffect
+        if (scrollToCurrentSignal <= 0 || !acceptScrollNow) return@LaunchedEffect
         // 播放器是**异步连上**的：冷启动恢复那次请求很可能赶在 mediaId 就位之前，
         // 直接拿 currentId 会得到 -1 然后白跑一趟（而且请求已经消费掉了，不会再来）。
         // 所以这里等一下，最多 3 秒；平时 currentId 已经有值，走的是上面那条快路径。
@@ -1015,9 +1024,7 @@ fun SongsScreen(
                     )
                 } else {
                     val gridState = rememberLazyGridState()
-                    LaunchedEffect(gridState) {
-                        snapshotFlow { gridState.isScrollInProgress }.collect { ArtworkLoader.paused = it }
-                    }
+                    com.sonance.player.ui.components.TrackArtworkScrollPause(gridState) { gridState.isScrollInProgress }
                     LazyVerticalGrid(
                         state = gridState,
                         columns = GridCells.Adaptive(280.dp),
@@ -1076,9 +1083,7 @@ fun AlbumGrid(
     gridState: LazyGridState = rememberLazyGridState(),
     onOpenAlbum: (Album) -> Unit
 ) {
-    LaunchedEffect(gridState) {
-        snapshotFlow { gridState.isScrollInProgress }.collect { ArtworkLoader.paused = it }
-    }
+    com.sonance.player.ui.components.TrackArtworkScrollPause(gridState) { gridState.isScrollInProgress }
     val playAllOf = remember(vm) { { songs: List<Song> -> vm.playAll(songs) } }
     LazyVerticalGrid(
         state = gridState,
@@ -1104,6 +1109,42 @@ fun AlbumGrid(
     }
 }
 
+/** 与顶栏 AppTopBar 底部无缝衔接的深墨天幕下段 + 两端渐隐柔银分割线。 */
+private fun Modifier.listLowerHeaderCurtain(
+    dimPct: Int,
+    skin: com.sonance.player.ui.theme.Skin
+): Modifier {
+    if (skin.inkTheme || dimPct <= 0) return this
+    val headerDim = (dimPct / 100f).coerceIn(0f, 0.95f)
+    val curtainBase = if (skin.isLight) skin.surface2 else Color(0xFF0A0705)
+    return this.drawBehind {
+        drawRect(
+            brush = Brush.verticalGradient(
+                0.00f to curtainBase.copy(alpha = headerDim * 0.92f),
+                0.56f to curtainBase.copy(alpha = headerDim * 0.78f),
+                1.00f to curtainBase.copy(alpha = headerDim * 0.56f)
+            )
+        )
+        val lineBase = if (skin.isLight) Color(0xFF141E1A) else Color.White
+        val linePeak = if (skin.isLight) 0.20f else 0.36f
+        val inset = 18.dp.toPx()
+        val lineH = 1.dp.toPx()
+        drawRect(
+            brush = Brush.horizontalGradient(
+                0.00f to Color.Transparent,
+                0.26f to lineBase.copy(alpha = linePeak * 0.78f),
+                0.50f to lineBase.copy(alpha = linePeak),
+                0.74f to lineBase.copy(alpha = linePeak * 0.78f),
+                1.00f to Color.Transparent,
+                startX = inset,
+                endX = (size.width - inset).coerceAtLeast(inset + 1f)
+            ),
+            topLeft = Offset(inset, size.height - lineH),
+            size = Size((size.width - inset * 2f).coerceAtLeast(0f), lineH)
+        )
+    }
+}
+
 @Composable
 fun AlbumsScreen(
     vm: SonanceViewModel,
@@ -1126,27 +1167,34 @@ fun AlbumsScreen(
         MediaRepository.sortAlbums(filtered, vm.sortField, vm.sortAscending, vm.songStats())
     }
 
+    val skin = LocalSkin.current
     Column(modifier.fillMaxSize()) {
         if (showHeader) {
-            ListHeader(
-                query = vm.searchQuery,
-                onQueryChange = vm::changeQuery,
-                sortField = vm.sortField,
-                sortAscending = vm.sortAscending,
-                onSort = vm::changeSort,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = if (dense) 4.dp else 10.dp),
-                actions = if (vm.songs.isNotEmpty()) {
-                    { m ->
-                        GlassActionChip(
-                            label = "随机播放全部",
-                            icon = SonanceIcons.Shuffle,
-                            accent = true,
-                            onClick = { vm.playAll(vm.songs, shuffled = true) },
-                            modifier = m
-                        )
-                    }
-                } else null
-            )
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .listLowerHeaderCurtain(vm.listHeaderDimPct, skin)
+            ) {
+                ListHeader(
+                    query = vm.searchQuery,
+                    onQueryChange = vm::changeQuery,
+                    sortField = vm.sortField,
+                    sortAscending = vm.sortAscending,
+                    onSort = vm::changeSort,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = if (dense) 4.dp else 10.dp),
+                    actions = if (vm.songs.isNotEmpty()) {
+                        { m ->
+                            GlassActionChip(
+                                label = "随机播放全部",
+                                icon = SonanceIcons.Shuffle,
+                                accent = true,
+                                onClick = { vm.playAll(vm.songs, shuffled = true) },
+                                modifier = m
+                            )
+                        }
+                    } else null
+                )
+            }
             Spacer(Modifier.height(if (dense) 4.dp else 10.dp))
         }
         if (vm.scanState == ScanState.SCANNING && vm.songs.isEmpty()) {
@@ -1183,16 +1231,23 @@ fun ArtistsScreen(
         MediaRepository.sortArtists(filtered, vm.sortField, vm.sortAscending, vm.songStats())
     }
 
+    val skin = LocalSkin.current
     Column(modifier.fillMaxSize()) {
         if (showHeader) {
-            ListHeader(
-                query = vm.searchQuery,
-                onQueryChange = vm::changeQuery,
-                sortField = vm.sortField,
-                sortAscending = vm.sortAscending,
-                onSort = vm::changeSort,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = if (dense) 4.dp else 10.dp),
-            )
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .listLowerHeaderCurtain(vm.listHeaderDimPct, skin)
+            ) {
+                ListHeader(
+                    query = vm.searchQuery,
+                    onQueryChange = vm::changeQuery,
+                    sortField = vm.sortField,
+                    sortAscending = vm.sortAscending,
+                    onSort = vm::changeSort,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = if (dense) 4.dp else 10.dp),
+                )
+            }
             Spacer(Modifier.height(if (dense) 4.dp else 10.dp))
         }
         if (vm.scanState == ScanState.SCANNING && vm.songs.isEmpty()) {
@@ -1204,12 +1259,11 @@ fun ArtistsScreen(
                 subtitle = "扫描本地音乐后，艺术家会自动归类"
             )
         } else {
-            LaunchedEffect(gridState) {
-                snapshotFlow { gridState.isScrollInProgress }.collect { ArtworkLoader.paused = it }
-            }
+            val playArtistSongs = remember(vm) { { songs: List<Song> -> vm.playAll(songs) } }
+            com.sonance.player.ui.components.TrackArtworkScrollPause(gridState) { gridState.isScrollInProgress }
             LazyVerticalGrid(
                 state = gridState,
-                columns = GridCells.Adaptive(300.dp),
+                columns = GridCells.Adaptive(158.dp),
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(
                     start = 16.dp,
@@ -1218,10 +1272,119 @@ fun ArtistsScreen(
                     bottom = 18.dp + com.sonance.player.ui.components.LocalBottomOverlayReserve.current
                 ),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                items(artists, key = { it.name }, contentType = { "artist_row" }) { artist ->
-                    ArtistRow(artist = artist, onClick = { onOpenArtist(artist.name) })
+                items(artists, key = { it.name }, contentType = { "artist_poster" }) { artist ->
+                    ArtistPosterCard(
+                        artist = artist,
+                        onClick = { onOpenArtist(artist.name) },
+                        onPlayAll = { playArtistSongs(artist.songs) }
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** 方案 C · 暗幕肖像海报大卡：铺满歌手封面 + 底部暗幕渐变承托 + 右下角悬浮一键播放 */
+@Composable
+private fun ArtistPosterCard(
+    artist: Artist,
+    onClick: () -> Unit,
+    onPlayAll: () -> Unit
+) {
+    val skin = LocalSkin.current
+    val lead = artist.songs.firstOrNull()
+    val coverKey = remember(lead?.title, lead?.artist) {
+        lead?.let { OnlineCover.keyOf(it.title, it.artist) }
+    }
+    val shape = RoundedCornerShape(20.dp)
+    val cardBorder = if (skin.isLight) Color(0xFF141E1A).copy(alpha = 0.085f) else Color.White.copy(alpha = 0.12f)
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(154.dp)
+            .shadow(
+                elevation = 8.dp,
+                shape = shape,
+                ambientColor = Color.Black.copy(alpha = 0.22f),
+                spotColor = Color.Black.copy(alpha = 0.30f)
+            )
+            .clip(shape)
+            .background(skin.surface2)
+            .border(0.75.dp, cardBorder, shape)
+            .clickable(onClick = onClick)
+    ) {
+        CoverArt(
+            albumId = lead?.albumId ?: -1L,
+            seed = artist.name,
+            sourceUri = lead?.uri,
+            songId = lead?.id ?: -1L,
+            coverKey = coverKey,
+            sizePx = 320,
+            cornerRadius = 0.dp,
+            showPlaceholderMark = true,
+            modifier = Modifier.fillMaxSize()
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        0.00f to Color.Transparent,
+                        0.26f to Color.Black.copy(alpha = 0.06f),
+                        0.70f to Color(0xFF080C0B).copy(alpha = 0.78f),
+                        1.00f to Color(0xFF080C0B).copy(alpha = 0.95f)
+                    )
+                )
+        )
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .fillMaxWidth()
+                .padding(horizontal = 11.dp, vertical = 10.dp)
+        ) {
+            Text(
+                text = artist.name,
+                fontSize = 14.5.sp,
+                fontWeight = FontWeight.ExtraBold,
+                color = Color.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(Modifier.height(4.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "${artist.songs.size} 首 · ${artist.albumCount} 专辑",
+                    fontSize = 10.5.sp,
+                    color = Color.White.copy(alpha = 0.74f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                if (artist.songs.isNotEmpty()) {
+                    Spacer(Modifier.width(6.dp))
+                    Box(
+                        modifier = Modifier
+                            .size(27.dp)
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.18f))
+                            .border(0.75.dp, Color.White.copy(alpha = 0.30f), CircleShape)
+                            .clickable(onClick = onPlayAll),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = SonanceIcons.Play,
+                            contentDescription = "播放歌手全部歌曲",
+                            tint = Color.White,
+                            modifier = Modifier.size(11.5.dp)
+                        )
+                    }
                 }
             }
         }
@@ -1319,17 +1482,24 @@ fun FoldersScreen(
         }
     }
 
+    val folderSkin = LocalSkin.current
     Column(modifier.fillMaxSize()) {
         if (showHeader) {
-            ListHeader(
-                query = vm.searchQuery,
-                onQueryChange = vm::changeQuery,
-                sortField = vm.sortField,
-                sortAscending = vm.sortAscending,
-                onSort = vm::changeSort,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = if (dense) 4.dp else 10.dp),
-                actions = folderActions
-            )
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .listLowerHeaderCurtain(vm.listHeaderDimPct, folderSkin)
+            ) {
+                ListHeader(
+                    query = vm.searchQuery,
+                    onQueryChange = vm::changeQuery,
+                    sortField = vm.sortField,
+                    sortAscending = vm.sortAscending,
+                    onSort = vm::changeSort,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = if (dense) 4.dp else 10.dp),
+                    actions = folderActions
+                )
+            }
             Spacer(Modifier.height(if (dense) 4.dp else 10.dp))
         } else {
             folderActions(
@@ -1347,12 +1517,44 @@ fun FoldersScreen(
                 subtitle = "把音乐文件放进设备存储后重新扫描"
             )
         } else {
-            LaunchedEffect(gridState) {
-                snapshotFlow { gridState.isScrollInProgress }.collect { ArtworkLoader.paused = it }
+            val skin = LocalSkin.current
+            // 方案 C · 智能双层目录：曲目 >= 50 首的主力目录展示为顶部 2 列翡翠 Bento 卡，
+            // 其余零散小目录与已排除目录收进下方统一柔光玻璃容器（若无 >=50 首目录则全部走柔光列表）。
+            val (majorEntries, minorEntries) = remember(entries) {
+                val activeList = entries.filter { !it.excluded }
+                val high = activeList.filter { it.folder.songs.size >= 50 }
+                if (high.isNotEmpty() && activeList.size > high.size) {
+                    val majorSet = high.mapTo(HashSet()) { it.folder.path }
+                    high to entries.filter { it.folder.path !in majorSet }
+                } else if (high.isNotEmpty()) {
+                    high to entries.filter { it.excluded }
+                } else {
+                    emptyList<FolderEntry>() to entries
+                }
             }
+            val tileSurface = when {
+                skin.isLight -> Color.White.copy(alpha = 0.82f)
+                skin.immersive -> Color.White.copy(alpha = 0.052f)
+                else -> skin.surface2
+            }
+            val idleBorder = if (skin.isLight) Color(0xFF141E1A).copy(alpha = 0.08f) else Color.White.copy(alpha = 0.088f)
+            val hairline = if (skin.isLight) Color(0xFF141E1A).copy(alpha = 0.068f) else Color.White.copy(alpha = 0.068f)
+
+            val onFolderTap: (FolderEntry) -> Unit = { entry ->
+                when {
+                    entry.excluded -> restorePath = entry.folder.path
+                    selectMode -> {
+                        val path = entry.folder.path
+                        selected = if (path in selected) selected - path else selected + path
+                    }
+                    else -> onOpenFolder(entry.folder.path)
+                }
+            }
+
+            com.sonance.player.ui.components.TrackArtworkScrollPause(gridState) { gridState.isScrollInProgress }
             LazyVerticalGrid(
                 state = gridState,
-                columns = GridCells.Adaptive(320.dp),
+                columns = GridCells.Adaptive(158.dp),
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(
                     start = 16.dp,
@@ -1360,35 +1562,104 @@ fun FoldersScreen(
                     top = 4.dp,
                     bottom = 18.dp + com.sonance.player.ui.components.LocalBottomOverlayReserve.current
                 ),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(9.dp),
+                verticalArrangement = Arrangement.spacedBy(9.dp)
             ) {
-                items(entries, key = { it.folder.path }, contentType = { "folder_row" }) { entry ->
-                    val folder = entry.folder
-                    FolderRow(
-                        folder = folder,
-                        excluded = entry.excluded,
-                        selectMode = selectMode,
-                        selected = folder.path in selected,
-                        onClick = {
-                            when {
-                                entry.excluded -> restorePath = folder.path
-                                selectMode -> {
-                                    selected = if (folder.path in selected) {
-                                        selected - folder.path
-                                    } else {
-                                        selected + folder.path
-                                    }
-                                }
-                                else -> onOpenFolder(folder.path)
-                            }
-                        },
-                        onLongClick = if (!entry.excluded && !selectMode) {
-                            { singleExclude = folder }
-                        } else {
-                            null
+                if (majorEntries.isNotEmpty()) {
+                    item(key = "major_header", span = { GridItemSpan(maxLineSpan) }) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 2.dp, vertical = 2.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "主力曲库目录",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = skin.textMuted
+                            )
+                            Text(
+                                text = "${majorEntries.size} 个",
+                                fontSize = 11.sp,
+                                color = skin.accent,
+                                fontWeight = FontWeight.SemiBold
+                            )
                         }
-                    )
+                    }
+                    items(majorEntries, key = { "major::${it.folder.path}" }, contentType = { "folder_major" }) { entry ->
+                        FolderMajorBentoCard(
+                            entry = entry,
+                            selectMode = selectMode,
+                            selected = entry.folder.path in selected,
+                            tileSurface = tileSurface,
+                            onClick = { onFolderTap(entry) },
+                            onLongClick = if (!entry.excluded && !selectMode) {
+                                { singleExclude = entry.folder }
+                            } else null
+                        )
+                    }
+                }
+
+                if (minorEntries.isNotEmpty()) {
+                    item(key = "minor_header", span = { GridItemSpan(maxLineSpan) }) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(
+                                    start = 2.dp,
+                                    end = 2.dp,
+                                    top = if (majorEntries.isNotEmpty()) 6.dp else 2.dp,
+                                    bottom = 1.dp
+                                ),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = if (majorEntries.isNotEmpty()) "其他零散目录" else "本地音乐目录",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = skin.textMuted
+                            )
+                            Text(
+                                text = "${minorEntries.size} 个",
+                                fontSize = 11.sp,
+                                color = skin.textMuted
+                            )
+                        }
+                    }
+                    item(key = "minor_group", span = { GridItemSpan(maxLineSpan) }) {
+                        val groupShape = RoundedCornerShape(20.dp)
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(groupShape)
+                                .background(tileSurface)
+                                .border(0.75.dp, idleBorder, groupShape)
+                        ) {
+                            minorEntries.forEachIndexed { idx, entry ->
+                                if (idx > 0) {
+                                    Box(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .padding(start = 46.dp, end = 14.dp)
+                                            .height(0.65.dp)
+                                            .background(hairline)
+                                    )
+                                }
+                                FolderMinorGroupRow(
+                                    entry = entry,
+                                    selectMode = selectMode,
+                                    selected = entry.folder.path in selected,
+                                    onClick = { onFolderTap(entry) },
+                                    onLongClick = if (!entry.excluded && !selectMode) {
+                                        { singleExclude = entry.folder }
+                                    } else null
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1462,6 +1733,200 @@ fun FoldersScreen(
 }
 
 private data class FolderEntry(val folder: MusicFolder, val excluded: Boolean)
+
+/** 方案 C · 主力曲库目录 2 列氛围 Bento 卡 */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+private fun FolderMajorBentoCard(
+    entry: FolderEntry,
+    selectMode: Boolean,
+    selected: Boolean,
+    tileSurface: Color,
+    onClick: () -> Unit,
+    onLongClick: (() -> Unit)?
+) {
+    val skin = LocalSkin.current
+    val folder = entry.folder
+    val shape = RoundedCornerShape(19.dp)
+    val borderCol = if (selected) skin.accent else skin.accent.copy(alpha = if (skin.isLight) 0.24f else 0.26f)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(
+                Brush.linearGradient(
+                    0f to skin.accent.copy(alpha = if (selected) 0.24f else if (skin.isLight) 0.13f else 0.16f),
+                    0.82f to tileSurface
+                )
+            )
+            .border(if (selected) 1.1.dp else 0.75.dp, borderCol, shape)
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+            .padding(13.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (selectMode) {
+                FolderCheckCircle(selected = selected)
+            } else {
+                DuotoneFolderGlyph(major = true, muted = false)
+            }
+            Text(
+                text = "${folder.songs.size} 首",
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                color = skin.accent,
+                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(skin.accent.copy(alpha = if (skin.isLight) 0.13f else 0.15f))
+                    .padding(horizontal = 8.dp, vertical = 2.5.dp)
+            )
+        }
+        Column {
+            Text(
+                text = folder.name,
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.Bold,
+                color = skin.text,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = folder.path,
+                fontSize = 10.5.sp,
+                color = skin.textMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+/** 方案 C · 其他零散目录 / 已排除目录的统一柔光收纳行 */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+private fun FolderMinorGroupRow(
+    entry: FolderEntry,
+    selectMode: Boolean,
+    selected: Boolean,
+    onClick: () -> Unit,
+    onLongClick: (() -> Unit)?
+) {
+    val skin = LocalSkin.current
+    val folder = entry.folder
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (entry.excluded) Modifier.graphicsLayer { alpha = 0.52f } else Modifier)
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+            .padding(horizontal = 13.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(11.dp)
+    ) {
+        if (selectMode && !entry.excluded) {
+            FolderCheckCircle(selected = selected)
+        } else {
+            DuotoneFolderGlyph(major = false, muted = entry.excluded)
+        }
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = folder.name,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = skin.text,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = folder.path,
+                fontSize = 10.5.sp,
+                color = skin.textMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        if (entry.excluded) {
+            Text(
+                text = "已排除 · 恢复",
+                fontSize = 10.5.sp,
+                fontWeight = FontWeight.Medium,
+                color = skin.textDim,
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(skin.softPillBg())
+                    .padding(horizontal = 8.dp, vertical = 2.5.dp)
+            )
+        } else {
+            Text(
+                text = "${folder.songs.size} 首",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = skin.textDim,
+                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum")
+            )
+        }
+    }
+}
+
+@Composable
+private fun FolderCheckCircle(selected: Boolean) {
+    val skin = LocalSkin.current
+    Box(
+        modifier = Modifier
+            .size(20.dp)
+            .clip(CircleShape)
+            .background(if (selected) skin.accent else Color.Transparent)
+            .border(1.5.dp, if (selected) skin.accent else skin.textMuted, CircleShape),
+        contentAlignment = Alignment.Center
+    ) {
+        if (selected) {
+            Icon(
+                imageVector = SonanceIcons.Check,
+                contentDescription = null,
+                tint = skin.onAccent,
+                modifier = Modifier.size(12.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun DuotoneFolderGlyph(major: Boolean, muted: Boolean) {
+    val skin = LocalSkin.current
+    val base = when {
+        muted -> skin.textMuted
+        major -> skin.accent
+        else -> if (skin.isLight) Color(0xFF7B5CE0) else Color(0xFFA78BFA)
+    }
+    Canvas(Modifier.size(22.dp)) {
+        val u = size.minDimension / 24f
+        val backPath = Path().apply {
+            moveTo(3f * u, 7.6f * u)
+            cubicTo(3f * u, 6f * u, 4.1f * u, 5f * u, 5.6f * u, 5f * u)
+            lineTo(9.8f * u, 5f * u)
+            lineTo(11.8f * u, 7.2f * u)
+            lineTo(18.5f * u, 7.2f * u)
+            cubicTo(20f * u, 7.2f * u, 21f * u, 8.2f * u, 21f * u, 9.7f * u)
+            lineTo(21f * u, 17.5f * u)
+            cubicTo(21f * u, 19f * u, 20f * u, 20f * u, 18.5f * u, 20f * u)
+            lineTo(5.5f * u, 20f * u)
+            cubicTo(4f * u, 20f * u, 3f * u, 19f * u, 3f * u, 17.5f * u)
+            close()
+        }
+        drawPath(backPath, color = base.copy(alpha = 0.30f))
+        drawRoundRect(
+            color = base,
+            topLeft = Offset(3f * u, 9.8f * u),
+            size = Size(18f * u, 10.2f * u),
+            cornerRadius = CornerRadius(2.6f * u, 2.6f * u)
+        )
+    }
+}
 
 /* ============================================================
  * 最近播放 / 我的收藏
@@ -1809,53 +2274,15 @@ fun SongCollectionScreen(
 }
 
 /* ============================================================
- * 资料库三页（全部 / 最近 / 收藏）—— 紧凑屏专用
+ * 曲库分页（全部 / 最近 / 收藏 / 艺术家 / 歌单等 1~5 页）—— 紧凑屏专用
  *
- * 设计取舍：
- *  - 手机上去掉 5 项底栏，把「歌曲 / 最近 / 收藏」做成可左右滑的三页；
- *    专辑 / 艺术家 / 文件夹 收进右上角「视图」弹层 —— 它们本来就是
- *    「同一批歌的另一种视角」，不该和页签平铺在同一层。
- *  - **循环滑动**：三页首尾相接，一直往一个方向滑总能回到「全部」。
- *    到边回弹的做法（老版本）在收藏页往右滑会"撞墙"，而三页本来就没有
- *    "最后一页"的概念 —— 撞墙感是假的，用户只会以为这一页坏了。
- *  - 指示器**实时**跟随手指：它读的是 pager 的当前页，不是等页面停稳才回写的
- *    tab，否则手指都滑过去半页了，上面的「全部 / 最近 / 收藏」还停在原处。
- *  - 指示器可点：滑动是隐藏功能，光靠滑动新用户发现不了。
+ * 架构设计：
+ *  - 使用**真实页数 `tabs.size`**（1~5 页），取代早期的 4000 页伪无限循环；
+ *  - 首帧先保持 `beyondViewportPageCount = 0`，把全部 6 路封面解码带宽留给首屏秒出；
+ *    约 350ms 首屏稳住后平滑展开到 `tabs.size - 1` 全页签常驻保活；
+ *  - 每个页签永久持有唯一一份 `LazyListState` / `LazyGridState`，彻底根除横滑过 0.5 中线时
+ *    现场销毁旧页、同步现造新页、恢复滚动位置与偶发列表卡死的全部历史病根。
  * ============================================================ */
-
-/**
- * 循环用的"虚拟页数"：固定一大圈，从正中间起步。
- *
- * 这么做的代价是 Pager 会为这么多页建状态 —— 但它只为**可见的那几页**组合内容，
- * 状态本身只是一个整数列表，开销可以忽略。换来的是滑到任何方向都不会撞墙。
- *
- * 页数固定（不随页签数量变）：页签数可在 1~5 之间被用户改，固定页数能保证
- * 改完之后当前页码不会越界；真实下标用 [realIndex] 对页签数取模得到。
- */
-private const val PAGER_LOOP_PAGES = 4 * 1000
-private const val PAGER_LOOP_START = 4 * 500
-
-/** 虚拟页码 → 真实页下标（对负数也成立，往左滑出起点时会用到） */
-private fun realIndex(page: Int, n: Int): Int = Math.floorMod(page, n)
-
-/**
- * 滚动状态的"池子"大小 —— **故意比真实页数大**。
- *
- * 分页器是循环的，翻页时必然"销毁一个虚拟页 + 新建一个虚拟页"，而这俩的
- * [realIndex] 是同一个。如果按"几个页签几份状态"来存，被销毁的那个
- * `LazyColumn` 和新建的那个会有一小段时间**同时抓着同一个 `LazyListState`**
- * （Compose 的销毁是下一帧才生效的）。一份滚动状态被两个列表同时 attach，
- * 内部的测量回调与位置记录会互相覆盖，表现就是：这一页**纵向彻底滑不动**，
- * 而横向翻页、点浮窗全都正常 —— 正是那个偶发的卡死。
- *
- * 池化之后相邻虚拟页落在不同槽位，刚销毁的和新建的至少隔 [SCROLL_SLOTS]
- * 页才可能撞到同一个槽，而一次滑动跨 8 页不会发生。页签数哪怕只有 1~2 个
- * （相邻虚拟页是同一页签）也靠它错开，不会共享状态。
- */
-private const val SCROLL_SLOTS = 8
-
-/** 虚拟页码 → 状态槽位 */
-private fun slotFor(page: Int): Int = Math.floorMod(page, SCROLL_SLOTS)
 
 /** 有歌曲列表、能「定位到正在播放」的页签（歌单 / 专辑 / 艺术家 / 文件夹是网格，没有歌曲定位）。 */
 val LibraryTab.isSongListTab: Boolean
@@ -1889,43 +2316,25 @@ fun LibraryPagerScreen(
 
     // 切换栏页签由用户在视图弹层里自定义（1~5 个，SONGS 恒在首位）。
     val tabs = vm.pagerTabs
-    val n = tabs.size
+    val n = tabs.size.coerceAtLeast(1)
 
-    // 起步页码对齐到 n 的整数倍，保证 realIndex(initialPage) 正好落在 vm.tab 上。
-    // 页数固定（PAGER_LOOP_PAGES），改页签数量不会让当前页码越界。
-    val alignedStart = PAGER_LOOP_START - Math.floorMod(PAGER_LOOP_START, n)
     val pagerState = rememberPagerState(
-        initialPage = alignedStart + tabs.indexOf(vm.tab).coerceAtLeast(0)
-    ) { PAGER_LOOP_PAGES }
+        initialPage = tabs.indexOf(vm.tab).coerceIn(0, (n - 1).coerceAtLeast(0))
+    ) { tabs.size }
 
     /**
-     * 指示器用的「当前是第几页」——**必须读 pager 自己**。
-     *
-     * 早先读的是 vm.tab，而 vm.tab 要等页面停稳才回写（见下面 settledPage 那条），
-     * 于是手指滑过半页、页面都换好了，上面那段切换栏还停在原处，
-     * 松手才"啪"地跳一下 —— 就是那个慢半拍。
+     * 停稳后的当前页签（基于 `settledPage`，仅在翻页完全落定后变更 1 次）：
+     * 顶部胶囊滑块与文字高亮通过 `pagePositionProvider` / `selectedProvider` 在极小局部作用域实时跟手，
+     * 避免横滑途中触发整页重组。
      */
-    val liveIndex by remember { derivedStateOf { realIndex(pagerState.currentPage, vm.pagerTabs.size) } }
-    /** 当前停在哪一个页签：表头 / 滚动条 / 自愈都按它分流，而不是按死下标。 */
-    val liveTab = tabs.getOrElse(liveIndex) { LibraryTab.SONGS }
-
-    // 滚动状态 hoist 到分页器外面：表头的「回到顶部」、右侧快速滚动条、卡死自愈
-    // 都要操作/观察**当前这一页**的列表，状态放在页面内部就拿不到。
-    //
-    // ⚠️ 状态**必须留在组合里**，不能挂到 ViewModel 上常驻（试过，见
-    // `SonanceViewModel.readLibraryScroll` 的注释：会导致纵向滚动偶发彻底失效）。
-    // 跨"进出设置页 / 冷启动"的位置靠 Prefs 里的"下标 + 偏移"恢复。
-    val savedScroll = remember { vm.readLibraryScroll() }
-
-    // 「列表卡死」的兜底自愈开关：见下面 healConnection 的说明。
-    var healEpoch by remember { mutableIntStateOf(0) }
-
-    // 每个页签上次离开时的位置：**下标 + 偏移**。状态对象按虚拟页池化，
-    // 绕一圈回来是另一份状态，所以位置按页签单独记一份。页签数变了就重建。
-    val scrollSave = remember(n) {
-        Array(n) { i -> savedScroll.getOrElse(i) { 0 to 0 } }
+    val settledIndex by remember {
+        derivedStateOf { pagerState.settledPage.coerceIn(0, (vm.pagerTabs.size - 1).coerceAtLeast(0)) }
     }
+    val settledTab = tabs.getOrElse(settledIndex) { LibraryTab.SONGS }
 
+    // 跨"进出设置页 / 冷启动"的位置靠 Prefs 恢复；每页签永久独享一份 LazyListState / LazyGridState，
+    // 不再有虚拟页销毁重建与多列表抢状态的风险。
+    val savedScroll = remember { vm.readLibraryScroll() }
     val gridMode by rememberUpdatedState(vm.viewMode == ViewMode.GRID)
     /** 网格类页签：歌单 / 专辑 / 艺术家 / 文件夹，以及「全部歌曲」的网格视图。 */
     fun isGridTab(t: LibraryTab): Boolean =
@@ -1933,119 +2342,97 @@ fun LibraryPagerScreen(
             t == LibraryTab.ARTISTS || t == LibraryTab.FOLDERS ||
             (t == LibraryTab.SONGS && gridMode)
 
-    // 列表状态池（全部·列表视图 / 最近 / 收藏）。为什么不是几页几份，见 SCROLL_SLOTS。
-    val slotStates = remember(healEpoch, n) {
-        List(SCROLL_SLOTS) { slot ->
-            // 首屏就用上次的位置建，省掉"先显示第一首再跳走"的闪一下
-            val (idx, off) = scrollSave[realIndex(slot, n)]
+    val listStates = remember(tabs) {
+        List(tabs.size) { i ->
+            val (idx, off) = savedScroll.getOrElse(i) { 0 to 0 }
             LazyListState(
                 firstVisibleItemIndex = idx.coerceAtLeast(0),
-                firstVisibleItemScrollOffset = off
+                firstVisibleItemScrollOffset = off.coerceAtLeast(0)
             )
         }
     }
-    // 各个回调（回到顶部、滚动条跳转、自愈探针）都是**延迟执行**的，捕获
-    // 状态列表本身会在自愈换掉那一批之后还指向旧的 —— 走 UpdatedState 拿最新。
-    val slotStatesNow by rememberUpdatedState(slotStates)
-    // 网格状态池（歌单 / 专辑 / 艺术家 / 文件夹 / 全部·网格视图）：同样按虚拟页池化，
-    // 取代原来「歌单一份 + 全部网格单独一份」，任何页签数（哪怕 1~2 个）都不会共享状态。
-    val gridStates = remember(healEpoch, n) {
-        List(SCROLL_SLOTS) { slot ->
-            val (idx, off) = scrollSave[realIndex(slot, n)]
+    val gridStates = remember(tabs) {
+        List(tabs.size) { i ->
+            val (idx, off) = savedScroll.getOrElse(i) { 0 to 0 }
             LazyGridState(
                 firstVisibleItemIndex = idx.coerceAtLeast(0),
-                firstVisibleItemScrollOffset = off
+                firstVisibleItemScrollOffset = off.coerceAtLeast(0)
             )
         }
     }
+    val tabsNow by rememberUpdatedState(tabs)
+    val listStatesNow by rememberUpdatedState(listStates)
     val gridStatesNow by rememberUpdatedState(gridStates)
     val scope = rememberCoroutineScope()
 
-    // 离开本屏（进设置、进详情页、退出）时把位置写进 Prefs，下次进来/冷启动接着用。
-    // 正在看的这一页还没走 onDispose，所以要现取一次补进去。
+    // 离开本屏（进设置、进详情页、退出）时一次性落盘全部页签的滚动位置。
     DisposableEffect(Unit) {
         onDispose {
-            val out = scrollSave.toMutableList()
-            val slot = slotFor(pagerState.currentPage)
-            out[liveIndex] = if (isGridTab(liveTab)) {
-                val g = gridStatesNow[slot]
-                g.firstVisibleItemIndex to g.firstVisibleItemScrollOffset
-            } else {
-                val st = slotStatesNow[slot]
-                st.firstVisibleItemIndex to st.firstVisibleItemScrollOffset
+            val curTabs = tabsNow
+            val out = List(curTabs.size) { i ->
+                val tab = curTabs[i]
+                if (isGridTab(tab)) {
+                    val g = gridStatesNow.getOrNull(i)
+                    if (g != null) g.firstVisibleItemIndex to g.firstVisibleItemScrollOffset else 0 to 0
+                } else {
+                    val st = listStatesNow.getOrNull(i)
+                    if (st != null) st.firstVisibleItemIndex to st.firstVisibleItemScrollOffset else 0 to 0
+                }
             }
             vm.saveLibraryScroll(out)
         }
     }
 
-    // 读的是**调用那一刻**的页码 / 页签 / 视图模式，所以这个 lambda 不用跟着重组换实例 ——
-    // 表头的 pointerInput 也就不会因为换实例而反复重启手势检测。
-    val pageNow by rememberUpdatedState(liveIndex)
-    val tabNow by rememberUpdatedState(liveTab)
     val jumpToTop: () -> Unit = remember(scope) {
         {
             scope.launch {
-                val slot = slotFor(pagerState.currentPage)
-                if (isGridTab(tabNow)) gridStatesNow[slot].animateScrollToItem(0)
-                else slotStatesNow[slot].animateScrollToItem(0)
+                val curTabs = tabsNow
+                val idx = pagerState.currentPage.coerceIn(0, (curTabs.size - 1).coerceAtLeast(0))
+                val tab = curTabs.getOrElse(idx) { LibraryTab.SONGS }
+                if (isGridTab(tab)) gridStatesNow.getOrNull(idx)?.animateScrollToItem(0)
+                else listStatesNow.getOrNull(idx)?.animateScrollToItem(0)
             }
         }
     }
 
-    /** 当前页是不是停在顶部（决定右下角那个「回到顶部」出不出来） */
-    val atTop by remember {
-        derivedStateOf {
-            // 直接读 vm.pagerTabs / currentPage（都是快照状态），不能捕获重组期的临时 val
-            val curTabs = vm.pagerTabs
-            val curTab = curTabs.getOrElse(realIndex(pagerState.currentPage, curTabs.size)) { LibraryTab.SONGS }
-            val slot = slotFor(pagerState.currentPage)
-            if (isGridTab(curTab)) {
-                val g = gridStatesNow[slot]
-                g.firstVisibleItemIndex == 0 && g.firstVisibleItemScrollOffset == 0
-            } else {
-                val st = slotStatesNow[slot]
-                st.firstVisibleItemIndex == 0 && st.firstVisibleItemScrollOffset == 0
-            }
-        }
-    }
-
-    // 外部改 tab（视图弹层、侧栏、搜索跳转）或页签集合变化 → 滚到**最近**的那一页。
-    // 循环之后同一个页签对应上千个页码，随便挑一个会让页面绕一大圈。
+    // 外部改 tab（顶栏胶囊点击、视图弹层、侧栏、搜索跳转）→ 平滑滑到目标页。
+    // 若用户当前正在手指拖拽或惯性横滑（isScrollInProgress），绝不半路强插 animateScrollToPage 抢锁。
+    val cancelRipple = com.sonance.player.ui.components.LocalSongSwitchRippleCancel.current
     LaunchedEffect(vm.tab, tabs) {
         val idx = tabs.indexOf(vm.tab)
         if (idx < 0) return@LaunchedEffect
-        val cur = pagerState.currentPage
-        val base = cur - Math.floorMod(cur, n)
-        val target = listOf(base + idx - n, base + idx, base + idx + n)
-            .minByOrNull { kotlin.math.abs(it - cur) } ?: return@LaunchedEffect
-        if (target != cur) {
+        if (pagerState.isScrollInProgress) return@LaunchedEffect
+        if (pagerState.currentPage != idx) {
             pagerState.animateScrollToPage(
-                page = target,
-                animationSpec = tween(durationMillis = 280, easing = androidx.compose.animation.core.FastOutSlowInEasing)
+                page = idx,
+                animationSpec = tween(durationMillis = 260, easing = androidx.compose.animation.core.FastOutSlowInEasing)
             )
         }
     }
-    // 滑动落定 → 回写 tab。用 settledPage 而不是 currentPage：
-    // 后者在拖拽过程中就变，会让顶栏标题在手指还没松时就来回跳。
+    // 滑动落定 → 回写 tab；跨页签真正切走时柔和收尾上一页残留的切歌波纹（普通上下滚列表绝不打断）。
     LaunchedEffect(pagerState) {
         snapshotFlow { pagerState.settledPage }.collect { page ->
-            // 在协程里现读 vm.pagerTabs：页签集合可能被用户改过，不能用组合期捕获的旧值
             val curTabs = vm.pagerTabs
-            curTabs.getOrNull(realIndex(page, curTabs.size))?.let { tab ->
-                // 滑动切页不触发「滚到正在播放」——那会把用户在全部歌曲里的位置重置
-                if (vm.tab != tab) vm.selectTab(tab)
+            curTabs.getOrNull(page)?.let { tab ->
+                if (vm.tab != tab) {
+                    cancelRipple?.invoke()
+                    vm.selectTab(tab)
+                }
             }
         }
     }
-    // 横滑期间**暂停封面解码**。
-    //
-    // 这是滑动卡顿的主因：切页瞬间两侧页面同时布局、同时发现自己"可见"，
-    // 几十张封面的解码请求一起进队列，UI 线程等的就是这一批。
-    // 列表自己的滚动也写了同一个开关（见 SongList），两者不会同时为真，
-    // 谁先结束谁把它放回去 —— 暂停只是延后，不会丢请求。
-    LaunchedEffect(pagerState) {
-        snapshotFlow { pagerState.isScrollInProgress }
-            .collect { swiping -> ArtworkLoader.paused = swiping }
+    // 横滑期间接入引用计数降并发闸门，绝不会被子列表覆盖清空。
+    com.sonance.player.ui.components.TrackArtworkScrollPause(pagerState) { pagerState.isScrollInProgress }
+
+    // 阶梯保活预热：冷启动首帧先把 100% 封面解码带宽留给首屏「全部歌曲」，
+    // 约 350ms 稳住后展开为全页签常驻（n - 1），此后任意横滑 0 销毁、0 重建。
+    var keepAllPagesAlive by remember(tabs) { mutableStateOf(false) }
+    LaunchedEffect(tabs) {
+        keepAllPagesAlive = false
+        if (tabs.size > 1) {
+            kotlinx.coroutines.delay(350L)
+            keepAllPagesAlive = true
+        }
     }
 
     // sortKeys 就绪后排序键会变（码点序 → 拼音序），列表都得跟着重排，
@@ -2068,8 +2455,10 @@ fun LibraryPagerScreen(
         else -> emptyList()
     }
 
-    // 右侧字母轨道只服务「全部歌曲」列表视图；其它页签 useLetters 会是 false。
-    val useLetters = letterRailEnabled(vm, isAllSongs = liveTab == LibraryTab.SONGS)
+    // 「全部歌曲」页自身的右侧留白只取决于是否启用字母条，绝不随切页中途动态跳变引起整表重排！
+    val allSongsUseLetters = letterRailEnabled(vm, isAllSongs = true)
+    // 右侧字母轨道只服务「全部歌曲」列表视图；按停稳页签切换，绝不在横滑过中线那一帧销毁重建 28 个字母节点。
+    val useLetters = letterRailEnabled(vm, isAllSongs = settledTab == LibraryTab.SONGS)
     val letterSections = rememberLetterSections(all, vm)
 
     // 「全部歌曲」搜索时的队列要传完整曲库：搜索是找入口，不是只听这几首
@@ -2098,81 +2487,132 @@ fun LibraryPagerScreen(
     val tabCountState = rememberUpdatedState(n)
     val pagePositionProvider = remember(pagerState) {
         {
-            val cnt = tabCountState.value.coerceAtLeast(1)
-            Math.floorMod(pagerState.currentPage, cnt).toFloat() + pagerState.currentPageOffsetFraction
+            val maxIdx = (tabCountState.value - 1).coerceAtLeast(0).toFloat()
+            (pagerState.currentPage.toFloat() + pagerState.currentPageOffsetFraction).coerceIn(0f, maxIdx)
         }
     }
+    val liveIndexProvider = remember(pagerState) {
+        { pagerState.currentPage.coerceIn(0, (tabCountState.value - 1).coerceAtLeast(0)) }
+    }
+
+    val inPlaylistDetail = settledTab == LibraryTab.PLAYLISTS && vm.activeUserPlaylistId != null
+    val headerDimOn = !skin.inkTheme && vm.listHeaderDimPct > 0
+    val headerDim = (vm.listHeaderDimPct / 100f).coerceIn(0f, 0.95f)
+    val curtainBase = if (skin.isLight) skin.surface2 else Color(0xFF0A0705)
 
     Column(modifier.fillMaxSize()) {
-        ListHeader(
-            query = vm.searchQuery,
-            onQueryChange = vm::changeQuery,
-            sortField = vm.sortField,
-            sortAscending = vm.sortAscending,
-            onSort = vm::changeSort,
-            modifier = Modifier.padding(
-                start = 16.dp,
-                end = 16.dp,
-                top = if (dense) 4.dp else 8.dp
-            ),
-            leading = { m ->
-                if (vm.searchQuery.isNotBlank()) {
-                    // 搜索时让位给结果统计；不同页签统计各自的口径
-                    val q = vm.searchQuery
-                    Text(
-                        text = when (liveTab) {
-                            LibraryTab.PLAYLISTS ->
-                                "找到 ${vm.userPlaylists.filterPlaylistsByQuery(q).size} 个歌单"
-                            LibraryTab.ALBUMS ->
-                                "找到 ${vm.albums.count { it.name.contains(q, true) || it.artist.contains(q, true) }} 张专辑"
-                            LibraryTab.ARTISTS ->
-                                "找到 ${vm.artists.count { it.name.contains(q, true) }} 位艺术家"
-                            LibraryTab.FOLDERS ->
-                                "共 ${vm.folders.size} 个文件夹"
-                            else ->
-                                "找到 ${currentList.size} 首 · ${formatDuration(currentList.sumOf { it.durationMs })}"
-                        },
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = skin.textDim,
-                        maxLines = 1,
-                        modifier = m
+        if (!inPlaylistDetail) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(
+                        if (headerDimOn) {
+                            Modifier.drawBehind {
+                                // 与上方 AppTopBar 底部（headerDim * 0.92f）精确无缝衔接，向下缓降至 0.54f
+                                drawRect(
+                                    brush = Brush.verticalGradient(
+                                        0.00f to curtainBase.copy(alpha = headerDim * 0.92f),
+                                        0.56f to curtainBase.copy(alpha = headerDim * 0.78f),
+                                        1.00f to curtainBase.copy(alpha = headerDim * 0.56f)
+                                    )
+                                )
+                                // 底部两端渐隐的柔银流光地平线分割线
+                                val lineBase = if (skin.isLight) Color(0xFF141E1A) else Color.White
+                                val linePeak = if (skin.isLight) 0.20f else 0.36f
+                                val inset = 18.dp.toPx()
+                                val lineH = 1.dp.toPx()
+                                drawRect(
+                                    brush = Brush.horizontalGradient(
+                                        0.00f to Color.Transparent,
+                                        0.26f to lineBase.copy(alpha = linePeak * 0.78f),
+                                        0.50f to lineBase.copy(alpha = linePeak),
+                                        0.74f to lineBase.copy(alpha = linePeak * 0.78f),
+                                        1.00f to Color.Transparent,
+                                        startX = inset,
+                                        endX = (size.width - inset).coerceAtLeast(inset + 1f)
+                                    ),
+                                    topLeft = Offset(inset, size.height - lineH),
+                                    size = Size((size.width - inset * 2f).coerceAtLeast(0f), lineH)
+                                )
+                            }
+                        } else Modifier
                     )
-                } else {
-                    LibrarySegmented(
-                        labels = tabs.map { pagerShortLabel(it) },
-                        selected = liveIndex,
-                        onSelect = { idx -> tabs.getOrNull(idx)?.let(vm::selectTab) },
-                        modifier = m,
-                        pagePositionProvider = pagePositionProvider
-                    )
-                }
-            },
-            // 这一行**永远占位**（空列表时只留高度）：
-            // 收藏页没歌时它一消失，整个表头就矮一截，上面那段
-            // 「全部 / 最近 / 收藏」会跟着上下跳一下 —— 滑动时最刺眼。
-            actions = { m ->
-                Row(
-                    m.heightIn(min = 36.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    // 封面墙入口：从顶栏小图标移到这里（chips 右边、播放模式键左边），
-                    // 图标 + 文字「随便听听」，空列表时也保留入口。
-                    RandomListenEntry(onClick = onOpenCoverWall)
-                    // 模式切换图标：显示与否由设置决定（QuickActions 内部读开关）；
-                    // 显示时**不再按列表是否为空隐藏**，保证全部页签（含空页）都保留。
-                    QuickActions(songs = currentList, vm = vm)
-                }
-            },
-            // 这里不再有 ⁝ 菜单：「扫描」属于设置类操作，已归到
-            // 「设置 → 媒体库 → 重新扫描本地音乐」，列表头只留日常动作。
-            // 双击指示器右边的空白 → 回到顶部（替代原来那个刷新图标的位置感）
-            onDoubleTapToTop = jumpToTop,
-            searchFocusSignal = vm.searchFocusSignal
-        )
+            ) {
+                ListHeader(
+                    query = vm.searchQuery,
+                    onQueryChange = vm::changeQuery,
+                    sortField = vm.sortField,
+                    sortAscending = vm.sortAscending,
+                    onSort = vm::changeSort,
+                    modifier = Modifier.padding(
+                        start = 16.dp,
+                        end = 16.dp,
+                        top = if (dense) 4.dp else 8.dp
+                    ),
+                    leading = { m ->
+                        if (vm.searchQuery.isNotBlank()) {
+                            // 搜索时让位给结果统计；不同页签统计各自的口径
+                            val q = vm.searchQuery
+                            Text(
+                                text = when (settledTab) {
+                                    LibraryTab.PLAYLISTS ->
+                                        "找到 ${vm.userPlaylists.filterPlaylistsByQuery(q).size} 个歌单"
+                                    LibraryTab.ALBUMS ->
+                                        "找到 ${vm.albums.count { it.name.contains(q, true) || it.artist.contains(q, true) }} 张专辑"
+                                    LibraryTab.ARTISTS ->
+                                        "找到 ${vm.artists.count { it.name.contains(q, true) }} 位艺术家"
+                                    LibraryTab.FOLDERS ->
+                                        "共 ${vm.folders.size} 个文件夹"
+                                    else ->
+                                        "找到 ${currentList.size} 首 · ${formatDuration(currentList.sumOf { it.durationMs })}"
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = skin.textDim,
+                                maxLines = 1,
+                                modifier = m
+                            )
+                        } else {
+                            LibrarySegmented(
+                                labels = tabs.map { pagerShortLabel(it) },
+                                selected = settledIndex,
+                                onSelect = { idx -> tabs.getOrNull(idx)?.let(vm::selectTab) },
+                                modifier = m,
+                                pagePositionProvider = pagePositionProvider,
+                                selectedProvider = liveIndexProvider
+                            )
+                        }
+                    },
+                    // 这一行**永远占位**（空列表时只留高度）：
+                    // 收藏页没歌时它一消失，整个表头就矮一截，上面那段
+                    // 「全部 / 最近 / 收藏」会跟着上下跳一下 —— 滑动时最刺眼。
+                    actions = { m ->
+                        Row(
+                            m.heightIn(min = 36.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            // 封面墙入口：从顶栏小图标移到这里（chips 右边、播放模式键左边），
+                            // 图标 + 文字「随便听听」，空列表时也保留入口。
+                            RandomListenEntry(onClick = onOpenCoverWall)
+                            // 模式切换图标：显示与否由设置决定（QuickActions 内部读开关）；
+                            // 显示时**不再按列表是否为空隐藏**，保证全部页签（含空页）都保留。
+                            QuickActions(songs = currentList, vm = vm)
+                        }
+                    },
+                    // 这里不再有 ⁝ 菜单：「扫描」属于设置类操作，已归到
+                    // 「设置 → 媒体库 → 重新扫描本地音乐」，列表头只留日常动作。
+                    // 双击指示器右边的空白 → 回到顶部（替代原来那个刷新图标的位置感）
+                    onDoubleTapToTop = jumpToTop,
+                    searchFocusSignal = vm.searchFocusSignal
+                )
 
-        PageDots(count = tabs.size, selected = liveIndex, pagePositionProvider = pagePositionProvider)
+                PageDots(count = tabs.size, selected = settledIndex, pagePositionProvider = pagePositionProvider)
+                if (headerDimOn) {
+                    Spacer(Modifier.height(if (dense) 4.dp else 7.dp))
+                }
+            }
+        }
 
         // 下拉刷新**整个去掉了**。
         //
@@ -2186,137 +2626,17 @@ fun LibraryPagerScreen(
         // 内容区单独套一层 Box：滑动提示要**浮在列表上面**，
         // 不能像原来那样占一行 —— 它 3.2 秒后消失，一消失整个页面就会往上跳一下。
         Box(Modifier.weight(1f).fillMaxWidth()) {
-            // ★ 「列表卡死」自愈探针
-            //
-            // 偶发过的现象：某一页列表**纵向彻底滑不动**（横向翻页、点浮窗都正常），
-            // 过一会或者重进页面才好。这说明 LazyColumn 的滚动链路本身哑了 ——
-            // 手指的位移送到了，列表一个像素都没吃。
-            //
-            // 这个连接挂在列表**外面**只做观察，判定用两道关：
-            //  ① 竖直方向有明显剩余位移，而列表自己报告"我本来还能往这边滚"；
-            //  ② 连续几个事件下来，列表的**位置一个字都没变**。
-            // 两道都过 → 把列表节点重挂一次（healEpoch++），并按记录的可见位置
-            // 重建状态池，用户看到的就是"卡一下又好了"，位置不丢。
-            // 比"卡死到重启应用"强得多。
-            //
-            // 只加一道关不够准：惯性滚动收尾那一两帧、或者在列表首尾继续用力拖，
-            // 都会出现"有剩余位移但没滚"，光看 ① 会误判 —— 误判会让列表白跳一下，
-            // 比卡住还烦。加上 ② 之后，只有真的"动了但没动"才触发。
-            val onGridPage = isGridTab(liveTab)
-            val probeState = rememberUpdatedState<(Float) -> Boolean> { availY ->
-                val slot = slotFor(pagerState.currentPage)
-                if (availY > 0f) {
-                    if (onGridPage) gridStatesNow[slot].canScrollBackward
-                    else slotStatesNow[slot].canScrollBackward
-                } else {
-                    if (onGridPage) gridStatesNow[slot].canScrollForward
-                    else slotStatesNow[slot].canScrollForward
-                }
-            }
-            /** 当前列表位置的指纹：下标 × 大质数 + 偏移，两条一起变才算动过 */
-            val posState = rememberUpdatedState {
-                val slot = slotFor(pagerState.currentPage)
-                if (onGridPage) {
-                    val g = gridStatesNow[slot]
-                    g.firstVisibleItemIndex * 1_000_003 + g.firstVisibleItemScrollOffset
-                } else {
-                    val st = slotStatesNow[slot]
-                    st.firstVisibleItemIndex * 1_000_003 + st.firstVisibleItemScrollOffset
-                }
-            }
-            val healAction = rememberUpdatedState {
-                // 自愈前补记一下当前页的位置：其它页签在离开时已经存进 scrollSave 了，
-                // 正在看的这一页还没走 onDispose，这里先落一次，重建后按它还原。
-                val slot = slotFor(pagerState.currentPage)
-                scrollSave[liveIndex] = if (onGridPage) {
-                    val g = gridStatesNow[slot]
-                    g.firstVisibleItemIndex to g.firstVisibleItemScrollOffset
-                } else {
-                    val st = slotStatesNow[slot]
-                    st.firstVisibleItemIndex to st.firstVisibleItemScrollOffset
-                }
-                healEpoch++
-            }
-            val healConnection = remember {
-                object : androidx.compose.ui.input.nestedscroll.NestedScrollConnection {
-                    private var misses = 0
-                    private var lastPos = Int.MIN_VALUE
-                    private var lastHealAt = 0L
-
-                    override fun onPostScroll(
-                        consumed: Offset,
-                        available: Offset,
-                        source: androidx.compose.ui.input.nestedscroll.NestedScrollSource
-                    ): Offset {
-                        val vertical = kotlin.math.abs(available.y) >= kotlin.math.abs(available.x)
-                        if (kotlin.math.abs(available.y) < 1.5f || !vertical) {
-                            misses = 0
-                            lastPos = Int.MIN_VALUE
-                            return Offset.Zero
-                        }
-                        if (!probeState.value(available.y)) {
-                            misses = 0
-                            lastPos = Int.MIN_VALUE
-                            return Offset.Zero
-                        }
-                        val pos = posState.value()
-                        if (pos == lastPos) misses++ else {
-                            misses = 0
-                            lastPos = pos
-                        }
-                        // 自愈后 2 秒内不再触发：真要还没好，也让用户先滑两下看看，
-                        // 免得连续重建把界面抖成一团。
-                        val now = android.os.SystemClock.uptimeMillis()
-                        if (misses >= 4 && now - lastHealAt > 2_000L) {
-                            misses = 0
-                            lastPos = Int.MIN_VALUE
-                            lastHealAt = now
-                            healAction.value()
-                        }
-                        return Offset.Zero
-                    }
-                }
-            }
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .nestedScroll(healConnection)
-            ) {
-            key(healEpoch) {
             HorizontalPager(
                 state = pagerState,
                 modifier = Modifier.fillMaxSize(),
-                // 多选态下不允许横滑换页：勾选状态是按列表页维护的，换页会让数量和目标对不上
-                userScrollEnabled = !vm.selectionMode,
-                beyondViewportPageCount = 1
+                // 多选态或钻入歌单二级详情时锁定横滑换页，保持聚焦且防误切
+                userScrollEnabled = !vm.selectionMode && !inPlaylistDetail,
+                beyondViewportPageCount = if (keepAllPagesAlive) (tabs.size - 1).coerceAtLeast(0) else 0
             ) { page ->
-                // 本虚拟页对应的页签 + 池化滚动状态（见 SCROLL_SLOTS 的注释）
-                val idx = realIndex(page, n)
-                val tab = tabs.getOrElse(idx) { LibraryTab.SONGS }
-                val grid = isGridTab(tab)
-                val pageListState = slotStatesNow[slotFor(page)]
-                val pageGridState = gridStatesNow[slotFor(page)]
-                //
-                // 位置**按页签**存取，不跟着状态对象走：状态是池化的，同一个页签
-                // 在不同虚拟页上拿到的是不同对象，位置存在对象里就会串。
-                // key 含 idx / grid：翻页回来、自愈重建、全部歌曲切列表↔网格、
-                // 页签集合变化，都靠它们把"停在第几首"接上。
-                LaunchedEffect(page, idx, grid) {
-                    val (si, so) = scrollSave[idx]
-                    if (si != 0 || so != 0) {
-                        if (grid) pageGridState.scrollToItem(si, so)
-                        else pageListState.scrollToItem(si, so)
-                    }
-                }
-                DisposableEffect(page, idx, grid) {
-                    onDispose {
-                        scrollSave[idx] = if (grid) {
-                            pageGridState.firstVisibleItemIndex to pageGridState.firstVisibleItemScrollOffset
-                        } else {
-                            pageListState.firstVisibleItemIndex to pageListState.firstVisibleItemScrollOffset
-                        }
-                    }
-                }
+                val tab = tabs.getOrElse(page) { LibraryTab.SONGS }
+                val pageListState = listStates.getOrNull(page) ?: rememberLazyListState()
+                val pageGridState = gridStates.getOrNull(page) ?: rememberLazyGridState()
+                val isSettledPage = page == settledIndex
                 when (tab) {
                     LibraryTab.SONGS -> {
                         when {
@@ -2359,12 +2679,13 @@ fun LibraryPagerScreen(
                                     queueSongs = playQueue,
                                     contentPadding = PaddingValues(
                                         start = 16.dp,
-                                        end = if (useLetters) 30.dp else 16.dp,
+                                        end = if (allSongsUseLetters) 30.dp else 16.dp,
                                         top = 0.dp,
                                         bottom = if (dense) 2.dp else 4.dp
                                     ),
                                     onRemoveFromLibrary = removeSong,
-                                    reportCurrentVisibility = idx == liveIndex
+                                    reportCurrentVisibility = isSettledPage,
+                                    acceptScrollToCurrent = isSettledPage
                                 )
                             }
                         }
@@ -2390,7 +2711,8 @@ fun LibraryPagerScreen(
                                         playerState = playerState,
                                         scrollToCurrentSignal = vm.scrollToCurrentSignal,
                                         listState = pageListState,
-                                        reportCurrentVisibility = idx == liveIndex
+                                        reportCurrentVisibility = isSettledPage,
+                                        acceptScrollToCurrent = isSettledPage
                                     )
                                 }
                             }
@@ -2411,7 +2733,8 @@ fun LibraryPagerScreen(
                                 playerState = playerState,
                                 scrollToCurrentSignal = vm.scrollToCurrentSignal,
                                 listState = pageListState,
-                                reportCurrentVisibility = idx == liveIndex
+                                reportCurrentVisibility = isSettledPage,
+                                acceptScrollToCurrent = isSettledPage
                             )
                         }
                     }
@@ -2423,7 +2746,7 @@ fun LibraryPagerScreen(
                     )
 
                     // 浏览类视图：共享表头已接管搜索/排序/切换栏，这里只画内容（showHeader=false），
-                    // 网格状态用池化的那一份，外部「回到顶部」/ 自愈才能操作到它。
+                    // 网格状态固定归属当前页签，外部「回到顶部」直接操控它。
                     LibraryTab.ALBUMS -> AlbumsScreen(
                         vm = vm,
                         playerState = playerState,
@@ -2449,6 +2772,24 @@ fun LibraryPagerScreen(
                     else -> {}
                 }
             }
+
+            // 顶部 24dp 丝绒羽化尾裙：让列表顶部歌曲自然融入上方深墨天幕，无生硬截断感（纯绘制不拦截手势）
+            if (!inPlaylistDetail && headerDimOn) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .height(24.dp)
+                        .drawBehind {
+                            drawRect(
+                                brush = Brush.verticalGradient(
+                                    0.00f to curtainBase.copy(alpha = headerDim * 0.42f),
+                                    0.48f to curtainBase.copy(alpha = headerDim * 0.14f),
+                                    1.00f to Color.Transparent
+                                )
+                            )
+                        }
+                )
             }
 
             // 首次进入的滑动提示（浮在列表上，3.2 秒后自己消失；点一下也能立刻关）
@@ -2474,21 +2815,17 @@ fun LibraryPagerScreen(
                 }
             }
 
-            // 右侧快速滚动条（取代原来的「回到顶部」圆钮）。
-            //
-            // 滑块长度 = 可见比例，拖动即可快速跳转；按住时变粗变亮。
-            // 同样是**独立组件**：它每帧读滚动位置，放在主函数体里会让整页每帧重组。
-            val barOnGrid = liveTab == LibraryTab.SONGS && vm.viewMode == ViewMode.GRID
-            val barSlot = slotFor(pagerState.currentPage)
-            val barState = slotStatesNow[barSlot]
-            val barGridState = gridStatesNow[barSlot]
+            // 右侧字母索引 / 快速滚动条：直接绑定当前停稳页的永久状态实例。
+            val barOnGrid = settledTab == LibraryTab.SONGS && vm.viewMode == ViewMode.GRID
+            val barState = listStates.getOrNull(settledIndex)
+            val barGridState = gridStates.getOrNull(settledIndex)
             val railModifier = Modifier
                 .align(Alignment.CenterEnd)
                 .padding(
                     end = 2.dp,
                     bottom = com.sonance.player.ui.components.LocalBottomOverlayReserve.current
                 )
-            if (useLetters) {
+            if (useLetters && barState != null) {
                 LetterIndexBar(
                     sections = letterSections,
                     firstIndex = { barState.firstVisibleItemIndex },
@@ -2496,28 +2833,26 @@ fun LibraryPagerScreen(
                     onSeek = { index -> scope.launch { barState.scrollToItem(index) } },
                     modifier = railModifier
                 )
-            } else if (liveTab.isSongListTab) {
-                // 歌单 / 专辑 / 艺术家 / 文件夹是网格、没有歌曲滚动状态，不画快速滚动条（否则是条死轨）
+            } else if (settledTab.isSongListTab && (if (barOnGrid) barGridState != null else barState != null)) {
                 FastScrollBar(
                     itemCount = { if (barOnGrid) vm.albums.size else currentList.size },
                     visibleCount = {
-                        if (barOnGrid) barGridState.layoutInfo.visibleItemsInfo.size
-                        else barState.layoutInfo.visibleItemsInfo.size
+                        if (barOnGrid) barGridState?.layoutInfo?.visibleItemsInfo?.size ?: 0
+                        else barState?.layoutInfo?.visibleItemsInfo?.size ?: 0
                     },
                     firstIndex = {
-                        if (barOnGrid) barGridState.firstVisibleItemIndex
-                        else barState.firstVisibleItemIndex
+                        if (barOnGrid) barGridState?.firstVisibleItemIndex ?: 0
+                        else barState?.firstVisibleItemIndex ?: 0
                     },
                     hapticEnabled = vm.scrollHaptic,
                     onSeek = { index ->
                         scope.launch {
-                            if (barOnGrid) barGridState.scrollToItem(index)
-                            else barState.scrollToItem(index)
+                            if (barOnGrid) barGridState?.scrollToItem(index)
+                            else barState?.scrollToItem(index)
                         }
                     },
                     modifier = railModifier
                 )
-            }
             }
         }
     }
@@ -2659,24 +2994,52 @@ internal fun FastScrollBar(
             .width(20.dp)
             .onSizeChanged { trackPx = it.height.coerceAtLeast(1) }
             .pointerInput(total, ratio) {
-                detectVerticalDragGestures(
-                    onDragStart = { o ->
-                        dragging = true
-                        lastTickIndex = -1
-                        seekAt(o.y)
-                    },
-                    onDragEnd = {
-                        dragging = false
-                        lastTickIndex = -1
-                    },
-                    onDragCancel = {
-                        dragging = false
-                        lastTickIndex = -1
+                val slop = viewConfiguration.touchSlop
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    var dx = 0f
+                    var dy = 0f
+                    var mode = 0 // 0=未判定, 1=快滚条拖动
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) {
+                                if (mode == 0 && !change.isConsumed) {
+                                    seekAt(down.position.y)
+                                }
+                                break
+                            }
+                            val delta = change.positionChange()
+                            if (mode == 0) {
+                                dx += delta.x
+                                dy += delta.y
+                                val ax = kotlin.math.abs(dx)
+                                val ay = kotlin.math.abs(dy)
+                                if (ax > slop || ay > slop) {
+                                    if (ax > ay * 1.25f) {
+                                        // 明确横向滑动意图：彻底放行给外层 HorizontalPager 切页
+                                        break
+                                    } else {
+                                        mode = 1
+                                        dragging = true
+                                        lastTickIndex = -1
+                                        change.consume()
+                                        seekAt(change.position.y)
+                                    }
+                                }
+                            } else {
+                                change.consume()
+                                seekAt(change.position.y)
+                            }
+                        }
+                    } finally {
+                        if (mode == 1) {
+                            dragging = false
+                            lastTickIndex = -1
+                        }
                     }
-                ) { change, _ -> seekAt(change.position.y) }
-            }
-            .pointerInput(total, ratio) {
-                detectTapGestures { o -> seekAt(o.y) }
+                }
             },
         // ⚠️ 必须 TopEnd，不能 CenterEnd。
         //
@@ -2847,18 +3210,49 @@ internal fun LetterIndexBar(
             .graphicsLayer { alpha = railAlpha }
             .onSizeChanged { trackPx = it.height.coerceAtLeast(1) }
             .pointerInput(sections, trackPx) {
-                detectVerticalDragGestures(
-                    onDragStart = { o ->
-                        pressed = true
-                        lastPicked = null
-                        seekAt(o.y)
-                    },
-                    onDragEnd = { pressed = false },
-                    onDragCancel = { pressed = false }
-                ) { change, _ -> seekAt(change.position.y) }
-            }
-            .pointerInput(sections, trackPx) {
-                detectTapGestures { o -> seekAt(o.y) }
+                val slop = viewConfiguration.touchSlop
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    var dx = 0f
+                    var dy = 0f
+                    var mode = 0 // 0=未判定, 1=A-Z 索引拖动
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) {
+                                if (mode == 0 && !change.isConsumed) {
+                                    seekAt(down.position.y)
+                                }
+                                break
+                            }
+                            val delta = change.positionChange()
+                            if (mode == 0) {
+                                dx += delta.x
+                                dy += delta.y
+                                val ax = kotlin.math.abs(dx)
+                                val ay = kotlin.math.abs(dy)
+                                if (ax > slop || ay > slop) {
+                                    if (ax > ay * 1.25f) {
+                                        // 保留 42dp 宽大好按热区的同时，遇到明显横向左滑立即放行给 HorizontalPager
+                                        break
+                                    } else {
+                                        mode = 1
+                                        pressed = true
+                                        lastPicked = null
+                                        change.consume()
+                                        seekAt(change.position.y)
+                                    }
+                                }
+                            } else {
+                                change.consume()
+                                seekAt(change.position.y)
+                            }
+                        }
+                    } finally {
+                        if (mode == 1) pressed = false
+                    }
+                }
             }
     ) {
         val highlightedChar = if (showIndicator && picked != null) picked else active
@@ -3038,9 +3432,13 @@ internal fun LibrarySegmented(
     selected: Int,
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
-    pagePositionProvider: (() -> Float)? = null
+    pagePositionProvider: (() -> Float)? = null,
+    selectedProvider: (() -> Int)? = null
 ) {
     val skin = LocalSkin.current
+    val activeSelected by remember(selectedProvider, selected) {
+        derivedStateOf { selectedProvider?.invoke() ?: selected }
+    }
     // 四个 chip（含「歌单」）时收窄内边距：窄屏上表头左侧槽位只有 ~180dp，
     // 12dp 内边距会把最后一个 chip 挤出可视区
     val chipPadH = if (labels.size > 3) 9.dp else 12.dp
@@ -3137,7 +3535,7 @@ internal fun LibrarySegmented(
         verticalAlignment = Alignment.CenterVertically
     ) {
         labels.forEachIndexed { i, label ->
-            val on = i == selected
+            val on = i == activeSelected
             Box(
                 modifier = Modifier
                     .onPlaced { coords ->
@@ -3159,7 +3557,8 @@ internal fun LibrarySegmented(
                     style = MaterialTheme.typography.labelMedium.let { st ->
                         if (skin.inkTheme) st.copy(fontFamily = androidx.compose.ui.text.font.FontFamily.Serif) else st
                     },
-                    fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
+                    // 恒定字重：滑过中线只切字色、绝不改变文字像素宽度，消除顶栏胶囊中线重排抖动
+                    fontWeight = FontWeight.Medium,
                     color = if (on) skin.accent else skin.textDim,
                     maxLines = 1
                 )

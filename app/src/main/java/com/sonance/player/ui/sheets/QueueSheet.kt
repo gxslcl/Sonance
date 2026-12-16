@@ -112,9 +112,7 @@ fun QueueSheet(
                 }
             } else {
                 val listState = rememberLazyListState()
-                LaunchedEffect(listState) {
-                    snapshotFlow { listState.isScrollInProgress }.collect { ArtworkLoader.paused = it }
-                }
+                com.sonance.player.ui.components.TrackArtworkScrollPause(listState) { listState.isScrollInProgress }
 
                 // 打开队列时直接定位到正在播放的那一首。
                 //

@@ -53,6 +53,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
@@ -127,6 +129,33 @@ val LocalDenseLayout = androidx.compose.runtime.staticCompositionLocalOf { false
  * 封面
  * ============================================================ */
 
+/**
+ * 将滚动容器（列表 / 网格 / 分页器）的滑动状态安全绑定到 [ArtworkLoader] 的引用计数闸门：
+ * 滑动开始 +1，停稳或组件销毁自动 -1，杜绝多容器互相踩踏清空并发保护。
+ */
+@Composable
+fun TrackArtworkScrollPause(key: Any, isScrolling: () -> Boolean) {
+    val reading by rememberUpdatedState(isScrolling)
+    LaunchedEffect(key) {
+        var held = false
+        try {
+            snapshotFlow { reading() }
+                .distinctUntilChanged()
+                .collect { active ->
+                    if (active && !held) {
+                        ArtworkLoader.beginScrollPause()
+                        held = true
+                    } else if (!active && held) {
+                        ArtworkLoader.endScrollPause()
+                        held = false
+                    }
+                }
+        } finally {
+            if (held) ArtworkLoader.endScrollPause()
+        }
+    }
+}
+
 @Composable
 fun CoverArt(
     albumId: Long,
@@ -173,53 +202,59 @@ fun CoverArt(
         mutableStateOf(ArtworkLoader.peekSelected(albumId, sizePx, sourceUri, songId))
     }
 
-    // 这里**故意不把 ArtworkLoader.paused 放进 key**：放进去的话，滚动开始和结束
-    // 各会重启一次本 effect，可见的几十行同时重新发起加载 —— 那正是
-    // "停下来还要等 0.5~1 秒"的成因。滚动中要不要降并发由 ArtworkLoader 内部决定
-    // （见 withDecodeGate），界面这边只管发起。
-    LaunchedEffect(albumId, sizePx, sourceUri, songId, coverKey, coverRevision, selectedRevision, resetVersion) {
-        val legacyPinned = songId > 0L && !prefs.pinnedCoverUrl(songId).isNullOrBlank()
-        val checkSelected = selected == null &&
-            ArtworkLoader.mayHaveSelected(songId, legacyPinned) &&
-            (legacyPinned || com.sonance.player.data.CoverCache.hasAnySelectedCovers(context))
-        if (checkSelected) {
-            val chosen = ArtworkLoader.loadSelected(context, albumId, sizePx, sourceUri, songId, coverKey, legacyPinned)
-            if (chosen != null) {
-                selected = chosen
+    // 内存精准命中且无需探测手选封面 / 写冷启动快照时，完全跳过 LaunchedEffect（0 协程启动、0 调度开销）。
+    val legacyPinned = remember(songId, selectedRevision) {
+        songId > 0L && !prefs.pinnedCoverUrl(songId).isNullOrBlank()
+    }
+    val needSelectedCheck = selected == null &&
+        ArtworkLoader.mayHaveSelected(songId, legacyPinned) &&
+        (legacyPinned || com.sonance.player.data.CoverCache.hasAnySelectedCovers(context))
+    val needsAsyncLoad = needSelectedCheck ||
+        (selected != null && sizePx >= 512) ||
+        (selected == null && exactCached != null && (bitmap !== exactCached || sizePx >= 512)) ||
+        (selected == null && exactCached == null && (albumId > 0 || sourceUri != null || coverKey != null))
+
+    if (needsAsyncLoad) {
+        LaunchedEffect(albumId, sizePx, sourceUri, songId, coverKey, coverRevision, selectedRevision, resetVersion) {
+            if (needSelectedCheck) {
+                val chosen = ArtworkLoader.loadSelected(context, albumId, sizePx, sourceUri, songId, coverKey, legacyPinned)
+                if (chosen != null) {
+                    selected = chosen
+                    if (sizePx >= 512) {
+                        LaunchCoverSnapshot.saveCoverDebounced(context, songId, chosen)
+                    }
+                    return@LaunchedEffect
+                }
+            }
+            if (selected != null) {
                 if (sizePx >= 512) {
-                    LaunchCoverSnapshot.saveCoverDebounced(context, songId, chosen)
+                    LaunchCoverSnapshot.saveCoverDebounced(context, songId, selected!!)
                 }
                 return@LaunchedEffect
             }
-        }
-        if (selected != null) {
-            if (sizePx >= 512) {
-                LaunchCoverSnapshot.saveCoverDebounced(context, songId, selected!!)
+            // 精准尺寸内存缓存已命中：直接同步给 bitmap 并复用，0 信号量 / 0 磁盘 stat！
+            if (exactCached != null) {
+                if (bitmap !== exactCached) bitmap = exactCached
+                if (sizePx >= 512) {
+                    LaunchCoverSnapshot.saveCoverDebounced(context, songId, exactCached)
+                }
+                return@LaunchedEffect
             }
-            return@LaunchedEffect
-        }
-        // 精准尺寸内存缓存已命中：直接同步给 bitmap 并复用，0 协程 / 0 信号量 / 0 磁盘 stat！
-        if (exactCached != null) {
-            if (bitmap !== exactCached) bitmap = exactCached
-            if (sizePx >= 512) {
-                LaunchCoverSnapshot.saveCoverDebounced(context, songId, exactCached)
+            // 缓存命中：同步取，不走协程
+            ArtworkLoader.peek(albumId, sizePx, sourceUri, coverKey)?.let {
+                bitmap = it
+                if (sizePx >= 512) {
+                    LaunchCoverSnapshot.saveCoverDebounced(context, songId, it)
+                }
+                return@LaunchedEffect
             }
-            return@LaunchedEffect
-        }
-        // 缓存命中：同步取，不走协程
-        ArtworkLoader.peek(albumId, sizePx, sourceUri, coverKey)?.let {
-            bitmap = it
-            if (sizePx >= 512) {
-                LaunchCoverSnapshot.saveCoverDebounced(context, songId, it)
-            }
-            return@LaunchedEffect
-        }
-        if (albumId <= 0 && sourceUri == null && coverKey == null) return@LaunchedEffect
-        val loaded = ArtworkLoader.load(context, albumId, sizePx, sourceUri, coverKey)
-        if (loaded != null) {
-            bitmap = loaded
-            if (sizePx >= 512) {
-                LaunchCoverSnapshot.saveCoverDebounced(context, songId, loaded)
+            if (albumId <= 0 && sourceUri == null && coverKey == null) return@LaunchedEffect
+            val loaded = ArtworkLoader.load(context, albumId, sizePx, sourceUri, coverKey)
+            if (loaded != null) {
+                bitmap = loaded
+                if (sizePx >= 512) {
+                    LaunchCoverSnapshot.saveCoverDebounced(context, songId, loaded)
+                }
             }
         }
     }
