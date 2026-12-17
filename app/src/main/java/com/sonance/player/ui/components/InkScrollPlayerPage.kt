@@ -2130,9 +2130,10 @@ private fun InkPlaybackControls(
                     paletteProvider = playButtonPaletteProvider
                 )
             } else {
+                val inkBtnSize = 58.dp * prefs.playBtnSize.scale
                 Box(
                     modifier = Modifier
-                        .size(58.dp)
+                        .size(inkBtnSize)
                         .shadow(
                             elevation = 10.dp,
                             shape = CircleShape,

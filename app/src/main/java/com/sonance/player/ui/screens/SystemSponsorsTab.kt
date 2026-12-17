@@ -450,6 +450,30 @@ private fun SystemBrandAboutAccordion(
                     onClick = onManualSyncSponsors
                 )
 
+                val crashFile = remember(context) {
+                    java.io.File(context.filesDir, com.sonance.player.SonanceApplication.LAST_CRASH_FILE)
+                }
+                if (crashFile.exists() && crashFile.length() > 0L) {
+                    AboutDrawerRow(
+                        icon = SonanceIcons.Info,
+                        iconTint = Color(0xFFE05555),
+                        iconBg = Color(0xFFE05555).copy(alpha = 0.12f),
+                        title = "复制最近崩溃日志",
+                        subtitle = "用于反馈闪退问题，一键复制报错堆栈",
+                        trailing = "复制",
+                        onClick = {
+                            runCatching {
+                                val text = crashFile.readText(Charsets.UTF_8)
+                                val cm = context.getSystemService(android.content.ClipboardManager::class.java)
+                                cm?.setPrimaryClip(android.content.ClipData.newPlainText("sonance_crash", text))
+                                Toast.makeText(context, "已复制最近崩溃日志到剪贴板", Toast.LENGTH_SHORT).show()
+                            }.onFailure {
+                                Toast.makeText(context, "读取崩溃日志失败", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    )
+                }
+
                 // 底部提示 + 保留连点 10 次署名解锁隐藏工具彩蛋
                 Box(
                     Modifier

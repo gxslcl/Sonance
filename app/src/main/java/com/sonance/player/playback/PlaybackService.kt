@@ -29,10 +29,12 @@ import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.util.UnstableApi
 import com.sonance.player.desktoplyrics.ExternalLyricBridge
+import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultRenderersFactory
@@ -123,6 +125,11 @@ class PlaybackService : MediaLibraryService() {
     private var pendingBtRecovery: Runnable? = null
     private var pendingBtPause: Runnable? = null
     private var pendingServiceResolveJob: Job? = null
+    private var streamRefreshJob: Job? = null
+    private var streamRefreshMediaId: String? = null
+    private var streamRefreshAttempts: Int = 0
+    @Volatile
+    private var refreshingStreamMediaId: String? = null
     private var lastBtRebuildElapsedMs: Long = 0L
 
     @Volatile
@@ -215,7 +222,6 @@ class PlaybackService : MediaLibraryService() {
         //    audioProcessorChain（导致均衡器、音效、卡拉OK 和频谱全失效）。关闭后 SonanceAudioProcessor 已
         //    通过 PcmCodec 原生解码 16/24/32/Float 并在内部全程 32/64 位处理。
         val defaultAudioSink = DefaultAudioSink.Builder(this)
-            .setAudioOffloadSupportProvider(DefaultAudioOffloadSupportProvider(this))
             .setEnableFloatOutput(false)
             .setAudioProcessors(arrayOf<AudioProcessor>(audioProcessor))
             .build()
@@ -397,6 +403,9 @@ class PlaybackService : MediaLibraryService() {
             onExplicitPause = {
                 transitions?.cancelGapIfPending()
                 focusManager?.onExplicitPauseOrStop()
+            },
+            onBeforeIdleResume = {
+                resolveCurrentOnlineStreamInServiceIfNeeded(player, player.currentMediaItem)
             }
         )
         sessionPlayer = wrappedPlayer
@@ -545,7 +554,7 @@ class PlaybackService : MediaLibraryService() {
                 val to = ((safePage + 1) * safeSize).coerceAtMost(count)
                 val builder = ImmutableList.builder<MediaItem>()
                 for (i in from until to) {
-                    builder.add(player.getMediaItemAt(i))
+                    runCatching { player.getMediaItemAt(i) }.getOrNull()?.let { builder.add(it) }
                 }
                 return Futures.immediateFuture(LibraryResult.ofItemList(builder.build(), params))
             }
@@ -557,31 +566,45 @@ class PlaybackService : MediaLibraryService() {
                 val player = mediaSession.player
                 val count = player.mediaItemCount
                 if (count > 0) {
-                    val items = (0 until count).map { player.getMediaItemAt(it) }
-                    val idx = player.currentMediaItemIndex.coerceIn(0, (items.size - 1).coerceAtLeast(0))
-                    val pos = player.currentPosition.coerceAtLeast(0L)
-                    return Futures.immediateFuture(
-                        MediaSession.MediaItemsWithStartPosition(items, idx, pos)
-                    )
+                    val items = (0 until count).mapNotNull { runCatching { player.getMediaItemAt(it) }.getOrNull() }
+                    if (items.isNotEmpty()) {
+                        val idx = player.currentMediaItemIndex.coerceIn(0, items.lastIndex)
+                        val pos = player.currentPosition.coerceAtLeast(0L)
+                        return Futures.immediateFuture(
+                            MediaSession.MediaItemsWithStartPosition(items, idx, pos)
+                        )
+                    }
                 }
                 val future = SettableFuture.create<MediaSession.MediaItemsWithStartPosition>()
                 lyricScope.launch {
-                    val restored = runCatching { loadSavedQueueFromDisk() }.getOrNull()
-                    if (restored == null || restored.songs.isEmpty()) {
-                        future.set(MediaSession.MediaItemsWithStartPosition(emptyList(), 0, 0L))
-                        return@launch
-                    }
-                    val preparedSongs = resolveTargetTrackIfNeeded(restored.songs, restored.index)
-                    val items = with(PlayerController) {
-                        preparedSongs.map { it.toMediaItem(applicationContext) }
-                    }
-                    future.set(
-                        MediaSession.MediaItemsWithStartPosition(
-                            items,
-                            restored.index.coerceIn(0, items.lastIndex),
-                            restored.positionMs.coerceAtLeast(0L)
+                    try {
+                        val restored = runCatching { loadSavedQueueFromDisk() }.getOrNull()
+                        if (restored == null || restored.songs.isEmpty()) {
+                            future.set(MediaSession.MediaItemsWithStartPosition(emptyList(), 0, 0L))
+                            return@launch
+                        }
+                        val preparedSongs = resolveTargetTrackIfNeeded(restored.songs, restored.index)
+                        val items = with(PlayerController) {
+                            preparedSongs.map { it.toMediaItem(applicationContext) }
+                        }
+                        if (items.isEmpty()) {
+                            future.set(MediaSession.MediaItemsWithStartPosition(emptyList(), 0, 0L))
+                            return@launch
+                        }
+                        future.set(
+                            MediaSession.MediaItemsWithStartPosition(
+                                items,
+                                restored.index.coerceIn(0, items.lastIndex),
+                                restored.positionMs.coerceAtLeast(0L)
+                            )
                         )
-                    )
+                    } catch (e: CancellationException) {
+                        future.set(MediaSession.MediaItemsWithStartPosition(emptyList(), 0, 0L))
+                        throw e
+                    } catch (t: Throwable) {
+                        android.util.Log.w("Sonance", "onPlaybackResumption 异常回退空队列: ${t.message}")
+                        future.set(MediaSession.MediaItemsWithStartPosition(emptyList(), 0, 0L))
+                    }
                 }
                 return future
             }
@@ -598,6 +621,7 @@ class PlaybackService : MediaLibraryService() {
         val am = getSystemService(AudioManager::class.java) ?: return
         var lastRoute = OutputAudioRouter.detectCurrentRoute(this)
         var lastBtIds = bluetoothMediaDeviceIds(am)
+        var lastBtSignatures = bluetoothMediaDeviceSignatures(am)
         isBluetoothAudioConnected = lastRoute == AudioOutputRoute.BLUETOOTH || lastBtIds.isNotEmpty()
 
         val scheduleRebuild = { autoPlayOnReady: Boolean ->
@@ -625,9 +649,14 @@ class PlaybackService : MediaLibraryService() {
                         player.isCurrentMediaItemSeekable &&
                         transitions?.isSwitchFadingNow() != true
                     ) {
-                        // 仅在活跃播放（且处于 READY）时原地刷新 AudioSink；暂停或缓冲态绝不 seek 抖动状态
-                        player.seekTo(player.currentPosition.coerceAtLeast(0L))
-                        lastBtRebuildElapsedMs = SystemClock.elapsedRealtime()
+                        // 仅在真正切入蓝牙通道且处于 READY 活跃播放时刷新一次 AudioSink；
+                        // 在线流未本地缓存时不做原地 seekTo，避免触发 Range 重连回跳或断流
+                        val curScheme = player.currentMediaItem?.localConfiguration?.uri?.scheme?.lowercase()
+                        val isRemoteHttp = curScheme == "http" || curScheme == "https"
+                        if (!isRemoteHttp || isOnlineStreamCached(player.currentMediaItem)) {
+                            player.seekTo(player.currentPosition.coerceAtLeast(0L))
+                            lastBtRebuildElapsedMs = SystemClock.elapsedRealtime()
+                        }
                     }
                 }
             }
@@ -641,15 +670,17 @@ class PlaybackService : MediaLibraryService() {
                 if (!relevant) return
                 val newRoute = OutputAudioRouter.detectCurrentRoute(this@PlaybackService)
                 val newBtIds = bluetoothMediaDeviceIds(am)
-                val btAppeared = newBtIds.any { it !in lastBtIds }
+                val newBtSignatures = bluetoothMediaDeviceSignatures(am)
+                val newPhysicalBtAppeared = newBtSignatures.any { it !in lastBtSignatures }
                 val enteredFromNonBt = newRoute == AudioOutputRoute.BLUETOOTH && lastRoute != AudioOutputRoute.BLUETOOTH
                 val now = SystemClock.elapsedRealtime()
                 val btSwitchedInCooling = newRoute == AudioOutputRoute.BLUETOOTH &&
-                    btAppeared &&
-                    (now - lastBtRebuildElapsedMs >= 2_000L) &&
+                    newPhysicalBtAppeared &&
+                    (now - lastBtRebuildElapsedMs >= BT_REBUILD_COOLDOWN_MS) &&
                     (player.isPlaying || Prefs(this@PlaybackService).bluetoothAutoPlay)
                 lastRoute = newRoute
                 lastBtIds = newBtIds
+                lastBtSignatures = newBtSignatures
                 val btConnectedNow = newRoute == AudioOutputRoute.BLUETOOTH || newBtIds.isNotEmpty()
                 val btStateChanged = btConnectedNow != isBluetoothAudioConnected
                 isBluetoothAudioConnected = btConnectedNow
@@ -673,10 +704,12 @@ class PlaybackService : MediaLibraryService() {
                 if (!relevant) return
                 val newRoute = OutputAudioRouter.detectCurrentRoute(this@PlaybackService)
                 val newBtIds = bluetoothMediaDeviceIds(am)
+                val newBtSignatures = bluetoothMediaDeviceSignatures(am)
                 val hadBt = removedDevices.any { isBluetoothMediaOutput(it) }
                 val leftAllBt = hadBt && newRoute != AudioOutputRoute.BLUETOOTH && newBtIds.isEmpty()
                 lastRoute = newRoute
                 lastBtIds = newBtIds
+                lastBtSignatures = newBtSignatures
                 val btConnectedNow = newRoute == AudioOutputRoute.BLUETOOTH || newBtIds.isNotEmpty()
                 val btStateChanged = btConnectedNow != isBluetoothAudioConnected
                 isBluetoothAudioConnected = btConnectedNow
@@ -712,13 +745,6 @@ class PlaybackService : MediaLibraryService() {
                         pendingBtPause = pauseTask
                         mainHandler.postDelayed(pauseTask, 350L)
                     }
-                } else if (hadBt &&
-                    newRoute == AudioOutputRoute.BLUETOOTH &&
-                    newBtIds.isNotEmpty() &&
-                    player.isPlaying &&
-                    (SystemClock.elapsedRealtime() - lastBtRebuildElapsedMs >= 2_000L)
-                ) {
-                    scheduleRebuild(false)
                 }
             }
         }
@@ -732,6 +758,16 @@ class PlaybackService : MediaLibraryService() {
         am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
             .filter(::isBluetoothMediaOutput)
             .map { it.id }
+            .toSet()
+
+    private fun bluetoothMediaDeviceSignatures(am: AudioManager): Set<String> =
+        am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+            .filter(::isBluetoothMediaOutput)
+            .map { dev ->
+                val addr = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) dev.address.orEmpty() else ""
+                val name = dev.productName?.toString().orEmpty().trim()
+                if (addr.isNotBlank() && addr != "02:00:00:00:00:00") addr else name.ifBlank { "id:${dev.id}" }
+            }
             .toSet()
 
     private fun isBluetoothMediaOutput(info: AudioDeviceInfo): Boolean =
@@ -772,7 +808,10 @@ class PlaybackService : MediaLibraryService() {
      * - **超时放宽**：在线流要过 CDN，8 秒对某些节点不够；本地文件不受影响
      *   （本地走的是 `DefaultDataSource` 的 file/content 分支，根本不看这两个值）。
      */
-    private fun onlineDataSource(): DefaultDataSource.Factory {
+    private fun isOnlineStreamCached(item: MediaItem?): Boolean =
+        OnlineStreamCache.hasCachedBytes(item?.localConfiguration?.customCacheKey)
+
+    private fun onlineDataSource(): DataSource.Factory {
         val http = DefaultHttpDataSource.Factory()
             .setAllowCrossProtocolRedirects(true)
             .setUserAgent(ONLINE_UA)
@@ -783,7 +822,11 @@ class PlaybackService : MediaLibraryService() {
             // 交给 HttpURLConnection 默认协商 gzip 更稳。
             .setDefaultRequestProperties(mapOf("Accept" to "*/*"))
 
-        return DefaultDataSource.Factory(this, http)
+        return OnlineStreamCache.wrapDataSourceFactory(
+            context = this,
+            directFactory = DefaultDataSource.Factory(this, http),
+            httpFactory = http
+        )
     }
 
     companion object {
@@ -830,6 +873,15 @@ class PlaybackService : MediaLibraryService() {
         internal fun switchTrackWithFade(index: Int, fadeMs: Long): Boolean =
             liveService?.switchTrackWithFade(index, fadeMs) ?: false
 
+        internal fun switchCommandWithFade(command: String, fadeMs: Long): Boolean =
+            liveService?.switchCommandWithFade(command, fadeMs) ?: false
+
+        internal fun runWithSwitchFade(fadeMs: Long, onCommit: () -> Unit): Boolean =
+            liveService?.runWithSwitchFade(fadeMs, onCommit) ?: false
+
+        internal fun manualSwitchFadeMs(): Long =
+            liveService?.transitions?.manualSwitchFadeMs() ?: 0L
+
         internal fun cancelSwitchFade(): Boolean =
             liveService?.cancelSwitchFade() ?: false
 
@@ -848,6 +900,37 @@ class PlaybackService : MediaLibraryService() {
         }
 
         internal const val HEADSET_CLICK_WINDOW_MS = 520L
+        private const val BT_REBUILD_COOLDOWN_MS = 8_000L
+        private const val MAX_STREAM_REFRESH_ATTEMPTS = 2
+
+        @Volatile
+        internal var onOnlineStreamRecoveryFailed: ((mediaId: String, reason: String?) -> Unit)? = null
+
+        internal fun isRefreshingOnlineStream(mediaId: String?): Boolean {
+            val active = liveService?.refreshingStreamMediaId ?: return false
+            return !mediaId.isNullOrBlank() && active == mediaId
+        }
+
+        internal fun isRecoverableStreamError(errorCode: Int): Boolean = when (errorCode) {
+            PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS,
+            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
+            PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
+            PlaybackException.ERROR_CODE_IO_INVALID_HTTP_CONTENT_TYPE,
+            PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE,
+            PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
+            PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED -> true
+            else -> false
+        }
+
+        internal fun shouldEvictCacheOnError(errorCode: Int): Boolean = when (errorCode) {
+            PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS,
+            PlaybackException.ERROR_CODE_IO_INVALID_HTTP_CONTENT_TYPE,
+            PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE,
+            PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
+            PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED -> true
+            else -> false
+        }
 
         internal fun handleHardwareMediaKey(keyEvent: KeyEvent): Boolean =
             liveService?.handleHardwareMediaKeyInternal(keyEvent) == true
@@ -1421,6 +1504,9 @@ class PlaybackService : MediaLibraryService() {
             syncShakeListener()
             val p = mediaSession?.player ?: return
             if (isPlaying) {
+                if (p.playbackState == Player.STATE_READY) {
+                    streamRefreshAttempts = 0
+                }
                 tickLive()
                 scheduleNextPlaybackTick(p)
             } else {
@@ -1435,6 +1521,13 @@ class PlaybackService : MediaLibraryService() {
             mainHandler.postDelayed(persistSnapshotRunnable, 350L)
             pendingServiceResolveJob?.cancel()
             pendingServiceResolveJob = null
+            if (mediaItem?.mediaId != streamRefreshMediaId) {
+                streamRefreshJob?.cancel()
+                streamRefreshJob = null
+                streamRefreshMediaId = mediaItem?.mediaId
+                streamRefreshAttempts = 0
+                refreshingStreamMediaId = null
+            }
             resolveCurrentOnlineStreamInServiceIfNeeded(p, mediaItem)
             widgetLyricLines = emptyList()
             lastPushedWidgetTickSig = null
@@ -1442,6 +1535,11 @@ class PlaybackService : MediaLibraryService() {
             if (p.isPlaying || p.playWhenReady) {
                 scheduleNextPlaybackTick(p)
             }
+        }
+
+        override fun onPlayerError(error: PlaybackException) {
+            val p = exoPlayer ?: return
+            tryRecoverExpiredOnlineStream(p, error)
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
@@ -1492,19 +1590,13 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
-    private fun shouldEnableAudioOffload(player: ExoPlayer): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return false
-        // 前台亮屏交互期间不切入硬件 Offload：避免用户在「原声 ↔ 各音效 / A-B 对比」间切换时
-        // 触发 AudioTrack 重建导致明显断音/卡顿；仅在熄屏或后台纯播放时开启硬件 Offload 省电。
-        if (SonanceWidgets.appInForeground && isScreenInteractive) return false
-        if (EqBus.enabled) return false
-        if (SoundFxBus.enabled && !SoundFxBus.bypass) return false
-        if (KaraokeBus.enabled) return false
-        if (UsbExclusive.isActive()) return false
-        if (PcmBus.hasConsumers) return false
-        val params = player.playbackParameters
-        return params.speed == 1f && params.pitch == 1f
-    }
+    /**
+     * 禁用动态硬件 AudioOffload 切换：
+     * Media3 1.5.0 在国产 ROM（澎湃 / ColorOS / OriginOS）上中途热切 AUDIO_OFFLOAD_MODE_ENABLED，
+     * 会引起硬件 DSP 2~8s 缓冲时钟回退（进度条反复往回拨几秒、突然静音抽风），且部分机型在单曲循环
+     * 结束发 setOffloadEndOfStream() 后 DSP 不复位导致第二遍静音。保持统一 PCM 软件链路可彻底杜绝。
+     */
+    private fun shouldEnableAudioOffload(player: ExoPlayer): Boolean = false
 
     private fun syncAudioOffloadPolicy(player: ExoPlayer) {
         val wantOffload = shouldEnableAudioOffload(player)
@@ -2184,26 +2276,40 @@ class PlaybackService : MediaLibraryService() {
     private fun resolveCurrentOnlineStreamInServiceIfNeeded(player: Player, item: MediaItem?) {
         val current = item ?: return
         val curUri = current.localConfiguration?.uri?.toString()
-        if (!PlayerController.isUnresolvedStreamUri(curUri)) return
         val extras = current.mediaMetadata.extras ?: return
         val source = extras.getString(PlayerController.EXTRA_SOURCE).orEmpty()
         val remoteId = extras.getString(PlayerController.EXTRA_REMOTE_ID).orEmpty()
         if (source.isBlank() || remoteId.isBlank()) return
+        val src = OnlineSources.byId(source) ?: return
+
+        val unresolved = PlayerController.isUnresolvedStreamUri(curUri)
+        val cacheKey = current.localConfiguration?.customCacheKey
+            ?: OnlineStreamCache.cacheKeyFor(source, remoteId)
+        val needsTicketRefresh = !unresolved &&
+            !src.hasFreshStream(remoteId) &&
+            !OnlineStreamCache.isFullyCached(cacheKey)
+        if (!unresolved && !needsTicketRefresh) {
+            // 即便沿用现有有效票据，也同步一次请求头表，确保重连/续传带上自定义 Header
+            OnlineStreamCache.registerHeaders(source, remoteId, src.streamHeaders(remoteId))
+            return
+        }
+
         val durationMs = extras.getLong(PlayerController.EXTRA_DURATION_MS, 0L)
         val expectedMediaId = current.mediaId
-        val src = OnlineSources.byId(source) ?: return
+        val resumePos = if (needsTicketRefresh) player.currentPosition.coerceAtLeast(0L) else 0L
 
         pendingServiceResolveJob?.cancel()
         pendingServiceResolveJob = lyricScope.launch {
             try {
                 // 若 ViewModel 在前台活跃，稍等其优先解析并记录缓存，避免重复发起网络取流
-                delay(120L)
+                if (unresolved) delay(120L)
                 val resolvedUrl = if (src.hasFreshStream(remoteId)) {
                     src.streamUrl(remoteId).takeIf { it.isNotBlank() }
                 } else {
                     runCatching { src.resolveStream(remoteId, durationMs) }.getOrNull()
                 } ?: return@launch
                 val parsedUri = runCatching { Uri.parse(resolvedUrl) }.getOrNull() ?: return@launch
+                OnlineStreamCache.registerHeaders(source, remoteId, src.streamHeaders(remoteId))
                 runOnMain {
                     val p = mediaSession?.player ?: return@runOnMain
                     val idx = p.currentMediaItemIndex
@@ -2211,12 +2317,18 @@ class PlaybackService : MediaLibraryService() {
                     val liveItem = p.getMediaItemAt(idx)
                     if (liveItem.mediaId != expectedMediaId) return@runOnMain
                     val latestUri = liveItem.localConfiguration?.uri?.toString()
-                    if (!PlayerController.isUnresolvedStreamUri(latestUri)) return@runOnMain
+                    if (latestUri == parsedUri.toString()) return@runOnMain
+                    if (unresolved && !PlayerController.isUnresolvedStreamUri(latestUri)) return@runOnMain
+                    val livePos = if (needsTicketRefresh) {
+                        maxOf(resumePos, p.currentPosition.coerceAtLeast(0L))
+                    } else 0L
                     val newExtras = Bundle(liveItem.mediaMetadata.extras ?: Bundle()).apply {
                         putString(PlayerController.EXTRA_URI, parsedUri.toString())
                     }
                     val newMeta = liveItem.mediaMetadata.buildUpon().setExtras(newExtras).build()
-                    val updated = liveItem.buildUpon().setUri(parsedUri).setMediaMetadata(newMeta).build()
+                    val updatedBuilder = liveItem.buildUpon().setUri(parsedUri).setMediaMetadata(newMeta)
+                    if (cacheKey != null) updatedBuilder.setCustomCacheKey(cacheKey)
+                    val updated = updatedBuilder.build()
                     runCatching {
                         PlayerController.replaceQueueItemSafely(
                             player = p,
@@ -2224,12 +2336,123 @@ class PlaybackService : MediaLibraryService() {
                             updated = updated,
                             isMediaController = false
                         )
+                        if (needsTicketRefresh && livePos > 0L) {
+                            p.seekTo(idx, livePos)
+                        }
                     }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
                 android.util.Log.w("Sonance", "服务端补全流地址异常: ${t.message}")
+            }
+        }
+    }
+
+    /**
+     * 在线流（洛雪 / 网易云）播放遇 403 / 410 / 断连 / 过期返回 HTML 等错误时，
+     * 自动作废旧缓存 → 重取新票据 → 原地 seek 回断点无感续播（每曲最多尝试 2 次）。
+     */
+    private fun tryRecoverExpiredOnlineStream(player: ExoPlayer, error: PlaybackException) {
+        if (!isRecoverableStreamError(error.errorCode)) return
+        val current = player.currentMediaItem ?: return
+        val extras = current.mediaMetadata.extras ?: return
+        val source = extras.getString(PlayerController.EXTRA_SOURCE).orEmpty()
+        val remoteId = extras.getString(PlayerController.EXTRA_REMOTE_ID).orEmpty()
+        if (source.isBlank() || remoteId.isBlank()) return
+        val src = OnlineSources.byId(source) ?: return
+
+        val expectedMediaId = current.mediaId
+        if (streamRefreshMediaId != expectedMediaId) {
+            streamRefreshMediaId = expectedMediaId
+            streamRefreshAttempts = 0
+        }
+        if (streamRefreshAttempts >= MAX_STREAM_REFRESH_ATTEMPTS) {
+            refreshingStreamMediaId = null
+            return
+        }
+        streamRefreshAttempts++
+        refreshingStreamMediaId = expectedMediaId
+
+        val resumePos = player.currentPosition.coerceAtLeast(0L)
+        val durationMs = extras.getLong(PlayerController.EXTRA_DURATION_MS, 0L)
+        val cacheKey = current.localConfiguration?.customCacheKey
+            ?: OnlineStreamCache.cacheKeyFor(source, remoteId)
+        val evictCache = shouldEvictCacheOnError(error.errorCode)
+        android.util.Log.i(
+            "Sonance",
+            "检测到在线流异常(code=${error.errorCodeName})，尝试第 $streamRefreshAttempts 次换票续播: $source:$remoteId @ ${resumePos}ms"
+        )
+
+        streamRefreshJob?.cancel()
+        streamRefreshJob = lyricScope.launch {
+            try {
+                src.invalidateStream(remoteId)
+                if (evictCache) {
+                    OnlineStreamCache.evict(source, remoteId)
+                }
+                val freshUrl = runCatching { src.resolveStream(remoteId, durationMs) }
+                    .getOrNull()
+                    ?.takeIf { it.isNotBlank() }
+                val parsedUri = freshUrl?.let { runCatching { Uri.parse(it) }.getOrNull() }
+                if (parsedUri == null) {
+                    val reason = src.lastStreamError(remoteId)
+                    runOnMain {
+                        if (refreshingStreamMediaId == expectedMediaId) {
+                            refreshingStreamMediaId = null
+                        }
+                        onOnlineStreamRecoveryFailed?.invoke(expectedMediaId, reason)
+                    }
+                    return@launch
+                }
+
+                OnlineStreamCache.registerHeaders(source, remoteId, src.streamHeaders(remoteId))
+                runOnMain {
+                    val p = exoPlayer ?: return@runOnMain
+                    val idx = p.currentMediaItemIndex
+                    if (idx !in 0 until p.mediaItemCount) {
+                        if (refreshingStreamMediaId == expectedMediaId) refreshingStreamMediaId = null
+                        return@runOnMain
+                    }
+                    val liveItem = p.getMediaItemAt(idx)
+                    if (liveItem.mediaId != expectedMediaId) {
+                        if (refreshingStreamMediaId == expectedMediaId) refreshingStreamMediaId = null
+                        return@runOnMain
+                    }
+                    val newExtras = Bundle(liveItem.mediaMetadata.extras ?: Bundle()).apply {
+                        putString(PlayerController.EXTRA_URI, parsedUri.toString())
+                    }
+                    val newMeta = liveItem.mediaMetadata.buildUpon().setExtras(newExtras).build()
+                    val updatedBuilder = liveItem.buildUpon().setUri(parsedUri).setMediaMetadata(newMeta)
+                    if (cacheKey != null) updatedBuilder.setCustomCacheKey(cacheKey)
+                    val updated = updatedBuilder.build()
+                    runCatching {
+                        PlayerController.replaceQueueItemSafely(
+                            player = p,
+                            index = idx,
+                            updated = updated,
+                            isMediaController = false
+                        )
+                        if (resumePos > 0L) {
+                            p.seekTo(idx, resumePos)
+                        }
+                        p.prepare()
+                        p.play()
+                    }.onFailure { t ->
+                        android.util.Log.w("Sonance", "换票后恢复播放失败: ${t.message}")
+                    }
+                    if (refreshingStreamMediaId == expectedMediaId) {
+                        refreshingStreamMediaId = null
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                android.util.Log.w("Sonance", "在线流换票续播异常: ${t.message}")
+                runOnMain {
+                    if (refreshingStreamMediaId == expectedMediaId) refreshingStreamMediaId = null
+                    onOnlineStreamRecoveryFailed?.invoke(expectedMediaId, null)
+                }
             }
         }
     }
@@ -2407,6 +2630,26 @@ class PlaybackService : MediaLibraryService() {
         return true
     }
 
+    internal fun switchCommandWithFade(command: String, fadeMs: Long): Boolean {
+        if (Looper.myLooper() != Looper.getMainLooper()) return false
+        val player = playerOrNull() ?: return false
+        val fx = transitions ?: return false
+        if (player.mediaItemCount <= 0) return false
+        fx.beginSwitchFade(fadeMs) {
+            if (player.mediaItemCount > 0) {
+                PlaybackCommands.execute(player, command)
+            }
+        }
+        return true
+    }
+
+    internal fun runWithSwitchFade(fadeMs: Long, onCommit: () -> Unit): Boolean {
+        if (Looper.myLooper() != Looper.getMainLooper()) return false
+        val fx = transitions ?: return false
+        fx.beginSwitchFade(fadeMs, onCommit)
+        return true
+    }
+
     internal fun cancelSwitchFade(): Boolean {
         val fx = transitions ?: return false
         runOnMain { fx.cancelSwitchFade(restoreVolume = true) }
@@ -2479,6 +2722,9 @@ class PlaybackService : MediaLibraryService() {
     override fun onDestroy() {
         pendingOnlineLyricJob?.cancel()
         pendingOnlineLyricJob = null
+        streamRefreshJob?.cancel()
+        streamRefreshJob = null
+        refreshingStreamMediaId = null
         lyricScope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
         shakeController?.release()
         shakeController = null

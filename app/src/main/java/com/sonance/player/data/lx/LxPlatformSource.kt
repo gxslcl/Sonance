@@ -62,6 +62,15 @@ class LxPlatformSource(
         runtime.hasFreshStream(platform.id, remoteId) ||
             neteaseFallbackIds[remoteId]?.let { NeteaseSource.hasFreshStream(it) } == true
 
+    override fun invalidateStream(remoteId: String) {
+        runtime.invalidateTrack(platform.id, remoteId)
+        lastRepoErrors.remove(remoteId)
+        neteaseFallbackIds.remove(remoteId)?.let { NeteaseSource.invalidateStream(it) }
+    }
+
+    override fun streamHeaders(remoteId: String): Map<String, String> =
+        runtime.cachedStreamHeaders(platform.id, remoteId)
+
     override suspend fun resolveStream(remoteId: String): String? =
         resolveStream(remoteId, expectedDurationMs = 0L)
 

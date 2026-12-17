@@ -30,13 +30,15 @@ import androidx.media3.common.util.UnstableApi
 internal class SonanceSessionPlayer(
     delegate: Player,
     private val isGapHolding: () -> Boolean,
-    private val onExplicitPause: () -> Unit
+    private val onExplicitPause: () -> Unit,
+    private val onBeforeIdleResume: (() -> Unit)? = null
 ) : ForwardingPlayer(delegate) {
 
     private val listenerProxies = HashMap<Player.Listener, Player.Listener>()
 
     override fun play() {
         if (playbackState == STATE_IDLE && mediaItemCount > 0) {
+            onBeforeIdleResume?.invoke()
             prepare()
         }
         super.play()
@@ -45,6 +47,7 @@ internal class SonanceSessionPlayer(
     override fun setPlayWhenReady(playWhenReady: Boolean) {
         if (playWhenReady) {
             if (playbackState == STATE_IDLE && mediaItemCount > 0) {
+                onBeforeIdleResume?.invoke()
                 prepare()
             }
         } else {

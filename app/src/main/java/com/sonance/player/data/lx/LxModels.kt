@@ -440,21 +440,37 @@ fun formatKuwoLrcList(items: List<Pair<String, String>>): String {
     return sb.toString().trimEnd()
 }
 
-/** 规范化酷我封面（优先拼出 500px 高清图；补全 `https://`）。 */
+/** 规范化酷我封面（兼容协议相对 `//`、歌单相对路径 `userpl` / `star` 与高清尺寸升级）。 */
 fun normalizeKuwoCoverUrl(raw: String?): String? {
     val t = raw?.trim().orEmpty()
-    if (t.isEmpty() || t == "null") return null
-    if (t.startsWith("http://", ignoreCase = true) || t.startsWith("https://", ignoreCase = true)) {
-        return t
+    if (t.isEmpty() || t.equals("null", ignoreCase = true) || t.equals("undefined", ignoreCase = true)) return null
+    val resolved = when {
+        t.startsWith("//") -> "https:$t"
+        t.startsWith("http://", ignoreCase = true) || t.startsWith("https://", ignoreCase = true) -> t
+        else -> null
+    }
+    if (resolved != null) {
+        return resolved
             .replace("http://", "https://", ignoreCase = true)
             .replace("/star/albumcover/120/", "/star/albumcover/500/")
             .replace("/star/albumcover/240/", "/star/albumcover/500/")
     }
-    val slash = t.indexOf('/')
-    if (slash > 0 && t.substring(0, slash).all { it.isDigit() }) {
-        return "https://img4.kuwo.cn/star/albumcover/500/${t.substring(slash + 1)}"
+    val clean = t.trimStart('/')
+    val lower = clean.lowercase(Locale.ROOT)
+    if (lower.startsWith("star/")) {
+        return "https://img1.kwcdn.kuwo.cn/$clean"
     }
-    return "https://img4.kuwo.cn/star/albumcover/500/${t.trimStart('/')}"
+    if (lower.startsWith("userpl")) {
+        return "https://img1.kwcdn.kuwo.cn/star/$clean"
+    }
+    if (lower.startsWith("albumcover/")) {
+        return "https://img4.kuwo.cn/star/$clean"
+    }
+    val slash = clean.indexOf('/')
+    if (slash > 0 && clean.substring(0, slash).all { it.isDigit() }) {
+        return "https://img4.kuwo.cn/star/albumcover/500/${clean.substring(slash + 1)}"
+    }
+    return "https://img4.kuwo.cn/star/albumcover/500/$clean"
 }
 
 /** 规范化酷狗封面（把 `{size}` 模板替换成 `480`）。 */

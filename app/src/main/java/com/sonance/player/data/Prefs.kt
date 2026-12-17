@@ -138,6 +138,11 @@ class Prefs(context: Context) {
         get() = sp.getInt(KEY_CROSSFADE_SEC, 3).coerceIn(1, 10)
         set(v) = sp.edit().putInt(KEY_CROSSFADE_SEC, v.coerceIn(1, 10)).apply()
 
+    /** 播放失败自动切换下一曲的等待时长（秒）：0 = 关闭自动切歌，1–10 秒，默认 3 秒。 */
+    var errorAutoSkipSec: Int
+        get() = sp.getInt(KEY_ERROR_AUTO_SKIP_SEC, 3).coerceIn(0, 10)
+        set(v) = sp.edit().putInt(KEY_ERROR_AUTO_SKIP_SEC, v.coerceIn(0, 10)).apply()
+
     /** 播放提示：切歌/起播时 toast「正在播放 · 歌名」。默认关闭，设置里可开。 */
     var playToastEnabled: Boolean
         get() = sp.getBoolean(KEY_PLAY_TOAST, false)
@@ -156,6 +161,11 @@ class Prefs(context: Context) {
     var miniPlayBtnShape: PlayButtonShape
         get() = sp.getString(KEY_MINI_PLAY_BTN_SHAPE, null)?.let(PlayButtonShape::fromId) ?: playBtnShape
         set(v) = sp.edit().putString(KEY_MINI_PLAY_BTN_SHAPE, v.id).apply()
+
+    /** 播放主界面播放/暂停按钮尺寸（小 / 中 / 大，默认大）。 */
+    var playBtnSize: PlayButtonSize
+        get() = PlayButtonSize.fromId(sp.getString(KEY_PLAY_BTN_SIZE, null))
+        set(v) = sp.edit().putString(KEY_PLAY_BTN_SIZE, v.id).apply()
 
     fun registerChangeListener(listener: android.content.SharedPreferences.OnSharedPreferenceChangeListener) {
         sp.registerOnSharedPreferenceChangeListener(listener)
@@ -568,6 +578,11 @@ class Prefs(context: Context) {
     var vizBarWidth: Float
         get() = sp.getFloat(KEY_VIZ_BARW, 0.62f)
         set(v) = sp.edit().putFloat(KEY_VIZ_BARW, v.coerceIn(0.25f, 1f)).apply()
+
+    /** 直立柱顶角形态：false = 圆头（默认），true = 方头 */
+    var vizBarSquareCap: Boolean
+        get() = sp.getBoolean(KEY_VIZ_BAR_SQUARE_CAP, false)
+        set(v) = sp.edit().putBoolean(KEY_VIZ_BAR_SQUARE_CAP, v).apply()
 
     // ===== 律动柱物理手感（见 playback/VizPhysics）=====
 
@@ -1715,6 +1730,26 @@ class Prefs(context: Context) {
         get() = sp.getBoolean(KEY_LYRICS_HIDE_STATUS_BAR, false)
         set(v) = sp.edit().putBoolean(KEY_LYRICS_HIDE_STATUS_BAR, v).apply()
 
+    /** 全屏歌词页左上角是否显示歌曲封面+标题胶囊（默认开启） */
+    var lyricsShowTopCapsule: Boolean
+        get() = sp.getBoolean(KEY_LYRICS_SHOW_TOP_CAPSULE, true)
+        set(v) = sp.edit().putBoolean(KEY_LYRICS_SHOW_TOP_CAPSULE, v).apply()
+
+    /** 播放主界面（封面页）是否全屏隐藏系统状态栏（默认关闭，下拉可临时呼出） */
+    var playerHideStatusBar: Boolean
+        get() = sp.getBoolean(KEY_PLAYER_HIDE_STATUS_BAR, false)
+        set(v) = sp.edit().putBoolean(KEY_PLAYER_HIDE_STATUS_BAR, v).apply()
+
+    /** 播放主界面是否开启「播放呼吸封面缩放」（默认开启） */
+    var playerCoverBreathEnabled: Boolean
+        get() = sp.getBoolean(KEY_PLAYER_COVER_BREATH, true)
+        set(v) = sp.edit().putBoolean(KEY_PLAYER_COVER_BREATH, v).apply()
+
+    /** 左上角顶栏自定义上传图片版本号（每次换图自增以触发界面即时刷新） */
+    var customTopBarLogoRev: Int
+        get() = sp.getInt(KEY_CUSTOM_TOP_BAR_LOGO_REV, 0)
+        set(v) = sp.edit().putInt(KEY_CUSTOM_TOP_BAR_LOGO_REV, v).apply()
+
     /** 全屏歌词页手动滚动歌词跨行时是否触发触觉轻震反馈 */
     var lyricsScrollHapticEnabled: Boolean
         get() = sp.getBoolean(KEY_LYRICS_SCROLL_HAPTIC, true)
@@ -2451,10 +2486,18 @@ class Prefs(context: Context) {
         private const val KEY_ALLOW_MIX_WITH_OTHERS = "allow_mix_with_others"
         private const val KEY_AUTO_PLAY_ON_LAUNCH = "auto_play_on_launch"
         private const val KEY_BLUETOOTH_AUTO_PLAY = "bluetooth_auto_play"
+        private const val KEY_ERROR_AUTO_SKIP_SEC = "error_auto_skip_sec"
+        private const val KEY_PLAY_BTN_SIZE = "play_btn_size"
+        private const val KEY_LYRICS_SHOW_TOP_CAPSULE = "lyrics_show_top_capsule"
+        private const val KEY_PLAYER_HIDE_STATUS_BAR = "player_hide_status_bar"
+        private const val KEY_PLAYER_COVER_BREATH = "player_cover_breath_enabled"
+        private const val KEY_VIZ_BAR_SQUARE_CAP = "viz_bar_square_cap"
+        private const val KEY_CUSTOM_TOP_BAR_LOGO_REV = "custom_top_bar_logo_rev"
 
         fun isPlayButtonPrefKey(key: String?): Boolean = key == KEY_PLAY_BTN_GLOW ||
             key == KEY_PLAY_BTN_SHAPE ||
             key == KEY_MINI_PLAY_BTN_SHAPE ||
+            key == KEY_PLAY_BTN_SIZE ||
             key == KEY_PLAY_BTN_ICON_STYLE ||
             key == KEY_PLAY_BTN_ICON_SCALE ||
             key == KEY_PLAY_BTN_HAPTICS

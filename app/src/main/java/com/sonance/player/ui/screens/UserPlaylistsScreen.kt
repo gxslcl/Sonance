@@ -31,6 +31,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -1001,7 +1002,7 @@ private fun UserPlaylistDetailScreen(
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                items(songs, key = { it.id }) { song ->
+                itemsIndexed(songs, key = { idx, song -> "${idx}_${song.id}" }) { _, song ->
                     val alreadyLocalOrDownloaded = song.isLocal || vm.isSongDownloaded(song)
                     val selectable = !alreadyLocalOrDownloaded && !song.isDlna && !song.remoteId.isNullOrBlank()
                     val checked = alreadyLocalOrDownloaded || (song.id in selectedDownloadIds)
@@ -1465,7 +1466,7 @@ private fun AddSongsPickerSheet(
             )
             Spacer(Modifier.height(6.dp))
             LazyColumn(Modifier.heightIn(max = 420.dp)) {
-                items(filtered, key = { it.id }) { song ->
+                itemsIndexed(filtered, key = { idx, song -> "${idx}_${song.id}" }) { _, song ->
                     val inPlaylist = song.id in memberIds
                     Row(
                         Modifier

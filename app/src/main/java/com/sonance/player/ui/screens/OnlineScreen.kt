@@ -545,8 +545,7 @@ private fun SingleSearchBody(
                 ) {
                     itemsIndexed(
                         items = vm.visibleOnlineResults,
-                        // remoteId 在单个音源内唯一，正好当 key
-                        key = { _, pair -> pair.second.remoteId }
+                        key = { idx, pair -> "${idx}_${pair.second.remoteId}" }
                     ) { _, pair ->
                         // first 是**原始下标**，播放队列按 onlineResults 建的，必须用它对上
                         val (index, track) = pair
@@ -700,7 +699,7 @@ private fun PlaylistSearchBody(
         ) {
             itemsIndexed(
                 items = vm.onlinePlaylistResults,
-                key = { _, p -> p.remoteId }
+                key = { idx, p -> "${idx}_${p.remoteId}" }
             ) { _, playlist ->
                 PlaylistRow(
                     playlist = playlist,
@@ -1294,7 +1293,7 @@ private fun LoggedInHeroHome(
                         contentPadding = PaddingValues(horizontal = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        items(items = userPlaylists, key = { it.remoteId }) { pl ->
+                        itemsIndexed(items = userPlaylists, key = { idx, pl -> "${idx}_${pl.remoteId}" }) { _, pl ->
                             PlaylistCard(
                                 playlist = pl,
                                 thumbUrl = vm.playlistThumbUrl(pl, THUMB_PX),
@@ -1392,7 +1391,7 @@ private fun LoggedInHeroHome(
                 }
             }
 
-            items(recommends.chunked(gridCols), key = { "explore_" + it.first().remoteId }) { rowItems ->
+            itemsIndexed(recommends.chunked(gridCols), key = { idx, row -> "explore_${idx}_${row.first().remoteId}" }) { _, rowItems ->
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(14.dp)
@@ -1514,7 +1513,7 @@ private fun HomeRecommend(
 
         // 自适应网格：手机保持 2 列，平板/电视宽屏展开为 3~4 列，
         // 避免单张大卡在遥控器上下切换时越出视口导致丢焦点。
-        items(recs.chunked(gridCols), key = { it.first().remoteId }) { rowItems ->
+        itemsIndexed(recs.chunked(gridCols), key = { idx, row -> "rec_${idx}_${row.first().remoteId}" }) { _, rowItems ->
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(14.dp)
@@ -2111,7 +2110,7 @@ private fun SearchHistoryRow(
         ) {
             // key 用词条本身：删掉某一条时，Compose 只需要处理那一个，
             // 不会把整排胶囊全部重新摆一遍（会看到闪）
-            items(items, key = { it }) { term ->
+            itemsIndexed(items, key = { idx, term -> "${idx}_$term" }) { _, term ->
                 Row(
                     modifier = Modifier
                         .tvFocusHighlight(shape = RoundedCornerShape(14.dp), borderWidth = 2.dp, focusedScale = 1.04f)

@@ -249,39 +249,114 @@ object OnlineCover {
         return null
     }
 
+    private const val COVER_UA =
+        "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
+    private const val MAX_REDIRECTS = 5
+
+    /**
+     * 生成远程封面的候选下载 URL（主地址 + 酷我等老旧图床的协议/尺寸回退链）。
+     *
+     * 酷我部分歌单/老专辑封面在强制升级到 `https://` 或 `/500/` 时会遇到证书不匹配或 404，
+     * 这里按顺序回退 `http://` 与 `/240/`、`/120/`，确保能播的歌单封面也能稳定出图。
+     */
+    internal fun coverFallbackUrls(url: String): List<String> {
+        val trimmed = url.trim()
+        if (trimmed.isEmpty()) return emptyList()
+        val normalized = if (trimmed.startsWith("//")) "https:$trimmed" else trimmed
+        val out = LinkedHashSet<String>(4)
+        out += normalized
+        val lower = normalized.lowercase()
+        val isKuwo = "kuwo.cn" in lower || "kwcdn" in lower
+        if (isKuwo) {
+            if ("/star/albumcover/500/" in normalized) {
+                out += normalized.replace("/star/albumcover/500/", "/star/albumcover/240/")
+                out += normalized.replace("/star/albumcover/500/", "/star/albumcover/120/")
+            }
+            val snapshot = out.toList()
+            for (u in snapshot) {
+                if (u.startsWith("https://", ignoreCase = true)) {
+                    out += "http://" + u.substring(8)
+                } else if (u.startsWith("http://", ignoreCase = true)) {
+                    out += "https://" + u.substring(7)
+                }
+            }
+        }
+        return out.toList()
+    }
+
+    private fun refererForHost(host: String): String? {
+        val h = host.lowercase()
+        return when {
+            "kuwo.cn" in h || "kwcdn" in h -> "https://www.kuwo.cn/"
+            "gtimg.cn" in h || "qq.com" in h -> "https://y.qq.com/"
+            "126.net" in h || "163.com" in h -> "https://music.163.com/"
+            "kugou.com" in h -> "https://www.kugou.com/"
+            else -> null
+        }
+    }
+
     /**
      * 下载原始图片字节。
      *
-     * 缓存里存的就是这个原始字节 —— 不存重新编码后的位图，
-     * 否则每过一轮"解码→压 JPEG→再解码"都会掉一次画质。
+     * 支持跨协议（`https ↔ http`）301/302 手动重定向、按站点补全 Referer 与酷我图床回退，
+     * 缓存里存的就是原始字节 —— 不存重新编码后的位图，避免二次压缩掉画质。
      */
     suspend fun downloadBytes(url: String): ByteArray? = withContext(Dispatchers.IO) {
-        if (url.isBlank()) return@withContext null
-        var conn: HttpURLConnection? = null
-        try {
-            conn = (URL(url).openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = CONNECT_MS
-                readTimeout = READ_MS
-                instanceFollowRedirects = true
-                setRequestProperty("User-Agent", "Sonance/1.0 (local music player)")
-            }
-            if (conn.responseCode !in 200..299) {
-                Log.w(TAG, "封面下载 HTTP ${conn.responseCode}")
-                return@withContext null
-            }
-            val bytes = conn.inputStream.use { it.readBytes() }
-            if (bytes.isEmpty() || bytes.size > MAX_BYTES) {
-                Log.w(TAG, "封面大小异常：${bytes.size}")
-                return@withContext null
-            }
-            bytes
-        } catch (t: Throwable) {
-            Log.w(TAG, "封面下载失败: ${t.javaClass.simpleName}: ${t.message}")
-            null
-        } finally {
-            runCatching { conn?.disconnect() }
+        val candidates = coverFallbackUrls(url)
+        if (candidates.isEmpty()) return@withContext null
+        for (candidate in candidates) {
+            val bytes = downloadBytesSingle(candidate)
+            if (bytes != null) return@withContext bytes
         }
+        null
+    }
+
+    private fun downloadBytesSingle(initialUrl: String): ByteArray? {
+        var currentUrl = initialUrl
+        var redirects = 0
+        while (redirects <= MAX_REDIRECTS) {
+            var conn: HttpURLConnection? = null
+            try {
+                val parsed = URL(currentUrl)
+                conn = (parsed.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = CONNECT_MS
+                    readTimeout = READ_MS
+                    instanceFollowRedirects = false
+                    setRequestProperty("User-Agent", COVER_UA)
+                    setRequestProperty("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
+                    refererForHost(parsed.host)?.let { setRequestProperty("Referer", it) }
+                }
+                val code = conn.responseCode
+                val location = conn.getHeaderField("Location")
+                if (code in 300..399 && !location.isNullOrBlank() && redirects < MAX_REDIRECTS) {
+                    redirects++
+                    currentUrl = URL(parsed, location).toString()
+                    continue
+                }
+                if (code !in 200..299) {
+                    Log.w(TAG, "封面下载 HTTP $code url=$currentUrl")
+                    return null
+                }
+                val ct = conn.contentType.orEmpty().lowercase()
+                if (ct.startsWith("text/") || "html" in ct || "json" in ct) {
+                    Log.w(TAG, "封面响应非图片($ct) url=$currentUrl")
+                    return null
+                }
+                val bytes = conn.inputStream.use { it.readBytes() }
+                if (bytes.isEmpty() || bytes.size > MAX_BYTES) {
+                    Log.w(TAG, "封面大小异常：${bytes.size}")
+                    return null
+                }
+                return bytes
+            } catch (t: Throwable) {
+                Log.w(TAG, "封面下载失败($currentUrl): ${t.javaClass.simpleName}: ${t.message}")
+                return null
+            } finally {
+                runCatching { conn?.disconnect() }
+            }
+        }
+        return null
     }
 
     /** 下载并解码；失败返回 null */

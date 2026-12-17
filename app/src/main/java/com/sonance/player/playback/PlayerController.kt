@@ -263,38 +263,30 @@ class PlayerController(private val context: Context) {
                 }
 
                 override fun onPlayerError(error: PlaybackException) {
-                    // 报错时 `_state.value.title` 可能还停在上一条（元数据是异步回调的），
-                    // 直接读播放器当前的媒体项才不会把「鸟之诗」报成上一首。
-                    val failedTitle = controller?.currentMediaItem?.mediaMetadata?.let {
-                        it.extras?.getString(EXTRA_ORIG_TITLE) ?: it.title?.toString()
+                    val curMediaId = controller?.currentMediaItem?.mediaId
+                    if (PlaybackService.isRefreshingOnlineStream(curMediaId)) {
+                        // 服务端已拦截该在线流异常并正在静默作废旧票、重取新链续播：暂不弹错也不触发 3 秒跳歌
+                        android.util.Log.i(
+                            "Sonance",
+                            "在线流异常(${error.errorCodeName})正由服务端自动换票续播，暂缓报错"
+                        )
+                        return
                     }
-                        ?.takeIf { it.isNotBlank() } ?: _state.value.title
-                    val failedUri = controller?.currentMediaItem?.localConfiguration?.uri?.toString()
-                        ?: _state.value.sourceUri
-                    val baseMessage = describeError(error, failedTitle)
-                    android.util.Log.e(
-                        "Sonance",
-                        "播放失败 code=${error.errorCode} name=${error.errorCodeName} " +
-                            "item=$failedTitle uri=$failedUri msg=$baseMessage",
-                        error
-                    )
-                    val queueSize = controller?.mediaItemCount ?: _state.value.queueIds.size
-                    consecutiveErrors++
-                    val shouldAutoSkip = queueSize > 1 && consecutiveErrors < minOf(queueSize, 5)
-                    val displayMessage = if (shouldAutoSkip) "$baseMessage，3 秒后自动播放下一曲" else baseMessage
-                    _state.update { it.copy(errorMessage = displayMessage, isPlaying = false, playWhenReady = false) }
-                    autoSkipJob?.cancel()
-                    if (shouldAutoSkip) {
-                        autoSkipJob = scope.launch {
-                            delay(3_000L)
-                            autoSkipJob = null
-                            onAutoSkipNext?.invoke() ?: nextInternal(resetFailures = false)
-                        }
-                    } else {
-                        autoSkipJob = null
-                    }
+                    reportPlaybackError(error = error, overrideMessage = null)
                 }
             })
+            PlaybackService.onOnlineStreamRecoveryFailed = { failedId, reason ->
+                val curItem = controller?.currentMediaItem
+                if (curItem?.mediaId == failedId) {
+                    val title = curItem.mediaMetadata.let {
+                        it.extras?.getString(EXTRA_ORIG_TITLE) ?: it.title?.toString()
+                    }?.takeIf { it.isNotBlank() } ?: _state.value.title
+                    val prefix = if (title.isNotBlank()) "「$title」" else "这首歌"
+                    val msg = reason?.takeIf { it.isNotBlank() }
+                        ?: "${prefix}播放链接已失效且重取失败，请稍后再试"
+                    reportPlaybackError(error = null, overrideMessage = msg)
+                }
+            }
             _state.update { it.copy(connected = true) }
             val pending = pendingRequest
             pendingRequest = null
@@ -317,6 +309,46 @@ class PlayerController(private val context: Context) {
             }
             updateTickerState()
         }, ContextCompat.getMainExecutor(context))
+    }
+
+    private fun reportPlaybackError(error: PlaybackException?, overrideMessage: String?) {
+        // 报错时 `_state.value.title` 可能还停在上一条（元数据是异步回调的），
+        // 直接读播放器当前的媒体项才不会把「鸟之诗」报成上一首。
+        val failedTitle = controller?.currentMediaItem?.mediaMetadata?.let {
+            it.extras?.getString(EXTRA_ORIG_TITLE) ?: it.title?.toString()
+        }
+            ?.takeIf { it.isNotBlank() } ?: _state.value.title
+        val failedUri = controller?.currentMediaItem?.localConfiguration?.uri?.toString()
+            ?: _state.value.sourceUri
+        val baseMessage = overrideMessage
+            ?: error?.let { describeError(it, failedTitle) }
+            ?: "播放失败，请稍后再试"
+        if (error != null) {
+            android.util.Log.e(
+                "Sonance",
+                "播放失败 code=${error.errorCode} name=${error.errorCodeName} " +
+                    "item=$failedTitle uri=$failedUri msg=$baseMessage",
+                error
+            )
+        } else {
+            android.util.Log.w("Sonance", "在线流换票失败 item=$failedTitle uri=$failedUri msg=$baseMessage")
+        }
+        val queueSize = controller?.mediaItemCount ?: _state.value.queueIds.size
+        consecutiveErrors++
+        val delaySec = com.sonance.player.data.Prefs(context).errorAutoSkipSec
+        val shouldAutoSkip = delaySec > 0 && queueSize > 1 && consecutiveErrors < minOf(queueSize, 5)
+        val displayMessage = if (shouldAutoSkip) "$baseMessage，${delaySec} 秒后自动播放下一曲" else baseMessage
+        _state.update { it.copy(errorMessage = displayMessage, isPlaying = false, playWhenReady = false) }
+        autoSkipJob?.cancel()
+        if (shouldAutoSkip) {
+            autoSkipJob = scope.launch {
+                delay(delaySec * 1_000L)
+                autoSkipJob = null
+                onAutoSkipNext?.invoke() ?: nextInternal(resetFailures = false)
+            }
+        } else {
+            autoSkipJob = null
+        }
     }
 
     /** 应用退居后台时暂停 500ms UI 进度轮询，回前台瞬间立即对齐当前位置，减少后台 CPU 唤醒。 */
@@ -593,7 +625,13 @@ class PlayerController(private val context: Context) {
                 putString(EXTRA_URI, uri.toString())
             }
             val metadata = item.mediaMetadata.buildUpon().setExtras(extras).build()
-            val updated = item.buildUpon().setUri(uri).setMediaMetadata(metadata).build()
+            val cacheKey = item.localConfiguration?.customCacheKey ?: OnlineStreamCache.cacheKeyFor(
+                extras.getString(EXTRA_SOURCE),
+                extras.getString(EXTRA_REMOTE_ID)
+            )
+            val updatedBuilder = item.buildUpon().setUri(uri).setMediaMetadata(metadata)
+            if (cacheKey != null) updatedBuilder.setCustomCacheKey(cacheKey)
+            val updated = updatedBuilder.build()
             runCatching {
                 replaceQueueItemSafely(
                     player = target,
@@ -857,17 +895,36 @@ class PlayerController(private val context: Context) {
             sync(active, null)
         }
 
+        val targetSongId = req.songs[start].id
+        val fadeOutMs = if (req.autoplay &&
+            !req.isRestore &&
+            !blockAutoplayForCast &&
+            c.isPlaying &&
+            targetSongId != _state.value.mediaId
+        ) {
+            PlaybackService.manualSwitchFadeMs()
+        } else 0L
+
+        fun commitWithOptionalFade(items: List<MediaItem>) {
+            if (fadeOutMs > 0L && controller?.isPlaying == true &&
+                PlaybackService.runWithSwitchFade(fadeOutMs) { commit(items) }
+            ) {
+                return
+            }
+            commit(items)
+        }
+
         // 超过 64 首的新队列将 MediaItem 构造放到后台线程，快切自动取消旧任务，不阻塞点击首帧
         if (req.songs.size > 64) {
             val snapshot = req.songs.toList()
             playBuildJob = scope.launch(Dispatchers.Default) {
                 val items = snapshot.map { it.toMediaItem(context) }
                 kotlinx.coroutines.withContext(Dispatchers.Main.immediate) {
-                    commit(items)
+                    commitWithOptionalFade(items)
                 }
             }
         } else {
-            commit(req.songs.map { it.toMediaItem(context) })
+            commitWithOptionalFade(req.songs.map { it.toMediaItem(context) })
         }
     }
 
@@ -1070,39 +1127,42 @@ class PlayerController(private val context: Context) {
             c.seekToDefaultPosition(index)
             if (c.playbackState == Player.STATE_IDLE) c.prepare()
             c.pause()
-        } else if (fadeMs > 0L && c.isPlaying) {
-            lastNotifiedId = -1L
-            fadeJob?.cancel()
-            fadeJob = null
-            if (!PlaybackService.switchTrackWithFade(index, fadeMs)) {
-                c.volume = _state.value.userVolume
-                fadeJob = scope.launch {
-                    val target = _state.value.userVolume
-                    var committed = false
-                    try {
-                        val steps = 5
-                        repeat(steps) { step ->
-                            if (!c.playWhenReady) return@launch
-                            c.volume = target * (steps - step - 1f) / steps
-                            delay(fadeMs / steps)
+        } else {
+            val effectiveFadeMs = if (fadeMs > 0L) fadeMs else PlaybackService.manualSwitchFadeMs()
+            if (effectiveFadeMs > 0L && c.isPlaying) {
+                lastNotifiedId = -1L
+                fadeJob?.cancel()
+                fadeJob = null
+                if (!PlaybackService.switchTrackWithFade(index, effectiveFadeMs)) {
+                    c.volume = _state.value.userVolume
+                    fadeJob = scope.launch {
+                        val target = _state.value.userVolume
+                        var committed = false
+                        try {
+                            val steps = 5
+                            repeat(steps) { step ->
+                                if (!c.playWhenReady) return@launch
+                                c.volume = target * (steps - step - 1f) / steps
+                                delay(effectiveFadeMs / steps)
+                            }
+                            c.volume = target
+                            committed = true
+                            c.seekToDefaultPosition(index)
+                            if (c.playbackState == Player.STATE_IDLE) c.prepare()
+                            c.play()
+                        } finally {
+                            if (fadeJob === coroutineContext[Job]) fadeJob = null
+                            if (!committed) c.volume = target
                         }
-                        c.volume = target
-                        committed = true
-                        c.seekToDefaultPosition(index)
-                        if (c.playbackState == Player.STATE_IDLE) c.prepare()
-                        c.play()
-                    } finally {
-                        if (fadeJob === coroutineContext[Job]) fadeJob = null
-                        if (!committed) c.volume = target
                     }
                 }
+            } else {
+                cancelPendingSwitchFade()
+                lastNotifiedId = -1L
+                c.seekToDefaultPosition(index)
+                if (c.playbackState == Player.STATE_IDLE) c.prepare()
+                c.play()
             }
-        } else {
-            cancelPendingSwitchFade()
-            lastNotifiedId = -1L
-            c.seekToDefaultPosition(index)
-            if (c.playbackState == Player.STATE_IDLE) c.prepare()
-            c.play()
         }
     }
 
@@ -1127,13 +1187,18 @@ class PlayerController(private val context: Context) {
     private fun nextInternal(resetFailures: Boolean) {
         val c = controller ?: return
         cancelAutoSkip(resetFailures = resetFailures)
-        cancelPendingSwitchFade()
         lastNotifiedId = -1L
         if (blockAutoplayForCast && c.mediaItemCount > 0) {
+            cancelPendingSwitchFade()
             val nextIdx = (c.currentMediaItemIndex + 1) % c.mediaItemCount
             playAt(nextIdx)
             return
         }
+        val fadeMs = if (c.isPlaying && c.mediaItemCount > 1) PlaybackService.manualSwitchFadeMs() else 0L
+        if (fadeMs > 0L && PlaybackService.switchCommandWithFade(PlaybackCommands.NEXT, fadeMs)) {
+            return
+        }
+        cancelPendingSwitchFade()
         // 规则只写在 PlaybackCommands 一处：桌面小组件点「下一首」走的是同一段代码
         PlaybackCommands.execute(c, PlaybackCommands.NEXT)
     }
@@ -1141,14 +1206,19 @@ class PlayerController(private val context: Context) {
     fun previous() {
         val c = controller ?: return
         cancelAutoSkip(resetFailures = true)
-        cancelPendingSwitchFade()
         lastNotifiedId = -1L
         if (blockAutoplayForCast && c.mediaItemCount > 0) {
+            cancelPendingSwitchFade()
             val count = c.mediaItemCount
             val prevIdx = ((c.currentMediaItemIndex - 1) % count + count) % count
             playAt(prevIdx)
             return
         }
+        val fadeMs = if (c.isPlaying && c.mediaItemCount > 1) PlaybackService.manualSwitchFadeMs() else 0L
+        if (fadeMs > 0L && PlaybackService.switchCommandWithFade(PlaybackCommands.PREVIOUS, fadeMs)) {
+            return
+        }
+        cancelPendingSwitchFade()
         PlaybackCommands.execute(c, PlaybackCommands.PREVIOUS)
     }
 
@@ -1382,6 +1452,7 @@ class PlayerController(private val context: Context) {
     }
 
     fun release() {
+        PlaybackService.onOnlineStreamRecoveryFailed = null
         cancelPendingSwitchFade()
         ticker?.cancel()
         controllerFuture?.let { runCatching { MediaController.releaseFuture(it) } }
@@ -1509,9 +1580,16 @@ class PlayerController(private val context: Context) {
                 if (!remoteId.isNullOrBlank()) putString(EXTRA_REMOTE_ID, remoteId)
                 if (durationMs > 0L) putLong(EXTRA_DURATION_MS, durationMs)
             }
-            return MediaItem.Builder()
+            val cacheKey = if (!isLocal && !isDlna) {
+                OnlineStreamCache.cacheKeyFor(source, remoteId)
+            } else {
+                null
+            }
+            val builder = MediaItem.Builder()
                 .setMediaId(id.toString())
                 .setUri(uri)
+            if (cacheKey != null) builder.setCustomCacheKey(cacheKey)
+            return builder
                 .setMediaMetadata(
                     MediaMetadata.Builder()
                         .setTitle(title)

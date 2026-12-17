@@ -131,6 +131,17 @@ interface OnlineSource {
     fun hasFreshStream(remoteId: String): Boolean = streamUrl(remoteId).isNotBlank()
 
     /**
+     * 作废指定曲目的已缓存取流地址。
+     *
+     * 播放中途或循环重播遇到 403/410/断流/返回 HTML 错页时调用，强制下一次 [resolveStream]
+     * 重新向音源换取有效新票，避免从内存缓存里反复吐出死链。
+     */
+    fun invalidateStream(remoteId: String) {}
+
+    /** 可选：该曲目播放流需要的额外 HTTP 请求头（如 `Referer` / `User-Agent` / `Cookie`）。 */
+    fun streamHeaders(remoteId: String): Map<String, String> = emptyMap()
+
+    /**
      * 上一次取流失败的原因，直接可以给用户看。
      *
      * 为什么要单独一个方法：`null` 只说明"没拿到"，但"未登录""没会员""已下架"
@@ -678,6 +689,10 @@ object NeteaseSource : OnlineSource {
 
     override fun hasFreshStream(remoteId: String): Boolean =
         NeteaseStream.cachedUrl(remoteId) != null
+
+    override fun invalidateStream(remoteId: String) {
+        NeteaseStream.invalidate(remoteId)
+    }
 
     override fun lastStreamError(remoteId: String): String? = NeteaseStream.failureOf(remoteId)
 

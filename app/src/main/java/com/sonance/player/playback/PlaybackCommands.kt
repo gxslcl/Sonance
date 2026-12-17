@@ -67,12 +67,14 @@ object PlaybackCommands {
             player.playbackState,
             player.playerError != null
         )
-        if (wantsToPlay) {
-            player.pause()
-        } else {
-            if (player.playbackState == Player.STATE_IDLE) player.prepare()
-            if (player.playbackState == Player.STATE_ENDED) player.seekToDefaultPosition()
-            player.play()
+        runCatching {
+            if (wantsToPlay) {
+                player.pause()
+            } else {
+                if (player.playbackState == Player.STATE_IDLE) player.prepare()
+                if (player.playbackState == Player.STATE_ENDED) player.seekToDefaultPosition()
+                player.play()
+            }
         }
     }
 
@@ -80,19 +82,25 @@ object PlaybackCommands {
     private fun next(player: Player) {
         val count = player.mediaItemCount
         if (count <= 0) return
-        val nextIndex = if (player.currentMediaItemIndex >= count - 1) 0 else player.currentMediaItemIndex + 1
-        player.seekToDefaultPosition(nextIndex)
-        if (player.playbackState == Player.STATE_IDLE) player.prepare()
-        if (!player.isPlaying) player.play()
+        val cur = player.currentMediaItemIndex.coerceIn(0, count - 1)
+        val nextIndex = if (cur >= count - 1) 0 else cur + 1
+        runCatching {
+            player.seekToDefaultPosition(nextIndex)
+            if (player.playbackState == Player.STATE_IDLE) player.prepare()
+            if (!player.isPlaying) player.play()
+        }
     }
 
     /** 上一曲就是上一曲：队首再往前绕到队尾，不做「唱过几秒先回本首开头」的惯例。 */
     private fun previous(player: Player) {
         val count = player.mediaItemCount
         if (count <= 0) return
-        val prevIndex = if (player.currentMediaItemIndex <= 0) count - 1 else player.currentMediaItemIndex - 1
-        player.seekToDefaultPosition(prevIndex)
-        if (player.playbackState == Player.STATE_IDLE) player.prepare()
-        if (!player.isPlaying) player.play()
+        val cur = player.currentMediaItemIndex.coerceIn(0, count - 1)
+        val prevIndex = if (cur <= 0) count - 1 else cur - 1
+        runCatching {
+            player.seekToDefaultPosition(prevIndex)
+            if (player.playbackState == Player.STATE_IDLE) player.prepare()
+            if (!player.isPlaying) player.play()
+        }
     }
 }

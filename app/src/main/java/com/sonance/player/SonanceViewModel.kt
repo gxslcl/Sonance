@@ -3048,6 +3048,35 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
         PlaybackService.syncTransitionConfig()
     }
 
+    /** 播放失败自动切换下一曲等待时长（0 = 关闭，1..10 秒）。 */
+    var errorAutoSkipSec by mutableIntStateOf(prefs.errorAutoSkipSec)
+        private set
+
+    private var lastNonZeroAutoSkipSec: Int = prefs.errorAutoSkipSec.takeIf { it > 0 } ?: 3
+
+    fun changeErrorAutoSkipSec(sec: Int) {
+        val clamped = sec.coerceIn(0, 10)
+        if (clamped > 0) lastNonZeroAutoSkipSec = clamped
+        errorAutoSkipSec = clamped
+        prefs.errorAutoSkipSec = clamped
+    }
+
+    fun toggleErrorAutoSkip(enabled: Boolean) {
+        changeErrorAutoSkipSec(if (enabled) lastNonZeroAutoSkipSec.coerceIn(1, 10) else 0)
+    }
+
+    /** 设置页会话状态记忆：离开设置查看主界面再返回时，恢复上次所在分类、二级模块、搜索态与滚动位置。 */
+    class SettingsUiSessionState {
+        var categoryPage: Int = 0
+        var activeModuleId: String? = null
+        var searchOpen: Boolean = false
+        var query: String = ""
+        val categoryScrollOffsets: MutableMap<String, Int> = HashMap()
+        val moduleScrollOffsets: MutableMap<String, Int> = HashMap()
+    }
+
+    val settingsUiSession = SettingsUiSessionState()
+
     var playToastEnabled by mutableStateOf(prefs.playToastEnabled)
         private set
 
@@ -3088,6 +3117,15 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
     fun changeMiniPlayBtnShape(value: PlayButtonShape) {
         miniPlayBtnShape = value
         prefs.miniPlayBtnShape = value
+    }
+
+    /** 播放主界面播放/暂停按钮大小（小 / 中 / 大，默认大）。 */
+    var playBtnSize by mutableStateOf(prefs.playBtnSize)
+        private set
+
+    fun changePlayBtnSize(value: com.sonance.player.data.PlayButtonSize) {
+        playBtnSize = value
+        prefs.playBtnSize = value
     }
 
     /** 图标样式：0=经典 1=液态 2=极简（与 Prefs.playBtnIconStyle 对应） */
@@ -3572,11 +3610,33 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
     var topBarLogoId by mutableStateOf(prefs.topBarLogoId)
         private set
 
+    var customTopBarLogoRev by mutableIntStateOf(prefs.customTopBarLogoRev)
+        private set
+
     fun changeTopBarLogo(id: String) {
         if (id == topBarLogoId) return
         topBarLogoId = id
         prefs.topBarLogoId = id
         showToast("已更换顶栏图标")
+    }
+
+    fun uploadCustomTopBarLogo(uri: Uri) {
+        val app = getApplication<Application>()
+        viewModelScope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                com.sonance.player.data.CustomBackdropStore.saveTopBarLogo(app, uri)
+            }
+            if (ok) {
+                val nextRev = customTopBarLogoRev + 1
+                customTopBarLogoRev = nextRev
+                prefs.customTopBarLogoRev = nextRev
+                topBarLogoId = "custom"
+                prefs.topBarLogoId = "custom"
+                showToast("已更新左上角自定义图片")
+            } else {
+                showToast("读取所选图片失败，请换一张重试")
+            }
+        }
     }
 
     // ===== 顶栏右上角呈现方式（#107）=====
@@ -5805,6 +5865,7 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
         // 旧缓存是按旧档位取的，清掉才会真的换档 —— 否则要等 20 分钟自然过期，
         // 用户改完设置发现没变化，会以为设置坏了
         NeteaseStream.clearCache()
+        com.sonance.player.playback.OnlineStreamCache.clearAllAsync()
         nowPlayingQuality = null
         showToast(
             if (level.needsVip && neteaseAccount?.isVip != true) {
@@ -5825,6 +5886,7 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
         prefs.onlineDownloadEnabled = false
         prefs.loggedInAutoDownloadResetDone = true
         NeteaseStream.clearCache()
+        com.sonance.player.playback.OnlineStreamCache.clearAllAsync()
         nowPlayingQuality = null
         val vip = if (account.isVip) "，已识别黑胶 VIP，可播放会员曲库" else ""
         showToast("已登录：${account.nickname.ifBlank { "网易云用户" }}$vip")
@@ -5840,6 +5902,7 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
         NeteaseAuth.logout(getApplication())
         neteaseAccount = null
         NeteaseStream.clearCache()
+        com.sonance.player.playback.OnlineStreamCache.clearAllAsync()
         nowPlayingQuality = null
         clearOnlineHome()
         // 列表里的可播状态是按会员权益算的，退出后要重新算
@@ -6073,6 +6136,7 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
         clearLxSearch()
         clearLxHome()
         lxRepo.runtime.clearCaches()
+        com.sonance.player.playback.OnlineStreamCache.clearAllAsync()
 
         onlineMode = mode
         prefs.onlineMode = mode
@@ -6112,6 +6176,7 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
                 lxScripts = lxRepo.scripts.value
                 lxActiveScriptId = record.id
                 lxPlatform = prefs.lxPlatform
+                com.sonance.player.playback.OnlineStreamCache.clearAllAsync()
                 clearLxHome()
                 if (onlineMusicEnabled) loadLxHome(force = true)
                 showToast("已导入洛雪音源：${record.meta.name}")
@@ -6132,6 +6197,7 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
         lxScripts = lxRepo.scripts.value
         lxActiveScriptId = selected.id
         lxPlatform = prefs.lxPlatform
+        com.sonance.player.playback.OnlineStreamCache.clearAllAsync()
         if (onlineMusicEnabled && onlineMode == OnlineMode.LX) {
             loadLxHome(force = true)
         }
@@ -6197,6 +6263,7 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
         lxQuality = q.id
         prefs.lxQuality = q.id
         lxRepo.runtime.clearCaches()
+        com.sonance.player.playback.OnlineStreamCache.clearAllAsync()
         showToast("洛雪优先音质：${q.title}")
     }
 
@@ -6943,6 +7010,7 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
                 return false
             }
             nowPlayingQuality = src.streamQualityLabel(rid)
+            com.sonance.player.playback.OnlineStreamCache.registerHeaders(src.id, rid, src.streamHeaders(rid))
         } else {
             nowPlayingQuality = null
         }
@@ -7014,6 +7082,7 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
                 try {
                     val url = src.resolveStream(rid, s.durationMs)
                     if (!url.isNullOrBlank()) {
+                        com.sonance.player.playback.OnlineStreamCache.registerHeaders(src.id, rid, src.streamHeaders(rid))
                         val parsedUri = runCatching { android.net.Uri.parse(url) }.getOrNull() ?: continue
                         onlineSongMap[s.id]?.let { onlineSongMap[s.id] = it.copy(uri = parsedUri) }
                         player.patchQueueUri(s.id, parsedUri)
@@ -7060,13 +7129,15 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
                     val baseErr = src.lastStreamError(rid) ?: "「${song.title}」无法获取播放地址"
                     val queueSize = player.state.value.queueIds.size
                     onlineConsecutiveFailures++
-                    val shouldSkip = queueSize > 1 &&
+                    val skipDelaySec = errorAutoSkipSec
+                    val shouldSkip = skipDelaySec > 0 &&
+                        queueSize > 1 &&
                         onlineConsecutiveFailures < minOf(queueSize, 5)
-                    showToast(if (shouldSkip) "$baseErr，3 秒后自动播放下一曲" else baseErr)
+                    showToast(if (shouldSkip) "$baseErr，${skipDelaySec} 秒后自动播放下一曲" else baseErr)
                     if (shouldSkip) {
                         onlineAutoSkipJob?.cancel()
                         onlineAutoSkipJob = viewModelScope.launch {
-                            kotlinx.coroutines.delay(3_000L)
+                            kotlinx.coroutines.delay(skipDelaySec * 1_000L)
                             onlineAutoSkipJob = null
                             if (player.state.value.mediaId == song.id) {
                                 dispatchNext(allowRandomFallback = true)
@@ -7076,6 +7147,7 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
                     return@launch
                 }
                 val resolvedUri = runCatching { android.net.Uri.parse(url) }.getOrNull() ?: return@launch
+                com.sonance.player.playback.OnlineStreamCache.registerHeaders(src.id, rid, src.streamHeaders(rid))
                 onlineConsecutiveFailures = 0
                 onlineAutoSkipJob?.cancel()
                 onlineAutoSkipJob = null
@@ -7121,6 +7193,7 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
                 val rid = s.remoteId ?: continue
                 try {
                     val url = src.resolveStream(rid, s.durationMs)?.takeIf { it.isNotBlank() } ?: continue
+                    com.sonance.player.playback.OnlineStreamCache.registerHeaders(src.id, rid, src.streamHeaders(rid))
                     val resolvedUri = runCatching { android.net.Uri.parse(url) }.getOrNull() ?: continue
                     onlineSongMap[s.id]?.let { onlineSongMap[s.id] = it.copy(uri = resolvedUri) }
                     player.patchQueueUri(s.id, resolvedUri)
@@ -8856,6 +8929,24 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
     fun changeLyricsHideStatusBar(value: Boolean) {
         lyricsHideStatusBar = value
         prefs.lyricsHideStatusBar = value
+    }
+
+    /** 播放主界面（封面页）是否全屏隐藏系统状态栏 */
+    var playerHideStatusBar by mutableStateOf(prefs.playerHideStatusBar)
+        private set
+
+    fun changePlayerHideStatusBar(value: Boolean) {
+        playerHideStatusBar = value
+        prefs.playerHideStatusBar = value
+    }
+
+    /** 播放主界面是否开启「播放呼吸封面缩放」 */
+    var playerCoverBreathEnabled by mutableStateOf(prefs.playerCoverBreathEnabled)
+        private set
+
+    fun changePlayerCoverBreathEnabled(value: Boolean) {
+        playerCoverBreathEnabled = value
+        prefs.playerCoverBreathEnabled = value
     }
 
     /** 律动柱页是否隐藏系统状态栏（只作用于律动柱页，与歌词页互不影响） */

@@ -1,5 +1,8 @@
 package com.sonance.player.ui
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -8,6 +11,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -31,8 +35,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.sonance.player.SonanceViewModel
+import com.sonance.player.data.CustomBackdropStore
 import com.sonance.player.ui.components.PillButton
 import com.sonance.player.ui.icon.SonanceIcons
 import com.sonance.player.ui.screens.AppIconGrid
@@ -57,7 +65,14 @@ fun BrandEditorDialog(
     onDismiss: () -> Unit
 ) {
     val skin = LocalSkin.current
+    val context = LocalContext.current
     var name by remember { mutableStateOf(vm.appDisplayName) }
+    val customLogoBmp = remember(context, vm.customTopBarLogoRev) {
+        CustomBackdropStore.loadTopBarLogo(context, vm.customTopBarLogoRev)?.asImageBitmap()
+    }
+    val logoPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) vm.uploadCustomTopBarLogo(uri)
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -142,6 +157,81 @@ fun BrandEditorDialog(
                             modifier = Modifier.weight(1f)
                         )
                         if (noneSelected) {
+                            Icon(
+                                imageVector = SonanceIcons.Check,
+                                contentDescription = null,
+                                tint = skin.accent,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    // 「自定义上传图片」：仅作用于列表左上角，支持 PNG 透明底与相册任意图片
+                    val customSelected = vm.topBarLogoId == "custom" && customLogoBmp != null
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (customSelected) skin.accentGlow else skin.surface)
+                            .border(
+                                width = if (customSelected) 1.dp else 0.dp,
+                                color = if (customSelected) skin.accent else Color.Transparent,
+                                shape = RoundedCornerShape(10.dp)
+                            )
+                            .clickable {
+                                if (customLogoBmp != null && !customSelected) {
+                                    vm.changeTopBarLogo("custom")
+                                } else {
+                                    logoPicker.launch("image/*")
+                                }
+                            }
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Box(
+                            Modifier
+                                .size(28.dp)
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(skin.surface2)
+                                .border(1.dp, skin.border2, RoundedCornerShape(7.dp)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (customLogoBmp != null) {
+                                Image(
+                                    bitmap = customLogoBmp,
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = SonanceIcons.Image,
+                                    contentDescription = null,
+                                    tint = skin.textMuted,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            }
+                        }
+                        Text(
+                            if (customLogoBmp != null) "自定义图片（点击选用或更换）" else "上传自定义图片",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (customSelected) skin.accent else skin.text,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (customLogoBmp != null) {
+                            Text(
+                                text = "更换",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = skin.accent,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(skin.accentGlow)
+                                    .clickable { logoPicker.launch("image/*") }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                        if (customSelected) {
                             Icon(
                                 imageVector = SonanceIcons.Check,
                                 contentDescription = null,

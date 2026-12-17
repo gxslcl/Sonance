@@ -135,6 +135,15 @@ object NeteaseStream {
         downloadCache.clear()
     }
 
+    /** 作废单首曲目的播放流缓存（播放遇到 403/410/HTML 错页时强制换取新直链）。 */
+    fun invalidate(remoteId: String) {
+        val id = remoteId.trim()
+        if (id.isEmpty()) return
+        cache.remove(id)
+        downloadCache.remove(id)
+        errors.remove(id)
+    }
+
     fun failureOf(remoteId: String): String? = errors[remoteId]
 
     /** 成功取过流就清掉失败记录，否则提示会一直挂着 */

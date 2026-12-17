@@ -1643,6 +1643,7 @@ private fun Shell(vm: SonanceViewModel, playerState: PlayerUiState) {
                 playbackSpeed = vm.playbackSpeed,
                 onSetSpeed = remember(vm) { { sp -> vm.changePlaybackSpeed(sp) } },
                 onToggleAbLoop = remember(vm) { { vm.toggleAbLoop() } },
+                playerHideStatusBar = vm.playerHideStatusBar,
                 lyricsHideStatusBar = vm.lyricsHideStatusBar,
                 onLyricsHideStatusBarChange = remember(vm) { { hide -> vm.changeLyricsHideStatusBar(hide) } },
                 visualizerHideStatusBar = vm.visualizerHideStatusBar,
@@ -1662,6 +1663,7 @@ private fun Shell(vm: SonanceViewModel, playerState: PlayerUiState) {
                 motionFeel = vm.motionFeel,
                 coverCornerDp = vm.playerCoverCornerDp.dp,
                 coverSizeScale = vm.playerCoverSize.scale,
+                coverBreathEnabled = vm.playerCoverBreathEnabled,
                 followListBackdrop = keepListBackdropAlive,
                 onFollowListBackdropChange = remember(vm) { { on -> vm.changePlayerBgFollowList(on) } },
                 listBackdrop = if (keepListBackdropAlive) {
@@ -2068,6 +2070,7 @@ private fun CompactLayout(
                     { showBrandEditor = true }
                 } else null,
                 logoId = vm.topBarLogoId,
+                customLogoRev = vm.customTopBarLogoRev,
                 // 图标选「无」时左上角那块透明区域单击进设置（不至于把入口弄丢）
                 onLogoClick = {
                     vm.selectTab(LibraryTab.SETTINGS)
@@ -3533,6 +3536,9 @@ private fun MediumLayout(
             dlnaVisible = true,
             dlnaSelected = detail is Detail.Dlna,
             onOpenDlna = { onOpenDetail(Detail.Dlna) },
+            appName = vm.appDisplayName,
+            logoId = vm.topBarLogoId,
+            customLogoRev = vm.customTopBarLogoRev,
             modifier = Modifier
         )
         if (!compactLandscape) {
@@ -3567,6 +3573,8 @@ private fun MediumLayout(
                             subtitleInline = detail == null,
                             modifier = Modifier.statusBarsPadding(),
                             onBack = detail?.let { { onCloseDetail() } },
+                            logoId = vm.topBarLogoId,
+                            customLogoRev = vm.customTopBarLogoRev,
                             actions = {
                                 if (detail == null && vm.tab != LibraryTab.SETTINGS &&
                                     vm.tab != LibraryTab.ONLINE
@@ -3756,6 +3764,7 @@ private fun ExpandedLayout(
             onOpenDlna = { onOpenDetail(Detail.Dlna) },
             appName = vm.appDisplayName,
             logoId = vm.topBarLogoId,
+            customLogoRev = vm.customTopBarLogoRev,
             onBrandDoubleTap = { showBrandEditor = true },
             // 沉浸皮肤下侧栏也半透明，与右侧面板同一层背景；系统栏内边距由侧栏内部处理
             translucent = skin.immersive,
@@ -3780,6 +3789,7 @@ private fun ExpandedLayout(
                         onBack = detail?.let { { onCloseDetail() } },
                         // 和手机同一条规则：双击标题 = 改应用名 / 换顶栏图标
                         logoId = vm.topBarLogoId,
+                customLogoRev = vm.customTopBarLogoRev,
                         onTitleDoubleTap = if (detail == null) {
                             { showBrandEditor = true }
                         } else null,

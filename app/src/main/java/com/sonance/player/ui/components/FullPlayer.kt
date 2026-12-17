@@ -328,6 +328,8 @@ fun FullPlayer(
     onSetSpeed: (Float) -> Unit = {},
     /** 切换 A-B 循环（未开启 → 设 A 点 → 设 B 点开启循环 → 关闭） */
     onToggleAbLoop: () -> Unit = {},
+    /** 播放主界面（封面层）是否全屏隐藏系统状态栏 */
+    playerHideStatusBar: Boolean = false,
     /** 全屏歌词页是否隐藏系统状态栏（**只作用于歌词层**） */
     lyricsHideStatusBar: Boolean = false,
     /** 全屏歌词页：改「隐藏状态栏」开关 */
@@ -362,6 +364,8 @@ fun FullPlayer(
     sharedBackdropStaggeredFling: Boolean = true,
     /** 经典样式封面大小比例倍率（小=0.84f，中=0.92f，大=1.00f） */
     coverSizeScale: Float = 1f,
+    /** 播放时是否开启封面随节奏呼吸缩放（关闭后封面恒定 1.0 尺寸） */
+    coverBreathEnabled: Boolean = true,
     /** 双击封面那个面板改了包裹方式 */
     onGlowModeChange: (GlowMode) -> Unit = {},
     /** 双击封面那个面板改了浓度 */
@@ -761,7 +765,7 @@ fun FullPlayer(
     val immersiveConfig = LocalConfiguration.current
     val compactLandscape = isCompactLandscapePhone(immersiveConfig)
     val immersive = compactLandscape || when (settledLayer) {
-        PlayerLayer.COVER -> false
+        PlayerLayer.COVER -> playerHideStatusBar
         PlayerLayer.LYRICS -> lyricsHideStatusBar
         PlayerLayer.VISUALIZER -> visualizerHideStatusBar
     }
@@ -1284,9 +1288,10 @@ fun FullPlayer(
         }
     }
 
-    LaunchedEffect(breathActive, layer, state.isPlaybackActive, glowStrength, isInkMode, vinylMode, coverLifecycleOwner) {
+    LaunchedEffect(breathActive, layer, state.isPlaybackActive, glowStrength, isInkMode, vinylMode, coverBreathEnabled, coverLifecycleOwner) {
         if (isInkMode) return@LaunchedEffect
-        if (vinylMode && coverScaleState.floatValue != 1f) {
+        val lockStaticCover = vinylMode || !coverBreathEnabled
+        if (lockStaticCover && coverScaleState.floatValue != 1f) {
             coverScaleState.floatValue = 1f
         }
         snapshotFlow {
@@ -1295,7 +1300,7 @@ fun FullPlayer(
                 latestState.isBuffering || (latestQueue.isNotEmpty() && pagerState.settledPage != latestActiveIdx)
         }.collectLatest { frozen ->
             if (frozen || layer != PlayerLayer.COVER) {
-                if (!vinylMode) {
+                if (!lockStaticCover) {
                     coverMotion.advance(0f, latestState.isPlaybackActive, frozen = true, trackId = latestState.mediaId)
                 } else if (coverScaleState.floatValue != 1f) {
                     coverScaleState.floatValue = 1f
@@ -1312,8 +1317,8 @@ fun FullPlayer(
                     val dt = (nowMs - lastMs).coerceIn(1L, 100L).toFloat()
                     lastMs = nowMs
 
-                    if (vinylMode) {
-                        // 黑胶旋转封面播放/暂停均保持恒定 1.0 尺寸，不做放大缩小
+                    if (lockStaticCover) {
+                        // 黑胶旋转封面或关闭呼吸缩放时均保持恒定 1.0 尺寸，不做放大缩小
                         if (coverScaleState.floatValue != 1f) {
                             coverScaleState.floatValue = 1f
                         }
@@ -6906,6 +6911,8 @@ internal fun Modifier.layerFling(
     tiltDeg: Float = 0f,
     fadeSpeed: Float = 1.25f
 ): Modifier = graphicsLayer {
+    // 禁用离屏 saveLayer：防止 alpha < 1f 时按布局高度（如 66dp）硬裁切播放按钮外溢光晕，消除左右切层时的遮罩分界线
+    compositingStrategy = CompositingStrategy.ModulateAlpha
     val raw = offsetProvider().coerceIn(-1.2f, 1.2f)
     val mag = abs(raw)
     if (mag < 0.0005f) return@graphicsLayer

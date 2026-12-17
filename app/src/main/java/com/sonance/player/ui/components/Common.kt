@@ -550,6 +550,11 @@ fun PlayPauseButton(
     val btnShape = remember(prefsTick, prefs, useMiniShape) {
         if (useMiniShape) prefs.miniPlayBtnShape else prefs.playBtnShape
     }
+    val btnSizeScale = remember(prefsTick, prefs, useMiniShape) {
+        if (useMiniShape) 1f else prefs.playBtnSize.scale
+    }
+    val effectiveSize = size * btnSizeScale
+    val effectiveIconSize = iconSize * btnSizeScale
     val iconStyle = remember(prefsTick, prefs) { prefs.playBtnIconStyle }
     val iconScale = remember(prefsTick, prefs) { prefs.playBtnIconScale / 100f }
     val view = LocalView.current
@@ -603,15 +608,14 @@ fun PlayPauseButton(
 
     Box(
         modifier = modifier
-            .size(size)
-            .graphicsLayer(),
+            .size(effectiveSize),
         contentAlignment = Alignment.Center
     ) {
-        // ---- 光晕（glow）：预烘焙双层高斯柔光纹理 + GPU 层旋转/缩放，告别每帧 120Hz 实时模糊重栅格化 ----
+        // ---- 光晕（glow）：预烘焙双层高斯柔光纹理 + 径向羽化归零边缘 + GPU 层旋转/缩放 ----
         if (glowEnabled) {
             Canvas(
                 Modifier
-                    .requiredSize(size * 2.4f)
+                    .requiredSize(effectiveSize * GLOW_CANVAS_RATIO)
                     .graphicsLayer {
                         val blend = playingBlendState?.value ?: if (isPlaying) 1f else 0f
                         val b = breathState.floatValue * blend
@@ -637,7 +641,7 @@ fun PlayPauseButton(
         // ---- 可点击的按钮本体（水滴/正圆 + 贴合高光 + 波纹 + 图标）----
         Box(
             Modifier
-                .size(size)
+                .size(effectiveSize)
                 .graphicsLayer {
                     val s = pressScaleState.value
                     scaleX = s
@@ -747,7 +751,7 @@ fun PlayPauseButton(
                     isPlaying = isPlaying,
                     style = iconStyle,
                     scale = iconScale,
-                    stage = iconSize,
+                    stage = effectiveIconSize,
                     tintProvider = tintProvider
                 )
             }
@@ -990,7 +994,8 @@ private fun rememberPlayButtonClock(
     return clock
 }
 
-private const val GLOW_BMP_PX = 128
+private const val GLOW_BMP_PX = 160
+private const val GLOW_CANVAS_RATIO = 2.8f
 
 private class GlowDrawCache {
     private val outerPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
@@ -998,6 +1003,9 @@ private class GlowDrawCache {
     }
     private val innerPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
         this.style = android.graphics.Paint.Style.FILL
+    }
+    private val vignettePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        this.xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.DST_IN)
     }
     var lastLight = 0
     var lastMain = 0
@@ -1015,7 +1023,7 @@ private class GlowDrawCache {
         val c = android.graphics.Canvas(bmp)
         val cx = sizePx / 2f
         val cy = sizePx / 2f
-        val btnSpan = sizePx / 2.4f
+        val btnSpan = sizePx / GLOW_CANVAS_RATIO
         val half = btnSpan * 0.65f
         val shader = LinearGradient(
             cx - half, cy, cx + half, cy,
@@ -1031,6 +1039,16 @@ private class GlowDrawCache {
         c.drawCircle(cx, cy, btnSpan * 1.20f / 2f, outerPaint)
         innerPaint.alpha = 216
         c.drawCircle(cx, cy, btnSpan * 1.05f / 2f, innerPaint)
+        // 外边缘径向平滑归零，确保光晕纹理四边像素严格透明，绝不出现方形边界线
+        vignettePaint.shader = android.graphics.RadialGradient(
+            cx,
+            cy,
+            sizePx * 0.49f,
+            intArrayOf(0xFFFFFFFF.toInt(), 0xFFFFFFFF.toInt(), 0x00FFFFFF),
+            floatArrayOf(0f, 0.68f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        c.drawRect(0f, 0f, sizePx.toFloat(), sizePx.toFloat(), vignettePaint)
 
         val img = bmp.asImageBitmap()
         lastLight = argbLight

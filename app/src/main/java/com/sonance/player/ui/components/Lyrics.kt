@@ -331,6 +331,8 @@ fun LyricsOverlay(
     }
     // 手动滑动歌词跨行轻震：全局设置，与封面内嵌歌词共享，实时监听变更
     var scrollHaptic by rememberLyricsScrollHaptic(prefs)
+    // 黑胶/彩胶/镜湖模式左上角歌曲信息胶囊显隐
+    var showTopCapsule by remember { mutableStateOf(prefs.lyricsShowTopCapsule) }
 
     // 歌词进度偏移：**按歌记忆**。页内 ± 调整即时生效并写回 prefs，
     // 换歌时回到这首歌自己的偏移值
@@ -536,10 +538,12 @@ fun LyricsOverlay(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 // 黑胶环形声轨 / 透明彩胶唱机 / 镜湖水波空间：顶栏展示圆形封面 + 歌名/歌手悬浮胶囊
-                // （动态海报声纹自带更大的海报封面头，不重复显示胶囊）
-                val showSongCapsule = style == LyricStyle.VINYL ||
-                    style == LyricStyle.CRYSTAL_VINYL ||
-                    style == LyricStyle.MIRROR_LAKE
+                // （动态海报声纹自带更大的海报封面头，不重复显示胶囊；可在歌词设置中开关）
+                val showSongCapsule = showTopCapsule && (
+                    style == LyricStyle.VINYL ||
+                        style == LyricStyle.CRYSTAL_VINYL ||
+                        style == LyricStyle.MIRROR_LAKE
+                    )
                 if (showSongCapsule) {
                     val isDarkTop = effectiveBgProfile?.lighten ?: !skin.isLight
                     LyricTopSongCapsule(
@@ -1045,6 +1049,16 @@ fun LyricsOverlay(
                     style = MaterialTheme.typography.labelMedium,
                     color = skin.textMuted,
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
+                )
+                ToggleSettingRow(
+                    title = "左上角歌曲胶囊",
+                    subtitle = "在黑胶、彩胶与镜湖歌词页左上角显示封面与歌名胶囊",
+                    checked = showTopCapsule,
+                    onCheckedChange = {
+                        showTopCapsule = it
+                        prefs.lyricsShowTopCapsule = it
+                    },
+                    skin = skin
                 )
                 ToggleSettingRow(
                     title = "隐藏状态栏",

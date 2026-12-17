@@ -288,7 +288,7 @@ private val SETTINGS_MODULES = listOf(
         subtitle = "播放页样式、黑胶唱片与灯管光晕、水滴按键、Hi-Res 金标",
         icon = SonanceIcons.VinylDisc,
         singleCard = false,
-        keywords = "播放页视觉与黑胶 播放按钮与触感 经典样式 封面墙样式 封面大小 小中大 黑胶唱片 黑碟播放器 机械音效 炒豆 封面颜色晕染 晕染 跟随列表 播放键 水滴按钮 圆形按钮 光晕 震动反馈 Hi-Res 小金标 进度条流光 隐藏音量条"
+        keywords = "播放页视觉与黑胶 播放按钮与触感 经典样式 封面墙样式 封面大小 小中大 播放呼吸封面缩放 呼吸缩放 播放按钮大小 按钮大小 黑胶唱片 黑碟播放器 机械音效 炒豆 封面颜色晕染 晕染 跟随列表 播放键 水滴按钮 圆形按钮 光晕 震动反馈 Hi-Res 小金标 进度条流光 隐藏音量条 全屏播放页 隐藏状态栏"
     ),
     SettingsModule(
         id = "motion",
@@ -340,7 +340,7 @@ private val SETTINGS_MODULES = listOf(
         subtitle = "USB 独占 Bit-Perfect 直出、无缝播放、切歌淡化与后台混音",
         icon = SonanceIcons.Sliders,
         singleCard = true,
-        keywords = "USB独占 USB 独占输出 bit-perfect DAC 采样率 无缝播放 淡入淡出 切歌淡化时长 播放提示 允许后台混音 同时播放 音频焦点"
+        keywords = "USB独占 USB 独占输出 bit-perfect DAC 采样率 无缝播放 淡入淡出 切歌淡化时长 播放失败自动切换下一曲 自动切歌 报错跳过 播放提示 允许后台混音 同时播放 音频焦点"
     ),
     SettingsModule(
         id = "behavior",
@@ -494,14 +494,18 @@ fun SettingsScreen(
     onOpenEqualizer: () -> Unit = {},
     onOpenDlna: () -> Unit = {}
 ) {
+    val session = vm.settingsUiSession
     var showScanScope by remember { mutableStateOf(false) }
-    var activeModuleId by rememberSaveable { mutableStateOf<String?>(null) }
-    var searchOpen by rememberSaveable { mutableStateOf(false) }
-    var query by rememberSaveable { mutableStateOf("") }
+    var activeModuleId by remember { mutableStateOf(session.activeModuleId) }
+    var searchOpen by remember { mutableStateOf(session.searchOpen) }
+    var query by remember { mutableStateOf(session.query) }
     val scope = rememberCoroutineScope()
 
     val categories = SettingsCategory.entries
-    val pagerState = rememberPagerState(initialPage = 0, pageCount = { categories.size })
+    val pagerState = rememberPagerState(
+        initialPage = session.categoryPage.coerceIn(0, categories.lastIndex),
+        pageCount = { categories.size }
+    )
 
     // 二级详情页或搜索框打开时，拦截系统返回键平滑回到设置主屏
     BackHandler(enabled = activeModuleId != null || searchOpen) {
@@ -524,18 +528,41 @@ fun SettingsScreen(
         }
     }
 
-    val pageScrolls = remember { categories.associateWith { ScrollState(0) } }
+    val pageScrolls = remember {
+        categories.associateWith { cat -> ScrollState(session.categoryScrollOffsets[cat.name] ?: 0) }
+    }
     val searchScroll = remember { ScrollState(0) }
-    val detailScroll = remember { ScrollState(0) }
+    val detailScroll = remember(activeModuleId) {
+        ScrollState(activeModuleId?.let { session.moduleScrollOffsets[it] } ?: 0)
+    }
     val trimmedQuery = query.trim()
 
     val activeModule = remember(activeModuleId) {
         activeModuleId?.let { id -> SETTINGS_MODULES.firstOrNull { it.id == id } }
     }
 
-    // 切换二级模块时滚回顶部
-    LaunchedEffect(activeModuleId) {
-        if (activeModuleId != null) detailScroll.scrollTo(0)
+    // 实时同步设置页状态到 ViewModel 会话记忆：切回主界面查看效果再进设置，直接回到上次位置
+    LaunchedEffect(activeModuleId) { session.activeModuleId = activeModuleId }
+    LaunchedEffect(searchOpen, query) {
+        session.searchOpen = searchOpen
+        session.query = query
+    }
+    LaunchedEffect(pagerState.currentPage) { session.categoryPage = pagerState.currentPage }
+    DisposableEffect(activeModuleId, detailScroll) {
+        val capturedId = activeModuleId
+        onDispose {
+            if (capturedId != null) {
+                session.moduleScrollOffsets[capturedId] = detailScroll.value
+            }
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            session.categoryPage = pagerState.currentPage
+            categories.forEach { cat ->
+                session.categoryScrollOffsets[cat.name] = pageScrolls.getValue(cat).value
+            }
+        }
     }
 
     Box(modifier.fillMaxSize()) {
@@ -609,7 +636,10 @@ fun SettingsScreen(
                             query = trimmedQuery,
                             vm = vm,
                             scrollState = searchScroll,
-                            onOpenModule = { activeModuleId = it.id },
+                            onOpenModule = { mod ->
+                                session.moduleScrollOffsets.remove(mod.id)
+                                activeModuleId = mod.id
+                            },
                             onSuggestion = { query = it }
                         )
                     } else {
@@ -623,7 +653,10 @@ fun SettingsScreen(
                                 category = cat,
                                 vm = vm,
                                 scrollState = pageScrolls.getValue(cat),
-                                onOpenModule = { activeModuleId = it.id }
+                                onOpenModule = { mod ->
+                                    session.moduleScrollOffsets.remove(mod.id)
+                                    activeModuleId = mod.id
+                                }
                             )
                         }
                     }
@@ -3252,7 +3285,13 @@ private fun TopBarAndLaunchSection(vm: SonanceViewModel) {
     val brandSummary = buildString {
         append(if (vm.appDisplayName.isBlank()) "名称已隐藏" else vm.appDisplayName)
         append(" · ")
-        append(if (vm.topBarLogoId == "none") "无图标" else "自定义图标")
+        append(
+            when (vm.topBarLogoId) {
+                "none" -> "无图标"
+                "custom" -> "自定义图片"
+                else -> "自定义图标"
+            }
+        )
     }
     val dimSummary = if (vm.listHeaderDimPct <= 0) "不压暗" else "压暗 ${vm.listHeaderDimPct}%"
     SettingsSectionCard(
@@ -3533,6 +3572,7 @@ private fun AudioOutputSettingsSection(vm: SonanceViewModel) {
         append(if (vm.usbExclusiveEnabled) "USB 独占开" else "USB 独占关")
         append(if (vm.gaplessEnabled) " · 无缝" else " · 曲间停顿")
         if (vm.crossfadeEnabled) append(" · 淡化 ${vm.crossfadeSec} 秒")
+        if (vm.errorAutoSkipSec > 0) append(" · 失败 ${vm.errorAutoSkipSec} 秒切歌") else append(" · 失败不自动切")
         if (vm.playToastEnabled) append(" · 播放提示开")
         if (vm.allowMixWithOthers) append(" · 允许混音")
     }
@@ -3627,6 +3667,24 @@ private fun AudioOutputSettingsSection(vm: SonanceViewModel) {
                 valueText = "${vm.crossfadeSec} 秒",
                 value = (vm.crossfadeSec - 1) / 9f
             ) { f -> vm.changeCrossfadeSec((1 + f * 9).roundToInt()) }
+        }
+        SettingsSwitchRow(
+            title = "播放失败自动切换下一曲",
+            subtitle = if (vm.errorAutoSkipSec > 0) {
+                "曲目报错或取流失败时，等待 ${vm.errorAutoSkipSec} 秒后自动播放下一首"
+            } else {
+                "曲目报错时停留在当前歌曲，不自动切换"
+            },
+            checked = vm.errorAutoSkipSec > 0,
+            onCheckedChange = { vm.toggleErrorAutoSkip(it) }
+        )
+        if (vm.errorAutoSkipSec > 0) {
+            Spacer(Modifier.height(4.dp))
+            SliderLine(
+                label = "失败等待时长",
+                valueText = "${vm.errorAutoSkipSec} 秒",
+                value = (vm.errorAutoSkipSec - 1) / 9f
+            ) { f -> vm.changeErrorAutoSkipSec((1 + f * 9).roundToInt()) }
         }
         SettingsSwitchRow(
             title = "播放提示",
@@ -3838,7 +3896,7 @@ private fun PlayControlSettingsSection(vm: SonanceViewModel) {
     } else {
         "主界面${vm.playBtnShape.label} / 悬浮卡${vm.miniPlayBtnShape.label}"
     }
-    val summary = "${vm.playBtnColorMode.label}配色 · $shapeSummary · ${styleName}图标 (${vm.playBtnIconScale}%)" +
+    val summary = "${vm.playBtnColorMode.label}配色 · $shapeSummary · ${vm.playBtnSize.label}尺寸 · ${styleName}图标 (${vm.playBtnIconScale}%)" +
         if (vm.playBtnHaptics) " · 震动开启" else ""
 
     SettingsSectionCard(
@@ -3944,6 +4002,40 @@ private fun PlayControlSettingsSection(vm: SonanceViewModel) {
         }
         Text(
             "播放主界面与底部悬浮卡片播放器可分别选择「水滴按钮」（流体水滴持续律动）或「普通按钮」（稳定正圆）。",
+            style = MaterialTheme.typography.labelSmall,
+            color = skin.textDim,
+            modifier = Modifier.padding(top = 6.dp, bottom = 12.dp)
+        )
+
+        Text("播放主界面 · 按钮大小", style = MaterialTheme.typography.titleSmall, color = skin.text)
+        Spacer(Modifier.height(8.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            com.sonance.player.data.PlayButtonSize.entries.forEach { sz ->
+                val selected = sz == vm.playBtnSize
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (selected) skin.accentGlow else skin.surface2)
+                        .border(
+                            if (selected) 1.dp else 0.dp,
+                            if (selected) skin.accent else Color.Transparent,
+                            RoundedCornerShape(10.dp)
+                        )
+                        .clickable { vm.changePlayBtnSize(sz) }
+                        .padding(vertical = 11.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        sz.label,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (selected) skin.accent else skin.textMuted
+                    )
+                }
+            }
+        }
+        Text(
+            "调节播放页中间播放/暂停按钮大小（默认「大」，与原版一致；悬浮卡片与迷你条不受影响）。",
             style = MaterialTheme.typography.labelSmall,
             color = skin.textDim,
             modifier = Modifier.padding(top = 6.dp, bottom = 12.dp)
@@ -4222,6 +4314,20 @@ private fun PlayerVisualsSettingsSection(vm: SonanceViewModel) {
             subtitle = "关闭时显示程序生成的艺术替代封面；开启后替换为歌曲真实专辑封面，背景与唱片中心色同步重算",
             checked = vm.coverWallUseRealCover,
             onCheckedChange = vm::changeCoverWallUseRealCover
+        )
+        Spacer(Modifier.height(8.dp))
+        SettingsSwitchRow(
+            title = "播放呼吸封面缩放",
+            subtitle = "播放时封面随节奏轻柔呼吸缩放；关闭后封面始终保持固定尺寸",
+            checked = vm.playerCoverBreathEnabled,
+            onCheckedChange = vm::changePlayerCoverBreathEnabled
+        )
+        Spacer(Modifier.height(8.dp))
+        SettingsSwitchRow(
+            title = "播放页全屏（隐藏状态栏）",
+            subtitle = "进入播放主界面时隐藏顶部系统状态栏，屏幕边缘下滑可临时呼出",
+            checked = vm.playerHideStatusBar,
+            onCheckedChange = vm::changePlayerHideStatusBar
         )
         Spacer(Modifier.height(8.dp))
         SettingsSwitchRow(

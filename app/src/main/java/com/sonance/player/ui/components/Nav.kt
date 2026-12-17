@@ -29,9 +29,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import com.sonance.player.data.CustomBackdropStore
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -102,8 +106,9 @@ fun SideNavigation(
     onOpenDlna: () -> Unit = {},
     /** 左上角的品牌名（= 应用显示名，可在双击时修改） */
     appName: String = "Sonance",
-    /** 左上角的品牌图案（AppIcons id，空串 = 内置 Logo） */
+    /** 左上角的品牌图案（AppIcons id，空串 = 内置 Logo，"custom" = 自定义上传图片） */
     logoId: String = "",
+    customLogoRev: Int = 0,
     /**
      * **双击**左上角「图标 + 名称」触发的动作。
      *
@@ -151,6 +156,12 @@ fun SideNavigation(
             // 这样左上角看起来就是桌面那个图标的缩小版
             val brandIcon = AppIcons.byId(logoId.ifBlank { AppIcons.DEFAULT_ID })
             val logoNone = logoId == "none"
+            val railContext = LocalContext.current
+            val customLogoBmp = remember(logoId, customLogoRev) {
+                if (logoId == "custom") {
+                    CustomBackdropStore.loadTopBarLogo(railContext, customLogoRev)?.asImageBitmap()
+                } else null
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -185,11 +196,20 @@ fun SideNavigation(
                     contentAlignment = Alignment.Center
                 ) {
                     if (!logoNone) {
-                        androidx.compose.foundation.Image(
-                            painter = painterResource(brandIcon.preview),
-                            contentDescription = null,
-                            modifier = Modifier.fillMaxSize()
-                        )
+                        if (customLogoBmp != null) {
+                            androidx.compose.foundation.Image(
+                                bitmap = customLogoBmp,
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            androidx.compose.foundation.Image(
+                                painter = painterResource(brandIcon.preview),
+                                contentDescription = null,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
                     }
                 }
                 if (expanded) {
@@ -424,12 +444,13 @@ fun AppTopBar(
     subtitleInline: Boolean = false,
     actions: @Composable (() -> Unit)? = null,
     /**
-     * 标题左边那个小方块的图案（`AppIcons` 的 id）。空串 = 内置的 Logo 矢量图。
+     * 标题左边那个小方块的图案（`AppIcons` 的 id）。空串 = 内置的 Logo 矢量图，"custom" = 自定义上传图片。
      *
      * ⚠️ 这是**应用内**的顶栏图标，和桌面启动器图标是两码事
      * （那个走 `AppIconSwitcher` / `activity-alias`）。
      */
     logoId: String = "",
+    customLogoRev: Int = 0,
     /**
      * **双击**标题（或左侧 logo）触发的动作，null 就没有这个手势。
      *
@@ -525,7 +546,22 @@ fun AppTopBar(
                     ),
                 contentAlignment = Alignment.Center
             ) {
-                if (logoId.isNotBlank()) {
+                val topBarContext = LocalContext.current
+                val customLogoBmp = remember(logoId, customLogoRev) {
+                    if (logoId == "custom") {
+                        CustomBackdropStore.loadTopBarLogo(topBarContext, customLogoRev)?.asImageBitmap()
+                    } else null
+                }
+                if (customLogoBmp != null) {
+                    androidx.compose.foundation.Image(
+                        bitmap = customLogoBmp,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clip(RoundedCornerShape(8.dp))
+                    )
+                } else if (logoId.isNotBlank()) {
                     // 用户挑的图案：直接用 AppIcons 里那份预览图，
                     // 和设置页 / 编辑面板里看到的是同一张
                     androidx.compose.foundation.Image(

@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -31,6 +32,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -872,7 +874,7 @@ private fun LxExploreBody(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp)
                         ) {
-                            items(featured, key = { "feat_${it.id}" }) { sheet ->
+                            itemsIndexed(featured, key = { idx, it -> "feat_${idx}_${it.id}" }) { _, sheet ->
                                 NocturneFeatureCard(
                                     sheet = sheet,
                                     onClick = { openSheetSummary(sheet) }
@@ -1122,7 +1124,7 @@ private fun LxSongSearchBody(
             }
             itemsIndexed(
                 items = vm.lxSongResults,
-                key = { _, t -> "${platform.id}:${t.remoteId}" }
+                key = { idx, t -> "${idx}_${platform.id}:${t.remoteId}" }
             ) { index, track ->
                 val songId = remoteSongId(platform.sourceId, track.remoteId)
                 OnlineTrackRow(
@@ -1337,7 +1339,7 @@ private fun LxArtistSearchBody(
                 ) {
                     itemsIndexed(
                         items = artistTracks,
-                        key = { _, t -> "artist_${artistName}_${t.remoteId}" }
+                        key = { idx, t -> "artist_${artistName}_${idx}_${t.remoteId}" }
                     ) { index, track ->
                         val songId = remoteSongId(platform.sourceId, track.remoteId)
                         OnlineTrackRow(
@@ -1396,7 +1398,7 @@ private fun LxArtistSearchBody(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                items(artistGroups, key = { (name, _) -> "artist_card_$name" }) { (name, tracks) ->
+                itemsIndexed(artistGroups, key = { idx, pair -> "artist_card_${idx}_${pair.first}" }) { _, (name, tracks) ->
                     val cover = rememberRemoteCover(tracks.firstOrNull { !it.coverUrl.isNullOrBlank() }?.coverUrl, 240)
                     Row(
                         modifier = Modifier
@@ -1814,7 +1816,13 @@ private fun LxScriptPickerDialog(
         textContentColor = skin.textMuted,
         title = { Text(if (vm.lxScripts.isEmpty()) "导入洛雪音源脚本" else "切换洛雪音源脚本") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 360.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 if (vm.lxScripts.isEmpty()) {
                     Text(
                         "尚未导入任何洛雪 .js 音源脚本，可从本地文件选择或直接输入直链 URL 导入。",
@@ -1902,7 +1910,13 @@ internal fun LxImportUrlDialog(
         textContentColor = skin.textMuted,
         title = { Text("通过 URL 导入洛雪音源") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 360.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 Text(
                     "请输入标准洛雪 v2（globalThis.lx）.js 脚本的 http / https 直链，导入后将自动校验并启用。",
                     style = MaterialTheme.typography.bodySmall,
@@ -1999,7 +2013,13 @@ internal fun LxTrackActionDialog(
             Text(track.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 360.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 val subtitle = listOf(track.artist, track.album).filter { it.isNotBlank() }.joinToString(" · ")
                 if (subtitle.isNotBlank()) {
                     Text(subtitle, style = MaterialTheme.typography.bodySmall, color = skin.textMuted)

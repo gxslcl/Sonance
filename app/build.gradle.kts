@@ -15,8 +15,8 @@ android {
         applicationId = "com.sonance.player"
         minSdk = 24
         targetSdk = 35
-        versionCode = 22
-        versionName = "2.6.1"
+        versionCode = 23
+        versionName = "2.6.5"
         resourceConfigurations += listOf("zh", "en")
         ndk {
             // 同时支持 64 位与 32 位设备，兼容 Android 7+ 老机型、车机与 Hi-Fi 播放器

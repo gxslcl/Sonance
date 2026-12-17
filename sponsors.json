@@ -1,7 +1,9 @@
 [
   { "name": "甲壳虫0101", "vip": true, "times": 4, "date": "2026.11" },
+  { "name": "弓矢斯张", "vip": true, "date": "2026.12" },
   { "name": "Jesskimer", "vip": true, "date": "2026.11" },
   { "name": "幼稚的事", "vip": true, "times": 2, "date": "2026.11" },
+  { "name": "云凡", "date": "2026.12" },
   { "name": "猛独侵袭", "date": "2026.12" },
   { "name": "落叶随风", "date": "2026.12" },
   { "name": "Feng", "date": "2026.12" },

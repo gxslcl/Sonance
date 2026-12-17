@@ -60,6 +60,7 @@ data class LxStreamResolution(
     val url: String? = null,
     val quality: String? = null,
     val format: String? = null,
+    val headers: Map<String, String> = emptyMap(),
     val error: String? = null
 )
 
@@ -92,6 +93,7 @@ class LxRuntime(private val context: Context) {
         val url: String,
         val quality: String,
         val format: String,
+        val headers: Map<String, String>,
         val expiresAtMs: Long
     )
 
@@ -99,8 +101,10 @@ class LxRuntime(private val context: Context) {
         val url: String? = null,
         val qualityLabel: String? = null,
         val format: String? = null,
+        val headers: Map<String, String> = emptyMap(),
         val error: String? = null,
-        val updatedAtMs: Long = 0L
+        val updatedAtMs: Long = 0L,
+        val expiresAtMs: Long = 0L
     )
 
     private val streamCache = ConcurrentHashMap<String, CachedStream>()
@@ -110,7 +114,7 @@ class LxRuntime(private val context: Context) {
     private var webView: WebView? = null
     private var webViewPaused: Boolean = false
     private val idlePauseRunnable = Runnable {
-        if (pendingCalls.isEmpty() && pendingInits.isEmpty() && !webViewPaused) {
+        if (pendingCalls.isEmpty() && pendingInits.isEmpty() && activeConnections.isEmpty() && !webViewPaused) {
             runCatching { webView?.onPause() }
             webViewPaused = true
         }
@@ -126,8 +130,8 @@ class LxRuntime(private val context: Context) {
 
     private fun scheduleIdlePause() {
         mainHandler.removeCallbacks(idlePauseRunnable)
-        if (pendingCalls.isEmpty() && pendingInits.isEmpty()) {
-            mainHandler.postDelayed(idlePauseRunnable, 3_000L)
+        if (pendingCalls.isEmpty() && pendingInits.isEmpty() && activeConnections.isEmpty()) {
+            mainHandler.postDelayed(idlePauseRunnable, IDLE_PAUSE_DELAY_MS)
         }
     }
 
@@ -307,13 +311,16 @@ class LxRuntime(private val context: Context) {
                     url = cached.url,
                     qualityLabel = qLabel,
                     format = cached.format,
+                    headers = cached.headers,
                     error = null,
-                    updatedAtMs = now
+                    updatedAtMs = now,
+                    expiresAtMs = cached.expiresAtMs
                 )
                 return LxStreamResolution(
                     url = cached.url,
                     quality = cached.quality,
-                    format = cached.format
+                    format = cached.format,
+                    headers = cached.headers
                 )
             } else {
                 streamCache.remove(cacheKey)
@@ -342,25 +349,31 @@ class LxRuntime(private val context: Context) {
         var lastError: String? = null
         for (q in candidates) {
             val callRes = invokeMusicUrlOnce(platform, q, musicInfo)
-            val url = callRes.getOrNull()?.trim().orEmpty()
+            val parsed = parseMusicUrlResult(callRes.getOrNull().orEmpty())
+            val url = parsed.first
+            val headers = parsed.second
             if (callRes.isSuccess && (url.startsWith("http://", ignoreCase = true) || url.startsWith("https://", ignoreCase = true))) {
                 val format = LxQuality.formatFor(q, url)
                 val qLabel = LxQuality.byId(q).badge
                 val resolvedNow = System.currentTimeMillis()
+                val expiresAt = computeStreamExpiresAtMs(url, resolvedNow)
                 streamCache[cacheKey] = CachedStream(
                     url = url,
                     quality = q,
                     format = format,
-                    expiresAtMs = resolvedNow + STREAM_CACHE_TTL_MS
+                    headers = headers,
+                    expiresAtMs = expiresAt
                 )
                 lastTrackMeta[trackKey] = LastTrackMeta(
                     url = url,
                     qualityLabel = qLabel,
                     format = format,
+                    headers = headers,
                     error = null,
-                    updatedAtMs = resolvedNow
+                    updatedAtMs = resolvedNow,
+                    expiresAtMs = expiresAt
                 )
-                return LxStreamResolution(url = url, quality = q, format = format)
+                return LxStreamResolution(url = url, quality = q, format = format, headers = headers)
             }
 
             val err = callRes.exceptionOrNull()?.message?.takeIf { it.isNotBlank() }
@@ -380,11 +393,29 @@ class LxRuntime(private val context: Context) {
         val meta = lastTrackMeta[trackKey] ?: return ""
         val url = meta.url.orEmpty()
         if (url.isBlank()) return ""
-        return if (System.currentTimeMillis() - meta.updatedAtMs <= STREAM_CACHE_TTL_MS) url else ""
+        val now = System.currentTimeMillis()
+        val exp = if (meta.expiresAtMs > 0L) meta.expiresAtMs else meta.updatedAtMs + STREAM_CACHE_TTL_MS
+        return if (now < exp) url else ""
+    }
+
+    fun cachedStreamHeaders(platform: String, remoteId: String): Map<String, String> {
+        val trackKey = trackMetaKey(platform, remoteId)
+        val meta = lastTrackMeta[trackKey] ?: return emptyMap()
+        val now = System.currentTimeMillis()
+        val exp = if (meta.expiresAtMs > 0L) meta.expiresAtMs else meta.updatedAtMs + STREAM_CACHE_TTL_MS
+        return if (now < exp) meta.headers else emptyMap()
     }
 
     fun hasFreshStream(platform: String, remoteId: String): Boolean =
         cachedStreamUrl(platform, remoteId).isNotBlank()
+
+    /** 作废单首曲目的全部脚本流缓存（播放遇 403/410/断流/HTML 错页时强制重取新票）。 */
+    fun invalidateTrack(platform: String, remoteId: String) {
+        val trackKey = trackMetaKey(platform, remoteId)
+        lastTrackMeta.remove(trackKey)
+        val marker = "|$trackKey|"
+        streamCache.keys.filter { it.contains(marker) }.forEach { streamCache.remove(it) }
+    }
 
     /**
      * 把「从别的平台借来的」已解析地址镜像到原曲的缓存键下。
@@ -610,7 +641,12 @@ class LxRuntime(private val context: Context) {
                         window.__sonanceLxHttpDone(${jsString(reqId)}, ${jsString(response)});
                     """.trimIndent()
                     mainHandler.post {
-                        runCatching { webView?.evaluateJavascript(callbackJs, null) }
+                        runCatching {
+                            val wv = webView ?: return@runCatching
+                            resumeWebViewOnMainLocked(wv)
+                            wv.evaluateJavascript(callbackJs, null)
+                            scheduleIdlePause()
+                        }
                     }
                 }
             }
@@ -711,20 +747,30 @@ class LxRuntime(private val context: Context) {
             var redirects = 0
             var currentMethod = method
             var responseJson: String? = null
+            var crossOriginRedirected = false
 
             while (responseJson == null) {
-                val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                val parsedUrl = URL(currentUrl)
+                val conn = (parsedUrl.openConnection() as HttpURLConnection).apply {
                     requestMethod = currentMethod
                     connectTimeout = timeoutMs
                     readTimeout = timeoutMs
                     instanceFollowRedirects = false
-                    setRequestProperty("Accept-Encoding", "gzip, identity")
+                    setRequestProperty("Accept-Encoding", "gzip, deflate, identity")
                     var hasUserAgent = false
                     if (headersObj != null) {
                         val keys = headersObj.keys()
                         while (keys.hasNext()) {
                             val k = keys.next()
                             val v = headersObj.opt(k)?.toString() ?: continue
+                            if (crossOriginRedirected && (
+                                    k.equals("cookie", ignoreCase = true) ||
+                                    k.equals("authorization", ignoreCase = true) ||
+                                    k.equals("host", ignoreCase = true)
+                                )
+                            ) {
+                                continue
+                            }
                             if (k.equals("user-agent", ignoreCase = true)) hasUserAgent = true
                             setRequestProperty(k, v)
                         }
@@ -741,7 +787,11 @@ class LxRuntime(private val context: Context) {
                     val location = conn.getHeaderField("Location")
                     if (code in 300..399 && !location.isNullOrBlank() && redirects < followMax) {
                         redirects++
-                        currentUrl = URL(URL(currentUrl), location).toString()
+                        val nextUrl = URL(parsedUrl, location)
+                        if (!nextUrl.host.equals(parsedUrl.host, ignoreCase = true)) {
+                            crossOriginRedirected = true
+                        }
+                        currentUrl = nextUrl.toString()
                         if (code == 301 || code == 302 || code == 303) currentMethod = "GET"
                         continue
                     }
@@ -761,8 +811,11 @@ class LxRuntime(private val context: Context) {
                     }.getOrNull()
                     val encoding = conn.contentEncoding.orEmpty().lowercase(Locale.ROOT)
                     val bodyBytes = rawStream?.use { stream ->
-                        val decodedStream = if (encoding.contains("gzip")) GZIPInputStream(stream) else stream
-                        decodedStream.readBytes()
+                        when {
+                            encoding.contains("gzip") -> GZIPInputStream(stream).readBytes()
+                            encoding.contains("deflate") -> zlibInflate(stream.readBytes())
+                            else -> stream.readBytes()
+                        }
                     } ?: ByteArray(0)
 
                     responseJson = JSONObject().apply {
@@ -1041,7 +1094,16 @@ class LxRuntime(private val context: Context) {
                 try {
                     Promise.resolve(requestHandler({ source: source, action: action, info: info }))
                         .then(function (val) {
-                            const out = val == null ? '' : (typeof val === 'string' ? val : (val.url || JSON.stringify(val)));
+                            let out = '';
+                            if (val == null) {
+                                out = '';
+                            } else if (typeof val === 'string') {
+                                out = val;
+                            } else if (typeof val === 'object' && val.url && val.headers && typeof val.headers === 'object') {
+                                out = JSON.stringify({ __sonanceStructured: true, url: String(val.url), headers: val.headers });
+                            } else {
+                                out = val.url ? String(val.url) : JSON.stringify(val);
+                            }
                             SonanceLxBridge.resolveCall(callId, true, String(out));
                         })
                         .catch(function (err) {
@@ -1171,8 +1233,77 @@ class LxRuntime(private val context: Context) {
     companion object {
         private const val INIT_TIMEOUT_MS = 12_000L
         private const val CALL_TIMEOUT_MS = 20_000L
-        private const val STREAM_CACHE_TTL_MS = 4 * 60_000L
+        private const val IDLE_PAUSE_DELAY_MS = 10_000L
+        internal const val STREAM_CACHE_TTL_MS = 4 * 60_000L
+        private const val EXPIRY_SAFETY_MARGIN_MS = 20_000L
+        private const val MIN_VALID_TTL_MS = 5_000L
+        private const val MAX_PARSED_TTL_MS = 6 * 3_600_000L
         private const val DEFAULT_UA =
             "lx-music-request/2.0.0"
+
+        private val EXPLICIT_EXPIRY_KEYS = setOf("exp", "expires", "expire", "e", "deadline", "wstime")
+
+        /**
+         * 解析脚本 `musicUrl` 返回值：兼容纯 URL 字符串与 `{ __sonanceStructured: true, url, headers }`。
+         */
+        internal fun parseMusicUrlResult(raw: String): Pair<String, Map<String, String>> {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) return "" to emptyMap()
+            if (trimmed.startsWith("{")) {
+                val obj = runCatching { JSONObject(trimmed) }.getOrNull()
+                if (obj != null && obj.optBoolean("__sonanceStructured", false)) {
+                    val url = obj.optString("url").trim()
+                    val hdrsObj = obj.optJSONObject("headers")
+                    val headers = if (hdrsObj != null) {
+                        buildMap {
+                            val keys = hdrsObj.keys()
+                            while (keys.hasNext()) {
+                                val k = keys.next().trim()
+                                val v = hdrsObj.opt(k)?.toString()?.trim().orEmpty()
+                                if (k.isNotEmpty() && v.isNotEmpty()) put(k, v)
+                            }
+                        }
+                    } else {
+                        emptyMap()
+                    }
+                    return url to headers
+                }
+            }
+            return trimmed to emptyMap()
+        }
+
+        /**
+         * 计算音频签名 URL 的有效截止时间：
+         * 若 URL Query 中携带显式过期时间戳（如 `exp=` / `expires=` / `deadline=` / 十六进制 `wsTime=`），
+         * 则提前 20 秒过期并与默认 4 分钟 TTL 取较小值，防止中继短命票据在缓存期内失效后仍被复用。
+         */
+        internal fun computeStreamExpiresAtMs(url: String, nowMs: Long): Long {
+            val defaultExp = nowMs + STREAM_CACHE_TTL_MS
+            val query = url.substringAfter('?', "").substringBefore('#')
+            if (query.isEmpty()) return defaultExp
+            var earliestExplicit = Long.MAX_VALUE
+            for (part in query.split('&')) {
+                val eq = part.indexOf('=')
+                if (eq <= 0) continue
+                val key = part.substring(0, eq).trim().lowercase(Locale.ROOT)
+                if (key !in EXPLICIT_EXPIRY_KEYS) continue
+                val rawVal = part.substring(eq + 1).trim()
+                if (rawVal.isEmpty()) continue
+                val parsedMs = when {
+                    key == "wstime" && rawVal.length == 8 && rawVal.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' } ->
+                        rawVal.toLongOrNull(16)?.times(1000L)
+                    rawVal.all { it.isDigit() } && rawVal.length == 10 ->
+                        rawVal.toLongOrNull()?.times(1000L)
+                    rawVal.all { it.isDigit() } && rawVal.length == 13 ->
+                        rawVal.toLongOrNull()
+                    else -> null
+                } ?: continue
+                if (parsedMs in (nowMs + MIN_VALID_TTL_MS)..(nowMs + MAX_PARSED_TTL_MS)) {
+                    val safeExp = (parsedMs - EXPIRY_SAFETY_MARGIN_MS).coerceAtLeast(nowMs + MIN_VALID_TTL_MS)
+                    if (safeExp < earliestExplicit) earliestExplicit = safeExp
+                }
+            }
+            return minOf(defaultExp, earliestExplicit)
+        }
     }
 }

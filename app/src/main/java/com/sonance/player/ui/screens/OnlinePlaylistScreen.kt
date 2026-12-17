@@ -216,7 +216,7 @@ fun OnlinePlaylistScreen(
                 ) {
                     itemsIndexed(
                         items = tracks,
-                        key = { _, t -> t.remoteId }
+                        key = { idx, t -> "${idx}_${t.remoteId}" }
                     ) { index, track ->
                         val checked = track.remoteId in selectedIds
                         OnlineTrackRow(

@@ -233,6 +233,17 @@ enum class PlayButtonShape(val id: String, val label: String) {
     }
 }
 
+/** 播放主界面播放/暂停按钮尺寸：小 / 中 / 大（默认「大」，与现行 66dp 尺寸一致）。 */
+enum class PlayButtonSize(val id: String, val label: String, val scale: Float) {
+    SMALL("small", "小", 0.78f),
+    MEDIUM("medium", "中", 0.89f),
+    LARGE("large", "大", 1.0f);
+
+    companion object {
+        fun fromId(id: String?): PlayButtonSize = entries.firstOrNull { it.id == id } ?: LARGE
+    }
+}
+
 /**
  * 播放页封面颜色的「包裹方式」—— 决定颜色从封面的哪一侧向外晕开。
  *

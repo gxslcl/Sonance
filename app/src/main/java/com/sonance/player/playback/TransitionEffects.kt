@@ -147,7 +147,7 @@ internal class TransitionEffects internal constructor(
         if (!player.isPlaying || awaitingTransition || !config.crossfadeEnabled) return
         val dur = player.duration
         val fadeMs = config.crossfadeSec * 1000L
-        if (dur <= 0L || fadeMs <= 0L || !player.hasNextMediaItem()) return
+        if (dur <= 0L || fadeMs <= 0L || player.repeatMode == Player.REPEAT_MODE_ONE || !player.hasNextMediaItem()) return
         val remaining = dur - player.currentPosition
         val delayMs = if (remaining <= fadeMs + 200L) {
             TICK_MS
@@ -158,6 +158,11 @@ internal class TransitionEffects internal constructor(
     }
 
     internal fun onConfigChanged() {
+        if (!config.crossfadeEnabled && (fading || awaitingTransition)) {
+            fading = false
+            awaitingTransition = false
+            writeVolume(userVolume)
+        }
         scheduleNextTick()
     }
 
@@ -299,10 +304,18 @@ internal class TransitionEffects internal constructor(
             val commit = switchCommit
             switchCommit = null
             switchFading = false
-            // 切歌前必须先把瞬时音量归还到 userVolume，否则随后的换曲淡入（若启用）
-            // 或直通播放会读到/停留在 0
-            writeVolume(userVolume)
-            commitSwitch(commit)
+            // 淡入淡出开启时保持音量在 0 直接切轨，避免在切歌前瞬间回拉到 userVolume 导致旧歌尾音爆一下；
+            // 若切轨后未进入淡入（如关闭了淡入淡出、或目标与当前同曲），再立即归还 userVolume。
+            if (config.crossfadeEnabled && player.playWhenReady) {
+                writeVolume(0f)
+                commitSwitch(commit)
+                if (!fading && !switchFading) {
+                    writeVolume(userVolume)
+                }
+            } else {
+                writeVolume(userVolume)
+                commitSwitch(commit)
+            }
             scheduleNextTick()
             return
         }
@@ -352,8 +365,12 @@ internal class TransitionEffects internal constructor(
         if (dur <= 0L) return
         val fadeMs = config.crossfadeSec * 1000L
         val remaining = dur - player.currentPosition
-        // 比淡化时长还短的歌不做结尾淡出（否则整首都在渐弱）；末首无下一曲也不淡出
-        if (remaining in 1..fadeMs && player.currentPosition >= fadeMs && player.hasNextMediaItem()) {
+        // 比淡化时长还短的歌不做结尾淡出（否则整首都在渐弱）；单曲循环或末首无下一曲也不淡出
+        if (player.repeatMode != Player.REPEAT_MODE_ONE &&
+            remaining in 1..fadeMs &&
+            player.currentPosition >= fadeMs &&
+            player.hasNextMediaItem()
+        ) {
             beginFade(lastLogicalVolume, 0f, remaining, out = true)
         }
     }
@@ -400,16 +417,19 @@ internal class TransitionEffects internal constructor(
             }
             cancelSwitchFade(restoreVolume = true)
         }
+        val wasAwaiting = awaitingTransition
         awaitingTransition = false
         // 同曲单曲循环重头再来时不做交叉淡入，避免循环瞬间音量骤降
         val willCrossfadeIn = reason != Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT &&
             config.crossfadeEnabled &&
             player.playWhenReady
-        if (fading) {
+        if (fading || wasAwaiting) {
             fading = false
             if (!willCrossfadeIn) {
                 writeVolume(userVolume)
             }
+        } else if (!willCrossfadeIn && !switchFading) {
+            ensureActiveVolume()
         }
         cancelGap()
         // 关闭无缝：只在自动续播且新曲已就绪时插停顿；若仍在 BUFFERING，缓冲本身已形成停顿，
@@ -457,6 +477,17 @@ internal class TransitionEffects internal constructor(
 
     internal fun isSwitchFadingNow(): Boolean = switchFading
 
+    /** 手动切歌（上/下一曲、点歌、滑切）在「淡入淡出」开启时的旧曲淡出时长；关闭时返回 0。 */
+    internal fun manualSwitchFadeMs(): Long {
+        if (!config.crossfadeEnabled) return 0L
+        return if (switchFading) {
+            // 连续快切时缩短残留淡出，保持手势/连点响应利落
+            120L
+        } else {
+            (config.crossfadeSec * 160L).coerceIn(320L, 650L)
+        }
+    }
+
     internal fun isGapHoldingNow(): Boolean = gapPending
 
     internal fun cancelGapIfPending() {
@@ -464,9 +495,20 @@ internal class TransitionEffects internal constructor(
     }
 
     internal fun ensureActiveVolume() {
-        if (!fading && !switchFading && player.volume <= 0f && userVolume > 0f) {
+        if (!fading && !switchFading && !awaitingTransition &&
+            userVolume > 0f && (player.volume <= 0.001f || lastLogicalVolume <= 0.001f)
+        ) {
             writeVolume(userVolume)
         }
+    }
+
+    override fun onRepeatModeChanged(repeatMode: Int) {
+        if (repeatMode == Player.REPEAT_MODE_ONE && ((fading && fadeOut) || awaitingTransition)) {
+            fading = false
+            awaitingTransition = false
+            writeVolume(userVolume)
+        }
+        scheduleNextTick()
     }
 
     override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -486,9 +528,10 @@ internal class TransitionEffects internal constructor(
             // 淡出期间被暂停（如耳机按键/通知栏）：放弃延迟切歌并恢复用户音量
             cancelSwitchFade(restoreVolume = true)
         }
-        if (!playWhenReady && fading && fadeOut) {
-            // 蓝牙断连/暂停打断曲尾淡出时，防止定时步进把音量彻底写到 0
+        if (!playWhenReady && ((fading && fadeOut) || awaitingTransition)) {
+            // 蓝牙断连/暂停打断曲尾淡出时，防止定时步进把音量彻底写到 0 或残留在 0
             fading = false
+            awaitingTransition = false
             writeVolume(userVolume)
         }
         if (playWhenReady) {
@@ -522,10 +565,13 @@ internal class TransitionEffects internal constructor(
             cancelSwitchFade(restoreVolume = true)
         }
         cancelGap()
+        val wasAwaiting = awaitingTransition
         awaitingTransition = false
-        if (fading) {
+        if (fading || wasAwaiting) {
             fading = false
             writeVolume(userVolume)
+        } else if (!switchFading) {
+            ensureActiveVolume()
         }
         scheduleNextTick()
     }

@@ -186,6 +186,7 @@ fun VisualizerOverlay(
     var showLyrics by remember { mutableStateOf(prefs.vizShowLyrics) }
     var colorIndex by remember { mutableStateOf(prefs.vizColorIndex) }
     var barWidth by remember { mutableStateOf(prefs.vizBarWidth) }
+    var barSquareCap by remember { mutableStateOf(prefs.vizBarSquareCap) }
 
     // ===== 背景（和歌词页同一套玻璃参数，但各存一份）=====
     //
@@ -357,6 +358,7 @@ fun VisualizerOverlay(
             sensitivity = sensitivity,
             showFps = showFps,
             barWidthRatio = barWidth,
+            barSquareCap = barSquareCap,
             attack = attack,
             decayDamping = decayDamping,
             gravity = gravity,
@@ -640,6 +642,7 @@ fun VisualizerOverlay(
                 showControls = showControls,
                 colorIndex = colorIndex,
                 barWidth = barWidth,
+                barSquareCap = barSquareCap,
                 accentPreview = barColor,
                 hideStatusBar = hideStatusBar,
                 onHideStatusBar = onHideStatusBarChange,
@@ -675,6 +678,10 @@ fun VisualizerOverlay(
                 onBarWidth = {
                     barWidth = it
                     prefs.vizBarWidth = it
+                },
+                onBarSquareCap = {
+                    barSquareCap = it
+                    prefs.vizBarSquareCap = it
                 },
                 attack = attack,
                 decayDamping = decayDamping,
@@ -750,6 +757,8 @@ fun VisualizerOverlay(
                     prefs.vizSensitivity = 0.82f
                     barWidth = 0.65f
                     prefs.vizBarWidth = 0.65f
+                    barSquareCap = false
+                    prefs.vizBarSquareCap = false
                     colorIndex = VizColor.AMBER.ordinal
                     prefs.vizColorIndex = VizColor.AMBER.ordinal
                     attack = 0.28f
@@ -826,6 +835,7 @@ fun PanelVisualizer(
     val mirror = remember { prefs.vizMirror }
     val colorIndex = remember { prefs.vizColorIndex }
     val barWidth = remember { prefs.vizBarWidth }
+    val barSquareCap = remember { prefs.vizBarSquareCap }
     val attack = remember { prefs.vizAttack }
     val decayDamping = remember { prefs.vizDecayDamping }
     val gravity = remember { prefs.vizGravity }
@@ -888,6 +898,7 @@ fun PanelVisualizer(
             sensitivity = sensitivity,
             showFps = false,
             barWidthRatio = effectiveBarWidth,
+            barSquareCap = barSquareCap,
             attack = attack,
             decayDamping = decayDamping,
             gravity = gravity,
@@ -944,6 +955,7 @@ private fun VisualizerCanvas(
     sensitivity: Float,
     showFps: Boolean,
     barWidthRatio: Float,
+    barSquareCap: Boolean = false,
     /** 上升系数（每 1/60 秒逼近目标的比例） */
     attack: Float,
     /** 空气阻尼系数（1/秒） */
@@ -1381,23 +1393,24 @@ private fun VisualizerCanvas(
                                 )
                             } else {
                                 val bh = (maxH * amp).coerceAtLeast(1.8f)
-                                val rx = minOf(capR, bh * 0.48f)
+                                val rx = if (barSquareCap) 0f else minOf(capR, bh * 0.48f)
                                 barAndroidPath.addRoundRect(
                                     x, base - bh, xr, base,
                                     rx, rx,
                                     android.graphics.Path.Direction.CW
                                 )
                                 if (amp > 0.14f) {
+                                    val grx = if (barSquareCap) 0f else rx + glowPad
                                     barGlowAndroidPath.addRoundRect(
                                         x - glowPad, base - bh - glowPad * 0.6f,
                                         xr + glowPad, base,
-                                        rx + glowPad, rx + glowPad,
+                                        grx, grx,
                                         android.graphics.Path.Direction.CW
                                     )
                                 }
                                 if (mirror && bh > 4f) {
                                     val rh = (bh * 0.46f).coerceAtMost(maxH * 0.42f)
-                                    val rrx = minOf(capR * 0.78f, rh * 0.46f)
+                                    val rrx = if (barSquareCap) 0f else minOf(capR * 0.78f, rh * 0.46f)
                                     reflectAndroidPath.addRoundRect(
                                         x, base + reflectPad, xr, base + reflectPad + rh,
                                         rrx, rrx,
@@ -1761,6 +1774,7 @@ private fun VizSettingsPanel(
     showControls: Boolean,
     colorIndex: Int,
     barWidth: Float,
+    barSquareCap: Boolean,
     accentPreview: Color,
     onStyle: (VizStyle) -> Unit,
     onBarCount: (Int) -> Unit,
@@ -1771,6 +1785,7 @@ private fun VizSettingsPanel(
     onShowControls: (Boolean) -> Unit,
     onColor: (Int) -> Unit,
     onBarWidth: (Float) -> Unit,
+    onBarSquareCap: (Boolean) -> Unit,
     attack: Float,
     decayDamping: Float,
     gravity: Float,
@@ -1896,7 +1911,7 @@ private fun VizSettingsPanel(
                                     color = previewColor.copy(alpha = 0.55f + 0.42f * amp.coerceIn(0f, 1f)),
                                     topLeft = Offset(x, axisY - bh),
                                     size = Size(bw, bh),
-                                    cornerRadius = CornerRadius(bw / 2f, bw / 2f),
+                                    cornerRadius = if (barSquareCap) CornerRadius.Zero else CornerRadius(bw / 2f, bw / 2f),
                                     blendMode = previewBlend
                                 )
                             }
@@ -1995,6 +2010,16 @@ private fun VizSettingsPanel(
                 ) {
                     VizStyle.entries.forEach { s ->
                         SmallChip(s.label, s == style) { onStyle(s) }
+                    }
+                }
+            }
+
+            if (style == VizStyle.BARS) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("直立柱顶角", style = MaterialTheme.typography.labelMedium, color = skin.textMuted)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SmallChip("圆头", !barSquareCap) { onBarSquareCap(false) }
+                        SmallChip("方头", barSquareCap) { onBarSquareCap(true) }
                     }
                 }
             }

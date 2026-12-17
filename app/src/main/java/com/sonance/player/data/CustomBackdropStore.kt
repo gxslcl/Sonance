@@ -17,12 +17,82 @@ internal object CustomBackdropStore {
 
     enum class Slot(val fileName: String) {
         SHELL("shell_bg.jpg"),
-        PLAYER("player_bg.jpg")
+        PLAYER("player_bg.jpg"),
+        TOP_BAR_LOGO("top_bar_logo.png")
     }
 
     private const val DIR_NAME = "custom_backdrop"
     private const val MAX_EDGE_PX = 1920
+    private const val MAX_LOGO_EDGE_PX = 256
     private const val THUMB_EDGE_PX = 360
+
+    @Volatile
+    private var cachedLogoRev: Int = -1
+    @Volatile
+    private var cachedLogoBitmap: Bitmap? = null
+
+    fun saveTopBarLogo(context: Context, uri: Uri): Boolean = runCatching {
+        val resolver = context.contentResolver
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+        val w = bounds.outWidth
+        val h = bounds.outHeight
+        if (w <= 0 || h <= 0) return false
+
+        var sample = 1
+        val longest = maxOf(w, h)
+        while (longest / sample > MAX_LOGO_EDGE_PX * 2) sample *= 2
+
+        val decoded = resolver.openInputStream(uri)?.use {
+            BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample })
+        } ?: return false
+
+        val orientation = runCatching {
+            resolver.openInputStream(uri)?.use {
+                ExifInterface(it).getAttributeInt(
+                    ExifInterface.TAG_ORIENTATION,
+                    ExifInterface.ORIENTATION_NORMAL
+                )
+            } ?: ExifInterface.ORIENTATION_NORMAL
+        }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+
+        val rotated = applyExifOrientation(decoded, orientation)
+        val fitted = fitMaxEdge(rotated, MAX_LOGO_EDGE_PX)
+
+        val dst = fileOf(context, Slot.TOP_BAR_LOGO)
+        dst.parentFile?.mkdirs()
+        val tmp = File(dst.parentFile, "${Slot.TOP_BAR_LOGO.fileName}.tmp")
+        FileOutputStream(tmp).use { out ->
+            if (!fitted.compress(Bitmap.CompressFormat.PNG, 100, out)) {
+                return false
+            }
+        }
+        if (fitted !== rotated && !fitted.isRecycled) fitted.recycle()
+        if (rotated !== decoded && !rotated.isRecycled) rotated.recycle()
+        if (!decoded.isRecycled) decoded.recycle()
+
+        if (dst.exists()) dst.delete()
+        if (!tmp.renameTo(dst)) {
+            tmp.copyTo(dst, overwrite = true)
+            tmp.delete()
+        }
+        cachedLogoRev = -1
+        cachedLogoBitmap = null
+        true
+    }.onFailure {
+        Log.w("SonanceBackdrop", "保存左上角自定义图片失败: ${it.message}")
+    }.getOrDefault(false)
+
+    fun loadTopBarLogo(context: Context, rev: Int): Bitmap? {
+        val existing = cachedLogoBitmap
+        if (cachedLogoRev == rev && existing != null && !existing.isRecycled) {
+            return existing
+        }
+        val bmp = loadBitmap(context, Slot.TOP_BAR_LOGO)
+        cachedLogoRev = rev
+        cachedLogoBitmap = bmp
+        return bmp
+    }
 
     fun exists(context: Context, slot: Slot): Boolean =
         fileOf(context, slot).let { it.isFile && it.length() > 0L }

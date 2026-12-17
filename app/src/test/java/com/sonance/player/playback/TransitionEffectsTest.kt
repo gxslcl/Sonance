@@ -362,6 +362,120 @@ class TransitionEffectsTest {
         assertEquals(0.8f, harness.volume, 1e-3f)
     }
 
+    @Test
+    fun `repeat one never fades out at track tail and never mutes second play`() {
+        val scheduler = FakeScheduler()
+        val config = MutableTransitionConfig(crossfadeEnabled = true, crossfadeSec = 3, gaplessEnabled = true)
+        val harness = FakePlayerHarness(initialVolume = 1.0f)
+        harness.repeatMode = Player.REPEAT_MODE_ONE
+        harness.currentIndex = 1 // 非队尾，hasNextMediaItem() 在 Media3 下仍为 true
+        harness.durationMs = 180_000L
+        harness.positionMs = 177_500L
+        val fx = TransitionEffects(harness.player, config, scheduler)
+        harness.listeners.add(fx)
+        fx.start()
+
+        // 走过曲尾 3 秒，单曲循环不得压低音量
+        scheduler.advanceBy(3_500L)
+        assertEquals(1.0f, harness.volume, 1e-3f)
+
+        // 触发第二遍循环，音量仍保持 1.0f
+        harness.simulateRepeatTransition()
+        scheduler.advanceBy(500L)
+        assertEquals(1.0f, harness.volume, 1e-3f)
+    }
+
+    @Test
+    fun `switching to repeat one after fade out finished restores volume on repeat transition`() {
+        val scheduler = FakeScheduler()
+        val config = MutableTransitionConfig(crossfadeEnabled = true, crossfadeSec = 3, gaplessEnabled = true)
+        val harness = FakePlayerHarness(initialVolume = 0.9f)
+        harness.repeatMode = Player.REPEAT_MODE_ALL
+        harness.currentIndex = 1
+        harness.durationMs = 180_000L
+        harness.positionMs = 178_000L
+        val fx = TransitionEffects(harness.player, config, scheduler)
+        harness.listeners.add(fx)
+        fx.start()
+
+        // 在列表循环下淡出到 0 并进入 awaitingTransition（fading = false）
+        scheduler.advanceBy(2_500L)
+        assertEquals(0f, harness.volume, 1e-3f)
+
+        // 即使刚好在 awaitingTransition 窗口内发生 REPEAT 过渡，也必须把音量恢复回 userVolume
+        harness.repeatMode = Player.REPEAT_MODE_ONE
+        harness.simulateRepeatTransition()
+        assertEquals(0.9f, harness.volume, 1e-3f)
+    }
+
+    @Test
+    fun `seeking during awaitingTransition after fade out restores userVolume`() {
+        val scheduler = FakeScheduler()
+        val config = MutableTransitionConfig(crossfadeEnabled = true, crossfadeSec = 3, gaplessEnabled = true)
+        val harness = FakePlayerHarness(initialVolume = 0.85f)
+        harness.repeatMode = Player.REPEAT_MODE_ALL
+        harness.currentIndex = 1
+        harness.durationMs = 180_000L
+        harness.positionMs = 178_000L
+        val fx = TransitionEffects(harness.player, config, scheduler)
+        harness.listeners.add(fx)
+        fx.start()
+
+        scheduler.advanceBy(2_500L)
+        assertEquals(0f, harness.volume, 1e-3f)
+
+        // 曲尾 awaitingTransition 时用户手动拖进度条，音量必须立刻恢复
+        harness.simulateSeekWithinTrack(30_000L)
+        assertEquals(0.85f, harness.volume, 1e-3f)
+    }
+
+    @Test
+    fun `enabling repeat one mid fade out immediately restores userVolume`() {
+        val scheduler = FakeScheduler()
+        val config = MutableTransitionConfig(crossfadeEnabled = true, crossfadeSec = 3, gaplessEnabled = true)
+        val harness = FakePlayerHarness(initialVolume = 1.0f)
+        harness.repeatMode = Player.REPEAT_MODE_ALL
+        harness.currentIndex = 1
+        harness.durationMs = 180_000L
+        harness.positionMs = 178_000L
+        val fx = TransitionEffects(harness.player, config, scheduler)
+        harness.listeners.add(fx)
+        fx.start()
+
+        scheduler.advanceBy(1_000L)
+        assertTrue("should have started fading out, was ${harness.volume}", harness.volume < 0.7f)
+
+        harness.setRepeatModeAndNotify(Player.REPEAT_MODE_ONE)
+        assertEquals(1.0f, harness.volume, 1e-3f)
+    }
+
+    @Test
+    fun `manual switch fade stays at zero across track commit without popping old track volume`() {
+        val scheduler = FakeScheduler()
+        val config = MutableTransitionConfig(crossfadeEnabled = true, crossfadeSec = 3, gaplessEnabled = true)
+        val harness = FakePlayerHarness(initialVolume = 1.0f)
+        val fx = TransitionEffects(harness.player, config, scheduler)
+        harness.listeners.add(fx)
+        fx.start()
+
+        val fadeMs = fx.manualSwitchFadeMs()
+        assertTrue("manual fade should be active when crossfade enabled, was $fadeMs", fadeMs in 300L..650L)
+
+        var volumeAtCommit = -1f
+        fx.beginSwitchFade(fadeMs) {
+            volumeAtCommit = harness.volume
+            harness.player.seekToDefaultPosition(2)
+            harness.player.play()
+        }
+        scheduler.advanceBy(fadeMs)
+        assertEquals(0f, volumeAtCommit, 1e-3f)
+        assertEquals(listOf(2), harness.seekIndices)
+
+        // 切轨后平滑淡入回 1.0f
+        scheduler.advanceBy(3_100L)
+        assertEquals(1.0f, harness.volume, 1e-3f)
+    }
+
     private class MutableTransitionConfig(
         override var crossfadeEnabled: Boolean,
         override var crossfadeSec: Int,
@@ -414,6 +528,7 @@ class TransitionEffectsTest {
         var volume: Float = initialVolume
         var playWhenReady: Boolean = true
         var playbackState: Int = Player.STATE_READY
+        var repeatMode: Int = Player.REPEAT_MODE_OFF
         var currentIndex: Int = 0
         var mediaItemCount: Int = 6
         var positionMs: Long = 10_000L
@@ -450,6 +565,32 @@ class TransitionEffectsTest {
             }
         }
 
+        fun simulateRepeatTransition() {
+            positionMs = 0L
+            flushListeners {
+                listeners.forEach {
+                    it.onMediaItemTransition(null, Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT)
+                }
+            }
+        }
+
+        fun simulateSeekWithinTrack(targetMs: Long) {
+            positionMs = targetMs
+            val dummyPos = Player.PositionInfo(null, currentIndex, null, null, currentIndex, targetMs, targetMs, -1, -1)
+            flushListeners {
+                listeners.forEach {
+                    it.onPositionDiscontinuity(dummyPos, dummyPos, Player.DISCONTINUITY_REASON_SEEK)
+                }
+            }
+        }
+
+        fun setRepeatModeAndNotify(mode: Int) {
+            repeatMode = mode
+            flushListeners {
+                listeners.forEach { it.onRepeatModeChanged(mode) }
+            }
+        }
+
         fun simulateEnded() {
             playbackState = Player.STATE_ENDED
             flushListeners {
@@ -480,6 +621,7 @@ class TransitionEffectsTest {
                 "isPlaying" -> isPlayingNow
                 "getPlayWhenReady" -> playWhenReady
                 "getPlaybackState" -> playbackState
+                "getRepeatMode" -> repeatMode
                 "getCurrentMediaItemIndex" -> currentIndex
                 "getMediaItemCount" -> mediaItemCount
                 "getCurrentPosition" -> positionMs

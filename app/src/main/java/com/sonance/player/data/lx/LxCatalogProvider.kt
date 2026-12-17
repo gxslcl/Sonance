@@ -627,6 +627,15 @@ object LxCatalogProvider {
         RemoteSearchPage(list, total)
     }.getOrNull()
 
+    private fun pickKuwoSheetCover(o: JSONObject): String? {
+        val candidates = arrayOf("img700", "img500", "img300", "img", "pic5", "pic2", "pic", "cover", "imgurl")
+        for (key in candidates) {
+            val normalized = normalizeKuwoCoverUrl(o.optString(key))
+            if (normalized != null) return normalized
+        }
+        return null
+    }
+
     internal fun parseKuwoSheetSearch(raw: String): LxSheetPage? = runCatching {
         val obj = JSONObject(raw)
         val total = obj.optString("TOTAL").toIntOrNull() ?: obj.optInt("TOTAL", -1)
@@ -640,7 +649,7 @@ object LxCatalogProvider {
                 id = id,
                 platform = "kw",
                 name = decodeHtmlEntities(o.optString("name")),
-                coverUrl = normalizeKuwoCoverUrl(o.optString("pic")),
+                coverUrl = pickKuwoSheetCover(o),
                 creatorName = decodeHtmlEntities(o.optString("nickname")),
                 trackCount = o.optString("songnum").toIntOrNull() ?: o.optInt("songnum", 0)
             )
@@ -660,11 +669,7 @@ object LxCatalogProvider {
                 val b = items.optJSONObject(j) ?: continue
                 val id = b.optString("sourceid").ifBlank { b.optString("id") }.trim()
                 if (id.isEmpty()) continue
-                val pic = normalizeKuwoCoverUrl(
-                    b.optString("pic5")
-                        .ifBlank { b.optString("pic2") }
-                        .ifBlank { b.optString("pic") }
-                )
+                val pic = pickKuwoSheetCover(b)
                 boards += LxBoard(
                     id = id,
                     name = decodeHtmlEntities(b.optString("name")),
@@ -716,7 +721,7 @@ object LxCatalogProvider {
                 id = id,
                 platform = "kw",
                 name = decodeHtmlEntities(o.optString("name")),
-                coverUrl = normalizeKuwoCoverUrl(o.optString("img").ifBlank { o.optString("pic") }),
+                coverUrl = pickKuwoSheetCover(o),
                 creatorName = decodeHtmlEntities(o.optString("uname")),
                 trackCount = o.optString("total").toIntOrNull() ?: o.optInt("total", 0),
                 desc = decodeHtmlEntities(o.optString("desc"))
@@ -755,7 +760,7 @@ object LxCatalogProvider {
                     id = id,
                     platform = "kw",
                     name = name,
-                    coverUrl = normalizeKuwoCoverUrl(o.optString("img").ifBlank { o.optString("pic") }),
+                    coverUrl = pickKuwoSheetCover(o),
                     creatorName = decodeHtmlEntities(o.optString("uname").ifBlank { o.optString("info") }),
                     trackCount = o.optString("total").toIntOrNull()
                         ?: o.optInt("total", 0).takeIf { it > 0 }
