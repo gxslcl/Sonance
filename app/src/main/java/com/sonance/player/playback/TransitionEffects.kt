@@ -8,13 +8,34 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
+import com.sonance.player.data.AutoMixMode
+import com.sonance.player.data.ManualSwitchFadeMode
 import com.sonance.player.data.Prefs
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.sqrt
 
 internal interface TransitionConfig {
     val crossfadeEnabled: Boolean
     val crossfadeSec: Int
     val gaplessEnabled: Boolean
+
+    val autoMixMode: AutoMixMode
+        get() = if (crossfadeEnabled) AutoMixMode.FIXED else AutoMixMode.OFF
+
+    val manualSwitchFadeMode: ManualSwitchFadeMode
+        get() = if (crossfadeEnabled) ManualSwitchFadeMode.SMOOTH else ManualSwitchFadeMode.OFF
+
+    val manualSwitchFadeMs: Int
+        get() = (crossfadeSec * 160).coerceIn(320, 650)
+
+    val playPauseFadeEnabled: Boolean get() = false
+    val playFadeInMs: Int get() = 260
+    val pauseFadeOutMs: Int get() = 240
+
+    val seekFadeEnabled: Boolean get() = false
+    val seekFadeMs: Int get() = 120
 }
 
 internal interface TransitionScheduler {
@@ -23,10 +44,123 @@ internal interface TransitionScheduler {
     fun removeCallbacks(runnable: Runnable)
 }
 
+internal data class BeatAnalysis(
+    /** 估算出的单拍周期（ms，300..1000 对应 60..200 BPM）；0 表示当前信号无法稳定对拍 */
+    val periodMs: Long = 0L,
+    /** 当前采样帧是否处于节拍起音峰值附近 */
+    val isOnsetPeak: Boolean = false
+)
+
+internal interface LiveAudioTelemetry {
+    /** 实时输出音量 RMS（0..1）；音频管线无有效 PCM 时返回 -1f */
+    fun sampleRms(): Float
+
+    /** 记录能量包络并尝试估算节拍周期与起音切点 */
+    fun analyzeBeat(rms: Float, nowMs: Long): BeatAnalysis
+
+    fun reset()
+}
+
+/**
+ * 基于 [PcmBus] 的零分配实时响度与轻量化节拍分析器（供「自动交叉淡入淡出」与「智能混音」使用）。
+ */
+internal class PcmBusAudioTelemetry : LiveAudioTelemetry {
+    private val pcmScratch = FloatArray(512)
+    private val fluxRing = FloatArray(64)
+    private val timeRing = LongArray(64)
+    private var ringCount = 0
+    private var ringCursor = 0
+    private var prevRms = 0f
+    private var emaFlux = 0f
+
+    override fun sampleRms(): Float {
+        if (!PcmBus.ready) return -1f
+        val n = PcmBus.ring.readLatest(pcmScratch, pcmScratch.size)
+        if (n <= 0) return -1f
+        var sumSq = 0.0
+        for (i in 0 until n) {
+            val v = pcmScratch[i].toDouble()
+            sumSq += v * v
+        }
+        return sqrt(sumSq / n).toFloat().coerceIn(0f, 1f)
+    }
+
+    override fun analyzeBeat(rms: Float, nowMs: Long): BeatAnalysis {
+        if (rms < 0f) return BeatAnalysis()
+        val flux = (rms - prevRms).coerceAtLeast(0f)
+        prevRms = rms
+        emaFlux = if (ringCount == 0) flux else emaFlux * 0.86f + flux * 0.14f
+        val isPeak = flux > (emaFlux * 1.45f).coerceAtLeast(0.018f)
+
+        fluxRing[ringCursor] = flux
+        timeRing[ringCursor] = nowMs
+        ringCursor = (ringCursor + 1) % fluxRing.size
+        if (ringCount < fluxRing.size) ringCount++
+
+        if (ringCount < 24) return BeatAnalysis(periodMs = 0L, isOnsetPeak = isPeak)
+
+        // 按实际采样步长（约 50ms）计算自相关，在 300ms..1000ms（60..200 BPM）区间寻找最稳定周期
+        val newestIdx = (ringCursor - 1 + fluxRing.size) % fluxRing.size
+        val oldestIdx = (ringCursor - ringCount + fluxRing.size) % fluxRing.size
+        val spanMs = (timeRing[newestIdx] - timeRing[oldestIdx]).coerceAtLeast(1L)
+        val stepMs = (spanMs.toFloat() / (ringCount - 1).coerceAtLeast(1)).coerceIn(25f, 120f)
+        val minLag = (300f / stepMs).toInt().coerceAtLeast(3)
+        val maxLag = (1000f / stepMs).toInt().coerceAtMost(ringCount / 2)
+        if (maxLag <= minLag) return BeatAnalysis(periodMs = 0L, isOnsetPeak = isPeak)
+
+        var zeroLagEnergy = 0f
+        for (k in 0 until ringCount) {
+            val idx = (oldestIdx + k) % fluxRing.size
+            val v = fluxRing[idx]
+            zeroLagEnergy += v * v
+        }
+        if (zeroLagEnergy < 1e-4f) return BeatAnalysis(periodMs = 0L, isOnsetPeak = isPeak)
+
+        var bestLag = -1
+        var bestScore = 0f
+        for (lag in minLag..maxLag) {
+            var corr = 0f
+            val limit = ringCount - lag
+            for (k in 0 until limit) {
+                val a = fluxRing[(oldestIdx + k) % fluxRing.size]
+                val b = fluxRing[(oldestIdx + k + lag) % fluxRing.size]
+                corr += a * b
+            }
+            val norm = corr / zeroLagEnergy
+            if (norm > bestScore) {
+                bestScore = norm
+                bestLag = lag
+            }
+        }
+        // 置信度阈值：不够稳定时判定为「无法对拍」，交由上层按合适切点柔和交接
+        val periodMs = if (bestLag > 0 && bestScore >= 0.32f) {
+            (bestLag * stepMs).toLong().coerceIn(300L, 1000L)
+        } else {
+            0L
+        }
+        return BeatAnalysis(periodMs = periodMs, isOnsetPeak = isPeak)
+    }
+
+    override fun reset() {
+        ringCount = 0
+        ringCursor = 0
+        prevRms = 0f
+        emaFlux = 0f
+    }
+}
+
 private class PrefsTransitionConfig(private val prefs: Prefs) : TransitionConfig {
     override val crossfadeEnabled: Boolean get() = prefs.crossfadeEnabled
     override val crossfadeSec: Int get() = prefs.crossfadeSec
     override val gaplessEnabled: Boolean get() = prefs.gaplessEnabled
+    override val autoMixMode: AutoMixMode get() = prefs.autoMixMode
+    override val manualSwitchFadeMode: ManualSwitchFadeMode get() = prefs.manualSwitchFadeMode
+    override val manualSwitchFadeMs: Int get() = prefs.manualSwitchFadeMs
+    override val playPauseFadeEnabled: Boolean get() = prefs.playPauseFadeEnabled
+    override val playFadeInMs: Int get() = prefs.playFadeInMs
+    override val pauseFadeOutMs: Int get() = prefs.pauseFadeOutMs
+    override val seekFadeEnabled: Boolean get() = prefs.seekFadeEnabled
+    override val seekFadeMs: Int get() = prefs.seekFadeMs
 }
 
 internal class MainHandlerScheduler(
@@ -42,70 +176,62 @@ internal class MainHandlerScheduler(
 }
 
 /**
- * 曲目衔接效果：无缝播放开关 + 淡入淡出，挂在播放服务的 ExoPlayer 上。
- *
- * ## 无缝播放
- * ExoPlayer 对带编码器延迟/填充信息的格式（MP3/AAC 等）本来就是样本级无缝的，
- * 所以「开启」= 保持原生行为，什么都不做；「关闭」= 在**自动续播**发生时
- * 先把下一首暂停 [GAP_MS] 毫秒再放行，人为制造一个可感知的曲间停顿。
- * 手动切歌不受影响（用户主动操作不该被插停顿）。
- *
- * ## 淡入淡出（单播放器实现）
- * 真交叉淡化需要两个播放器重叠出声；这里用「结尾渐弱 + 开头渐强」近似：
- * - 当前曲剩余时长 ≤ 设定时长时，把音量在剩余时间内线性降到 0；
- * - 换曲瞬间把音量置 0，再在设定时长内线性升回用户音量。
- * 听感上就是两首歌之间柔和的音量过渡，且与无缝播放互不冲突。
- *
- * ## 音量基准与手动切歌淡出（单一职责）
- * 音量基准 [userVolume] 只在用户显式设音量或检测到非本类写入的外部音量变动时更新；
- * 无论交叉淡化还是黑胶模式等手动切歌前的短淡出，均统一在本类内通过 [writeVolume] 驱动，
- * 避免跨组件瞬时降音把 [userVolume] 永久污染成 0。
+ * 曲目衔接与专业淡入淡出引擎：
+ * 1. **自动混音（自然切歌）**：关闭 / 自动交叉淡入淡出（歌词尾句 + 实时响度）/ 固定时长（0~12秒）/ 智能混音（节拍对拍与切点兜底）；
+ * 2. **手动改变音轨**：关闭 / 平滑淡出切换 / 快速淡出切换；
+ * 3. **播放、暂停与停止**：起播平滑淡入、暂停/停止平滑淡出后再停机（紧急失焦/拔耳机仍瞬时暂停）；
+ * 4. **调整进度淡入淡出**：拖动进度条时极短瞬时归零切点，消除旧缓冲爆音与电流声；
+ * 5. **无缝播放**：关闭无缝时在自动续播插入短暂停顿。
  */
 internal class TransitionEffects internal constructor(
     private val player: Player,
     private val config: TransitionConfig,
-    private val scheduler: TransitionScheduler
+    private val scheduler: TransitionScheduler,
+    private val telemetry: LiveAudioTelemetry = PcmBusAudioTelemetry()
 ) : Player.Listener {
 
     constructor(player: Player, context: Context) : this(
         player = player,
         config = PrefsTransitionConfig(Prefs(context.applicationContext)),
-        scheduler = MainHandlerScheduler()
+        scheduler = MainHandlerScheduler(),
+        telemetry = PcmBusAudioTelemetry()
     )
 
     private var userVolume = 1f
     private var focusDuckMultiplier = 1f
     private var lastLogicalVolume = 1f
-
-    /**
-     * 最近一次由本效果写入的实际播放器音量。淡化进行中或空闲期若发现播放器音量与它不同，
-     * 说明外部（如音量条/MediaController）改过音量 —— 按当前闪避倍率折算回逻辑基准并采纳。
-     */
     private var lastWrittenVolume = Float.NaN
-
-    /** 正在同步执行 `player.volume = v` 的重入深度（ExoPlayer 会同步回吐 `onVolumeChanged`）。 */
     private var writingVolumeDepth = 0
-
-    /** 已发出但尚未消费的自身 `onVolumeChanged` 回声队列（含 `ListenerSet` 延迟 FIFO 排空）。 */
     private val pendingSelfVolumeEvents = ArrayDeque<Float>()
 
+    // 自动混音 / 淡入淡出状态
     private var fading = false
     private var fadeOut = false
     private var fadeStart = 0L
     private var fadeDur = 1L
     private var fadeFrom = 0f
     private var fadeTo = 0f
+    private var autoAdvanceOnFadeComplete = false
+    private var nextPlannedFadeInMs = 0L
 
     /** 淡出已到 0、正等着换曲：期间不再采样音量，也不再起新的淡出 */
     private var awaitingTransition = false
 
-    // 手动切歌前短淡出（如黑胶模式 150ms 淡出后再 seek+play）
+    // 手动切歌前短淡出 / 暂停淡出 / 拖动进度防爆音淡出（共用原子 commit 机制，绝不污染 userVolume）
+    private enum class CommitFadeKind { NONE, MANUAL_SWITCH, PAUSE_TRANSPORT, SEEK_ANTIPOP }
     private var switchFading = false
+    private var commitFadeKind = CommitFadeKind.NONE
     private var switchFadeStart = 0L
     private var switchFadeDur = 1L
     private var switchFadeFrom = 0f
     private var switchCommit: (() -> Unit)? = null
     private var committingSwitchSeek = false
+    private var committingTransportPause = false
+
+    // 自动混音实时分析上下文
+    private var activeLyricMediaId: String? = null
+    private var activeLyricLastLineMs: Long = 0L
+    private var quietStreakStartMs: Long = 0L
 
     private var gapPending = false
     private var pausingForGap = false
@@ -131,10 +257,35 @@ internal class TransitionEffects internal constructor(
         userVolume = player.volume.coerceIn(0f, 1f)
         lastLogicalVolume = userVolume
         lastWrittenVolume = userVolume
+        telemetry.reset()
+        quietStreakStartMs = 0L
         scheduleNextTick()
     }
 
-    /** 根据当前是否需要淡化以及距曲尾淡出的剩余时间安排下一次唤醒；无需淡化时保持 0 定时器。 */
+    /** 由服务端歌词加载器回传当前曲目最后一句歌词的时间戳（ms），供「自动交叉淡入淡出 / 智能混音」判断人声结束点。 */
+    internal fun updateActiveTrackLyricTail(mediaId: String?, lastLyricMs: Long) {
+        if (mediaId.isNullOrBlank()) return
+        activeLyricMediaId = mediaId
+        activeLyricLastLineMs = lastLyricMs.coerceAtLeast(0L)
+    }
+
+    private fun isAutoMixActive(): Boolean = when (config.autoMixMode) {
+        AutoMixMode.OFF -> false
+        AutoMixMode.FIXED -> config.crossfadeSec > 0
+        AutoMixMode.AUTO_CROSSFADE, AutoMixMode.SMART_MIX -> true
+    }
+
+    private fun isManualFadeActive(): Boolean =
+        config.manualSwitchFadeMode != ManualSwitchFadeMode.OFF
+
+    private fun autoMixMonitorWindowMs(): Long = when (config.autoMixMode) {
+        AutoMixMode.OFF -> 0L
+        AutoMixMode.FIXED -> config.crossfadeSec * 1000L
+        AutoMixMode.AUTO_CROSSFADE -> AUTO_MIX_WINDOW_MS
+        AutoMixMode.SMART_MIX -> SMART_MIX_WINDOW_MS
+    }
+
+    /** 根据当前是否需要淡化以及距曲尾监测窗口的剩余时间安排下一次唤醒；无需淡化时保持 0 定时器。 */
     private fun scheduleNextTick() {
         scheduler.removeCallbacks(tick)
         if (switchFading) return
@@ -144,23 +295,24 @@ internal class TransitionEffects internal constructor(
             }
             return
         }
-        if (!player.isPlaying || awaitingTransition || !config.crossfadeEnabled) return
+        if (!player.isPlaying || awaitingTransition || !isAutoMixActive()) return
         val dur = player.duration
-        val fadeMs = config.crossfadeSec * 1000L
-        if (dur <= 0L || fadeMs <= 0L || player.repeatMode == Player.REPEAT_MODE_ONE || !player.hasNextMediaItem()) return
+        val windowMs = autoMixMonitorWindowMs()
+        if (dur <= 0L || windowMs <= 0L || player.repeatMode == Player.REPEAT_MODE_ONE || !player.hasNextMediaItem()) return
         val remaining = dur - player.currentPosition
-        val delayMs = if (remaining <= fadeMs + 200L) {
+        val delayMs = if (remaining <= windowMs + 200L) {
             TICK_MS
         } else {
-            ((remaining - fadeMs - 150L) / 3L).coerceIn(TICK_MS, IDLE_MONITOR_MAX_MS)
+            ((remaining - windowMs - 150L) / 3L).coerceIn(TICK_MS, IDLE_MONITOR_MAX_MS)
         }
         scheduler.postDelayed(tick, delayMs)
     }
 
     internal fun onConfigChanged() {
-        if (!config.crossfadeEnabled && (fading || awaitingTransition)) {
+        if (!isAutoMixActive() && (fading || awaitingTransition)) {
             fading = false
             awaitingTransition = false
+            autoAdvanceOnFadeComplete = false
             writeVolume(userVolume)
         }
         scheduleNextTick()
@@ -173,10 +325,15 @@ internal class TransitionEffects internal constructor(
         val hadActiveState = fading || awaitingTransition || switchFading || focusDuckMultiplier != 1f
         fading = false
         awaitingTransition = false
+        autoAdvanceOnFadeComplete = false
+        nextPlannedFadeInMs = 0L
         switchFading = false
+        commitFadeKind = CommitFadeKind.NONE
         switchCommit = null
         focusDuckMultiplier = 1f
         pendingSelfVolumeEvents.clear()
+        telemetry.reset()
+        quietStreakStartMs = 0L
         if (hadActiveState) {
             writeVolume(userVolume)
         }
@@ -202,6 +359,7 @@ internal class TransitionEffects internal constructor(
         }
         if (fading) {
             fading = false
+            autoAdvanceOnFadeComplete = false
             writeVolume(v)
             scheduleNextTick()
         } else if (!awaitingTransition) {
@@ -210,14 +368,95 @@ internal class TransitionEffects internal constructor(
     }
 
     /**
-     * 先把当前曲目音量在 [durMs] 内渐降到 0，完成后恢复 [userVolume] 再执行 [onCommitSwitch]。
+     * 用户触发播放/恢复：开启「播放、暂停与停止」淡入淡出时，从 0 平滑爬升至 [userVolume]。
+     */
+    fun playWithFade(onPlay: () -> Unit) {
+        if (switchFading && commitFadeKind == CommitFadeKind.PAUSE_TRANSPORT) {
+            // 正在暂停淡出半途用户又点回播放：直接取消暂停淡出并从当前音量丝滑升回 userVolume
+            val resumeFrom = lastLogicalVolume
+            scheduler.removeCallbacks(switchTick)
+            switchFading = false
+            commitFadeKind = CommitFadeKind.NONE
+            switchCommit = null
+            onPlay()
+            if (config.playPauseFadeEnabled && config.playFadeInMs > 0) {
+                beginFade(resumeFrom, userVolume, config.playFadeInMs.toLong(), out = false)
+            } else {
+                writeVolume(userVolume)
+            }
+            scheduleNextTick()
+            return
+        }
+        cancelSwitchFade(restoreVolume = true)
+        cancelGap()
+        if (!config.playPauseFadeEnabled || config.playFadeInMs <= 0) {
+            ensureActiveVolume()
+            onPlay()
+            return
+        }
+        val wasPlaying = player.isPlaying
+        if (wasPlaying) {
+            onPlay()
+            return
+        }
+        absorbExternalVolumeIfIdle()
+        fading = false
+        awaitingTransition = false
+        autoAdvanceOnFadeComplete = false
+        writeVolume(0f)
+        // 必须先进入淡入态再触发 onPlay()：避免 ExoPlayer 同步回吐 onPlayWhenReadyChanged(true)
+        // 时误判为「非淡化期意外静音」并把音量瞬间拉回 userVolume。
+        beginFade(0f, userVolume, config.playFadeInMs.toLong(), out = false)
+        onPlay()
+        scheduleNextTick()
+    }
+
+    /**
+     * 用户触发暂停/停止：开启「播放、暂停与停止」淡入淡出时，先平滑淡出至 0 再提交暂停并归还 [userVolume]。
+     */
+    fun pauseWithFade(onPause: () -> Unit) {
+        cancelGap()
+        if (!config.playPauseFadeEnabled || config.pauseFadeOutMs <= 0 || !player.isPlaying) {
+            cancelSwitchFade(restoreVolume = true)
+            onPause()
+            return
+        }
+        beginCommitFade(
+            kind = CommitFadeKind.PAUSE_TRANSPORT,
+            durMs = config.pauseFadeOutMs.toLong(),
+            onCommit = onPause
+        )
+    }
+
+    /**
+     * 用户拖动进度条：开启「调整进度淡入淡出」时，先极短归零消除旧缓冲爆音/电流声，提交 seek 后再平滑回升。
+     */
+    fun seekWithFade(onSeek: () -> Unit) {
+        if (!config.seekFadeEnabled || config.seekFadeMs <= 0 || !player.isPlaying) {
+            onSeek()
+            return
+        }
+        val halfMs = (config.seekFadeMs / 2L).coerceIn(30L, 150L)
+        beginCommitFade(
+            kind = CommitFadeKind.SEEK_ANTIPOP,
+            durMs = halfMs,
+            onCommit = onSeek
+        )
+    }
+
+    /**
+     * 先把当前曲目音量在 [durMs] 内渐降到 0，完成后执行 [onCommitSwitch]。
      * 整个淡出期间锁住 [userVolume]，杜绝 50ms 轮询把 0 误采样为用户音量。
      */
     fun beginSwitchFade(durMs: Long, onCommitSwitch: () -> Unit) {
-        scheduler.removeCallbacks(switchTick)
-        scheduler.removeCallbacks(tick)
-        cancelGap()
-        // 非淡化期间若有外部改动（例如未走 setUserVolume 的 MediaController 调音），先吸收
+        beginCommitFade(
+            kind = CommitFadeKind.MANUAL_SWITCH,
+            durMs = durMs,
+            onCommit = onCommitSwitch
+        )
+    }
+
+    private fun absorbExternalVolumeIfIdle() {
         if (!switchFading && !fading && !awaitingTransition &&
             !lastWrittenVolume.isNaN() && abs(player.volume - lastWrittenVolume) > 1e-5f
         ) {
@@ -225,15 +464,24 @@ internal class TransitionEffects internal constructor(
             lastLogicalVolume = userVolume
             lastWrittenVolume = (userVolume * focusDuckMultiplier).coerceIn(0f, 1f)
         }
+    }
+
+    private fun beginCommitFade(kind: CommitFadeKind, durMs: Long, onCommit: () -> Unit) {
+        scheduler.removeCallbacks(switchTick)
+        scheduler.removeCallbacks(tick)
+        cancelGap()
+        absorbExternalVolumeIfIdle()
         fading = false
         awaitingTransition = false
+        autoAdvanceOnFadeComplete = false
         switchFading = false
+        commitFadeKind = CommitFadeKind.NONE
         switchCommit = null
 
         val clampedDur = durMs.coerceAtLeast(0L)
         if (clampedDur == 0L) {
             writeVolume(userVolume)
-            commitSwitch(onCommitSwitch)
+            commitSwitch(onCommit)
             scheduleNextTick()
             return
         }
@@ -241,7 +489,8 @@ internal class TransitionEffects internal constructor(
         switchFadeFrom = lastLogicalVolume
         switchFadeDur = clampedDur
         switchFadeStart = scheduler.uptimeMillis()
-        switchCommit = onCommitSwitch
+        switchCommit = onCommit
+        commitFadeKind = kind
         switchFading = true
         lastWrittenVolume = (switchFadeFrom * focusDuckMultiplier).coerceIn(0f, 1f)
         scheduler.postDelayed(switchTick, SWITCH_TICK_MS)
@@ -251,6 +500,7 @@ internal class TransitionEffects internal constructor(
         if (!switchFading) return
         scheduler.removeCallbacks(switchTick)
         switchFading = false
+        commitFadeKind = CommitFadeKind.NONE
         switchCommit = null
         if (restoreVolume) {
             writeVolume(userVolume)
@@ -271,8 +521,6 @@ internal class TransitionEffects internal constructor(
         val logical = logicalV.coerceIn(0f, 1f)
         lastLogicalVolume = logical
         val clamped = (logical * focusDuckMultiplier).coerceIn(0f, 1f)
-        // 先更新 lastWrittenVolume 并登记回声：ExoPlayerImpl.setVolume 会同步回调 onVolumeChanged，
-        // 若先写 player.volume 再改 lastWrittenVolume，淡入首帧的微小音量会被误采纳为 userVolume。
         lastWrittenVolume = clamped
         val current = player.volume
         if (abs(current - clamped) <= 1e-6f && current == clamped) return
@@ -296,30 +544,67 @@ internal class TransitionEffects internal constructor(
         fadeTo = if (fadeOut) 0f else userVolume
     }
 
+    /** 柔和 S 混合曲线：起止斜率平缓无突兀台阶，同时保持前段响应清晰自然。 */
+    private fun shapedProgress(t: Float): Float {
+        val x = t.coerceIn(0f, 1f)
+        val cosine = ((1.0 - cos(x * PI)) * 0.5).toFloat()
+        return x * 0.65f + cosine * 0.35f
+    }
+
     private fun stepSwitchFade() {
         if (!switchFading) return
         val elapsed = scheduler.uptimeMillis() - switchFadeStart
         val t = (elapsed.toFloat() / switchFadeDur).coerceIn(0f, 1f)
         if (t >= 1f) {
+            val kind = commitFadeKind
             val commit = switchCommit
             switchCommit = null
             switchFading = false
-            // 淡入淡出开启时保持音量在 0 直接切轨，避免在切歌前瞬间回拉到 userVolume 导致旧歌尾音爆一下；
-            // 若切轨后未进入淡入（如关闭了淡入淡出、或目标与当前同曲），再立即归还 userVolume。
-            if (config.crossfadeEnabled && player.playWhenReady) {
-                writeVolume(0f)
-                commitSwitch(commit)
-                if (!fading && !switchFading) {
+            commitFadeKind = CommitFadeKind.NONE
+
+            when (kind) {
+                CommitFadeKind.PAUSE_TRANSPORT -> {
+                    writeVolume(0f)
+                    committingTransportPause = true
+                    try {
+                        commit?.invoke()
+                    } finally {
+                        committingTransportPause = false
+                    }
+                    // 暂停生效后立即归还 userVolume，避免下次起播或外部读取到 0 音量
                     writeVolume(userVolume)
                 }
-            } else {
-                writeVolume(userVolume)
-                commitSwitch(commit)
+
+                CommitFadeKind.SEEK_ANTIPOP -> {
+                    val halfMs = (config.seekFadeMs / 2L).coerceIn(30L, 150L)
+                    writeVolume(0f)
+                    commitSwitch(commit)
+                    if (player.playWhenReady) {
+                        beginFade(0f, userVolume, halfMs, out = false)
+                    } else {
+                        writeVolume(userVolume)
+                    }
+                }
+
+                CommitFadeKind.MANUAL_SWITCH, CommitFadeKind.NONE -> {
+                    val keepZeroForIncomingFade = (isAutoMixActive() || isManualFadeActive()) && player.playWhenReady
+                    if (keepZeroForIncomingFade) {
+                        writeVolume(0f)
+                        commitSwitch(commit)
+                        if (!fading && !switchFading) {
+                            writeVolume(userVolume)
+                        }
+                    } else {
+                        writeVolume(userVolume)
+                        commitSwitch(commit)
+                    }
+                }
             }
             scheduleNextTick()
             return
         }
-        writeVolume(switchFadeFrom * (1f - t))
+        val shaped = shapedProgress(t)
+        writeVolume(switchFadeFrom * (1f - shaped))
         scheduler.postDelayed(switchTick, SWITCH_TICK_MS)
     }
 
@@ -337,7 +622,6 @@ internal class TransitionEffects internal constructor(
         if (switchFading) return
         if (fading) {
             if (lastWrittenVolume.isNaN() || abs(player.volume - lastWrittenVolume) > 1e-5f) {
-                // 淡化进行中用户拖了音量条：按闪避倍率折算回逻辑基准，剩余时长按新目标重新定向
                 val extLogical = toLogicalVolume(player.volume)
                 userVolume = extLogical
                 retargetCrossfade(extLogical)
@@ -345,32 +629,136 @@ internal class TransitionEffects internal constructor(
                 lastWrittenVolume = player.volume.coerceIn(0f, 1f)
             }
             if (!player.isPlaying) return
-            val t = ((scheduler.uptimeMillis() - fadeStart).toFloat() / fadeDur).coerceIn(0f, 1f)
-            writeVolume(fadeFrom + (fadeTo - fadeFrom) * t)
-            if (t >= 1f) {
+            val rawT = ((scheduler.uptimeMillis() - fadeStart).toFloat() / fadeDur).coerceIn(0f, 1f)
+            val shapedT = shapedProgress(rawT)
+            writeVolume(fadeFrom + (fadeTo - fadeFrom) * shapedT)
+            if (rawT >= 1f) {
+                val shouldAdvance = fadeOut && autoAdvanceOnFadeComplete
                 fading = false
-                if (fadeOut) awaitingTransition = true
+                autoAdvanceOnFadeComplete = false
+                if (fadeOut) {
+                    if (shouldAdvance && player.repeatMode != Player.REPEAT_MODE_ONE && player.hasNextMediaItem()) {
+                        awaitingTransition = false
+                        // 自动混音 / 智能混音提前在合适切点淡出完毕：跳过尾段静音直接切入下一首
+                        commitSwitch {
+                            player.seekToNextMediaItem()
+                            if (player.playbackState == Player.STATE_IDLE) player.prepare()
+                            if (player.playWhenReady) player.play()
+                        }
+                    } else {
+                        awaitingTransition = true
+                    }
+                }
             }
             return
         }
         if (!player.isPlaying || awaitingTransition) return
-        // 只在播放器音量与上次本类写入值不一致时才采纳，避免无意义的跨状态重写
         if (lastWrittenVolume.isNaN() || abs(player.volume - lastWrittenVolume) > 1e-5f) {
             userVolume = toLogicalVolume(player.volume)
             lastLogicalVolume = userVolume
             lastWrittenVolume = player.volume.coerceIn(0f, 1f)
         }
-        if (!config.crossfadeEnabled) return
+        if (!isAutoMixActive()) return
         val dur = player.duration
         if (dur <= 0L) return
-        val fadeMs = config.crossfadeSec * 1000L
-        val remaining = dur - player.currentPosition
-        // 比淡化时长还短的歌不做结尾淡出（否则整首都在渐弱）；单曲循环或末首无下一曲也不淡出
-        if (player.repeatMode != Player.REPEAT_MODE_ONE &&
-            remaining in 1..fadeMs &&
-            player.currentPosition >= fadeMs &&
-            player.hasNextMediaItem()
-        ) {
+        val pos = player.currentPosition
+        val remaining = dur - pos
+        if (player.repeatMode == Player.REPEAT_MODE_ONE || !player.hasNextMediaItem()) return
+
+        when (config.autoMixMode) {
+            AutoMixMode.OFF -> Unit
+
+            AutoMixMode.FIXED -> {
+                val fadeMs = config.crossfadeSec * 1000L
+                if (fadeMs > 0L && remaining in 1..fadeMs && pos >= fadeMs) {
+                    autoAdvanceOnFadeComplete = false
+                    nextPlannedFadeInMs = fadeMs
+                    beginFade(lastLogicalVolume, 0f, remaining, out = true)
+                }
+            }
+
+            AutoMixMode.AUTO_CROSSFADE -> {
+                evaluateAutoCrossfade(dur, pos, remaining)
+            }
+
+            AutoMixMode.SMART_MIX -> {
+                evaluateSmartMix(dur, pos, remaining)
+            }
+        }
+    }
+
+    /**
+     * 自动交叉淡入淡出：结合歌词最后一句结束点与实时音频响度判断交接时机。
+     */
+    private fun evaluateAutoCrossfade(dur: Long, pos: Long, remaining: Long) {
+        if (remaining > AUTO_MIX_WINDOW_MS || pos < AUTO_MIX_MIN_PLAYED_MS || dur < 15_000L) return
+        val now = scheduler.uptimeMillis()
+        val rms = telemetry.sampleRms()
+        if (rms in 0f..QUIET_RMS_THRESHOLD) {
+            if (quietStreakStartMs == 0L) quietStreakStartMs = now
+        } else {
+            quietStreakStartMs = 0L
+        }
+        val quietStreakMs = if (quietStreakStartMs > 0L) now - quietStreakStartMs else 0L
+        val currentId = player.currentMediaItem?.mediaId
+        val lyricTailMs = if (!currentId.isNullOrBlank() && currentId == activeLyricMediaId) activeLyricLastLineMs else 0L
+        val pastLyrics = lyricTailMs <= 0L || pos >= lyricTailMs + LYRIC_TAIL_BREATH_MS
+
+        if (pastLyrics && quietStreakMs >= AUTO_QUIET_HOLD_MS && remaining <= 12_000L) {
+            val outMs = remaining.coerceIn(1_600L, 4_000L)
+            autoAdvanceOnFadeComplete = remaining > outMs + 400L
+            nextPlannedFadeInMs = (outMs * 0.75f).toLong().coerceIn(1_400L, 3_200L)
+            beginFade(lastLogicalVolume, 0f, outMs, out = true)
+        } else if (remaining in 1..AUTO_FALLBACK_TAIL_MS) {
+            autoAdvanceOnFadeComplete = false
+            nextPlannedFadeInMs = remaining.coerceIn(1_500L, 3_200L)
+            beginFade(lastLogicalVolume, 0f, remaining, out = true)
+        }
+    }
+
+    /**
+     * 智能混音：分析相邻歌曲节拍（BPM / 起音峰值）与歌词尾段切点；
+     * 无法稳定对拍时，自动回落为合适切点交接或柔和交叉淡出。
+     */
+    private fun evaluateSmartMix(dur: Long, pos: Long, remaining: Long) {
+        if (remaining > SMART_MIX_WINDOW_MS || pos < AUTO_MIX_MIN_PLAYED_MS || dur < 15_000L) return
+        val now = scheduler.uptimeMillis()
+        val rms = telemetry.sampleRms()
+        val beat = telemetry.analyzeBeat(rms, now)
+
+        if (rms in 0f..QUIET_RMS_THRESHOLD) {
+            if (quietStreakStartMs == 0L) quietStreakStartMs = now
+        } else {
+            quietStreakStartMs = 0L
+        }
+        val quietStreakMs = if (quietStreakStartMs > 0L) now - quietStreakStartMs else 0L
+        val currentId = player.currentMediaItem?.mediaId
+        val lyricTailMs = if (!currentId.isNullOrBlank() && currentId == activeLyricMediaId) activeLyricLastLineMs else 0L
+        val pastLyrics = lyricTailMs <= 0L || pos >= lyricTailMs + LYRIC_TAIL_BREATH_MS
+
+        if (beat.periodMs > 0L && remaining <= 12_000L && (pastLyrics || remaining <= 7_500L)) {
+            // 对拍成功：按 4 拍作为平滑混出区间，并在节拍起音峰值或窗口临界点精准起淡
+            val beatFadeOutMs = (beat.periodMs * 4L).coerceIn(2_000L, 5_800L)
+            val readyToCut = (beat.isOnsetPeak && remaining <= beatFadeOutMs + beat.periodMs * 2L) ||
+                remaining <= beatFadeOutMs + 220L
+            if (readyToCut) {
+                val actualOut = remaining.coerceAtMost(beatFadeOutMs).coerceAtLeast(1_200L)
+                autoAdvanceOnFadeComplete = remaining > actualOut + 350L
+                nextPlannedFadeInMs = (beat.periodMs * 2L).coerceIn(1_200L, 3_000L)
+                beginFade(lastLogicalVolume, 0f, actualOut, out = true)
+                return
+            }
+        }
+
+        // 无法对拍时的兜底：优先在人声结束 + 尾段静音切点交接，否则在末段平滑交叉淡出
+        if (pastLyrics && quietStreakMs >= 350L && remaining <= 10_000L) {
+            val outMs = remaining.coerceIn(1_600L, 3_800L)
+            autoAdvanceOnFadeComplete = remaining > outMs + 400L
+            nextPlannedFadeInMs = (outMs * 0.72f).toLong().coerceIn(1_300L, 2_800L)
+            beginFade(lastLogicalVolume, 0f, outMs, out = true)
+        } else if (remaining in 1..SMART_FALLBACK_TAIL_MS) {
+            autoAdvanceOnFadeComplete = false
+            nextPlannedFadeInMs = remaining.coerceIn(1_600L, 3_200L)
             beginFade(lastLogicalVolume, 0f, remaining, out = true)
         }
     }
@@ -408,9 +796,14 @@ internal class TransitionEffects internal constructor(
     }
 
     override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+        telemetry.reset()
+        quietStreakStartMs = 0L
+        if (activeLyricMediaId != null && mediaItem?.mediaId != activeLyricMediaId) {
+            activeLyricMediaId = null
+            activeLyricLastLineMs = 0L
+        }
+
         if (switchFading && !committingSwitchSeek) {
-            // 若旧曲刚好在 150ms 手动切歌淡出窗口内自然播完自动换曲：保留本次手动切歌目标，
-            // 不让过渡曲目的交叉淡化/停顿打断正在进行的淡出。
             if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
                 cancelGap()
                 return
@@ -419,10 +812,43 @@ internal class TransitionEffects internal constructor(
         }
         val wasAwaiting = awaitingTransition
         awaitingTransition = false
-        // 同曲单曲循环重头再来时不做交叉淡入，避免循环瞬间音量骤降
-        val willCrossfadeIn = reason != Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT &&
-            config.crossfadeEnabled &&
-            player.playWhenReady
+        autoAdvanceOnFadeComplete = false
+
+        val isAutoTransition = reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO
+        val plannedInMs = nextPlannedFadeInMs
+        nextPlannedFadeInMs = 0L
+
+        val fadeInDurMs: Long = when {
+            reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT -> 0L
+            !player.playWhenReady -> 0L
+            isAutoTransition && isAutoMixActive() -> {
+                if (plannedInMs > 0L) plannedInMs
+                else when (config.autoMixMode) {
+                    AutoMixMode.FIXED -> config.crossfadeSec * 1000L
+                    AutoMixMode.AUTO_CROSSFADE -> 2_200L
+                    AutoMixMode.SMART_MIX -> 2_000L
+                    AutoMixMode.OFF -> 0L
+                }
+            }
+            !isAutoTransition && isAutoMixActive() -> {
+                if (plannedInMs > 0L) plannedInMs
+                else when (config.autoMixMode) {
+                    AutoMixMode.FIXED -> config.crossfadeSec * 1000L
+                    AutoMixMode.AUTO_CROSSFADE, AutoMixMode.SMART_MIX -> 1_600L
+                    AutoMixMode.OFF -> 0L
+                }
+            }
+            !isAutoTransition && isManualFadeActive() -> {
+                when (config.manualSwitchFadeMode) {
+                    ManualSwitchFadeMode.QUICK -> 180L
+                    ManualSwitchFadeMode.SMOOTH -> (config.manualSwitchFadeMs * 0.75f).toLong().coerceIn(180L, 650L)
+                    ManualSwitchFadeMode.OFF -> 0L
+                }
+            }
+            else -> 0L
+        }
+
+        val willCrossfadeIn = fadeInDurMs > 0L
         if (fading || wasAwaiting) {
             fading = false
             if (!willCrossfadeIn) {
@@ -432,10 +858,9 @@ internal class TransitionEffects internal constructor(
             ensureActiveVolume()
         }
         cancelGap()
-        // 关闭无缝：只在自动续播且新曲已就绪时插停顿；若仍在 BUFFERING，缓冲本身已形成停顿，
-        // 绝不再额外 pause() 以免把播放卡在暂停态。
+
         if (!config.gaplessEnabled &&
-            reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO &&
+            isAutoTransition &&
             player.playWhenReady &&
             player.playbackState == Player.STATE_READY
         ) {
@@ -447,7 +872,6 @@ internal class TransitionEffects internal constructor(
             } finally {
                 pausingForGap = false
             }
-            // 若内部 pause 未发出状态变化（极少见），避免悬挂标记误吞后续真实暂停
             if (!player.playWhenReady.not()) {
                 expectingGapPause = false
             }
@@ -470,21 +894,21 @@ internal class TransitionEffects internal constructor(
         }
         if (willCrossfadeIn) {
             writeVolume(0f)
-            beginFade(0f, userVolume, config.crossfadeSec * 1000L, out = false)
+            beginFade(0f, userVolume, fadeInDurMs, out = false)
         }
         scheduleNextTick()
     }
 
     internal fun isSwitchFadingNow(): Boolean = switchFading
 
-    /** 手动切歌（上/下一曲、点歌、滑切）在「淡入淡出」开启时的旧曲淡出时长；关闭时返回 0。 */
-    internal fun manualSwitchFadeMs(): Long {
-        if (!config.crossfadeEnabled) return 0L
-        return if (switchFading) {
-            // 连续快切时缩短残留淡出，保持手势/连点响应利落
+    /** 手动切歌（上/下一曲、点歌、滑切）在「手动改变音轨」开启时的旧曲淡出时长；关闭时返回 0。 */
+    internal fun manualSwitchFadeMs(): Long = when (config.manualSwitchFadeMode) {
+        ManualSwitchFadeMode.OFF -> 0L
+        ManualSwitchFadeMode.QUICK -> if (switchFading) 90L else 180L
+        ManualSwitchFadeMode.SMOOTH -> if (switchFading) {
             120L
         } else {
-            (config.crossfadeSec * 160L).coerceIn(320L, 650L)
+            config.manualSwitchFadeMs.toLong().coerceIn(150L, 1200L)
         }
     }
 
@@ -506,6 +930,7 @@ internal class TransitionEffects internal constructor(
         if (repeatMode == Player.REPEAT_MODE_ONE && ((fading && fadeOut) || awaitingTransition)) {
             fading = false
             awaitingTransition = false
+            autoAdvanceOnFadeComplete = false
             writeVolume(userVolume)
         }
         scheduleNextTick()
@@ -524,22 +949,18 @@ internal class TransitionEffects internal constructor(
     }
 
     override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
-        if (!playWhenReady && switchFading) {
-            // 淡出期间被暂停（如耳机按键/通知栏）：放弃延迟切歌并恢复用户音量
+        if (!playWhenReady && switchFading && !committingTransportPause) {
             cancelSwitchFade(restoreVolume = true)
         }
         if (!playWhenReady && ((fading && fadeOut) || awaitingTransition)) {
-            // 蓝牙断连/暂停打断曲尾淡出时，防止定时步进把音量彻底写到 0 或残留在 0
             fading = false
             awaitingTransition = false
+            autoAdvanceOnFadeComplete = false
             writeVolume(userVolume)
         }
         if (playWhenReady) {
             ensureActiveVolume()
         }
-        // 插停顿引起的 pause 在真实 ExoPlayer ListenerSet 中常延迟于 pause() 返回之后派发：
-        // 消费一次预期回声（pausingForGap || expectingGapPause），绝不误 cancelGap() 导致下一曲永久卡死暂停；
-        // 其余任何 play/pause 变更按真实外部/用户操作收尾。
         if (!playWhenReady) {
             if (pausingForGap || expectingGapPause) {
                 expectingGapPause = false
@@ -565,8 +986,10 @@ internal class TransitionEffects internal constructor(
             cancelSwitchFade(restoreVolume = true)
         }
         cancelGap()
+        quietStreakStartMs = 0L
         val wasAwaiting = awaitingTransition
         awaitingTransition = false
+        autoAdvanceOnFadeComplete = false
         if (fading || wasAwaiting) {
             fading = false
             writeVolume(userVolume)
@@ -578,7 +1001,6 @@ internal class TransitionEffects internal constructor(
 
     override fun onPlaybackStateChanged(playbackState: Int) {
         if (playbackState == Player.STATE_IDLE && switchFading && player.playerError == null) {
-            // 外部显式 stop() / 清空队列，而非旧曲自身播放报错：取消延迟切歌并恢复音量
             cancelSwitchFade(restoreVolume = true)
         }
         if (playbackState == Player.STATE_ENDED || playbackState == Player.STATE_IDLE) {
@@ -586,6 +1008,7 @@ internal class TransitionEffects internal constructor(
             if (fading || awaitingTransition) {
                 fading = false
                 awaitingTransition = false
+                autoAdvanceOnFadeComplete = false
                 writeVolume(userVolume)
             }
         }
@@ -606,5 +1029,14 @@ internal class TransitionEffects internal constructor(
 
         /** 关闭无缝时的曲间停顿 */
         internal const val GAP_MS = 500L
+
+        internal const val AUTO_MIX_WINDOW_MS = 16_000L
+        internal const val SMART_MIX_WINDOW_MS = 18_000L
+        internal const val AUTO_MIX_MIN_PLAYED_MS = 10_000L
+        internal const val QUIET_RMS_THRESHOLD = 0.045f
+        internal const val AUTO_QUIET_HOLD_MS = 400L
+        internal const val LYRIC_TAIL_BREATH_MS = 1_500L
+        internal const val AUTO_FALLBACK_TAIL_MS = 3_500L
+        internal const val SMART_FALLBACK_TAIL_MS = 3_600L
     }
 }

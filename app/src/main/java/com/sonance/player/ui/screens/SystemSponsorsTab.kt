@@ -49,6 +49,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -141,7 +142,7 @@ internal fun SystemSponsorsFusedContent(
     val skin = LocalSkin.current
     val scope = rememberCoroutineScope()
 
-    var sponsors by remember { mutableStateOf(SponsorRepository.loadCachedOrBuiltin(context)) }
+    val sponsors by remember(context) { SponsorRepository.observe(context) }.collectAsState()
     var syncing by remember { mutableStateOf(false) }
     var selectedSponsor by remember { mutableStateOf<Pair<Int, SponsorEntry>?>(null) }
     var showDonateSheet by remember { mutableStateOf(false) }
@@ -153,12 +154,9 @@ internal fun SystemSponsorsFusedContent(
         }
     }
 
-    // 进入系统页签后后台静默尝试拉取 jsDelivr / GitHub 最新 sponsors.json（带 6 小时冷却）
+    // 进入系统页签后若本轮尚未同步过，后台静默拉取最新 sponsors.json（应用冷启动/回前台时也会自动触发）
     LaunchedEffect(Unit) {
-        val remote = SponsorRepository.refreshIfNeeded(context, force = false)
-        if (remote != null) {
-            sponsors = remote
-        }
+        SponsorRepository.refreshOnAppOpen(context)
     }
 
     // 1. 顶部可展开的「山水有清音」品牌与关于卡片
@@ -172,7 +170,6 @@ internal fun SystemSponsorsFusedContent(
                 val updated = SponsorRepository.refreshIfNeeded(context, force = true)
                 syncing = false
                 if (updated != null) {
-                    sponsors = updated
                     Toast.makeText(context, "已同步最新赞赏名单（${updated.size} 位）", Toast.LENGTH_SHORT).show()
                 } else {
                     Toast.makeText(context, "暂未获取到更新，当前展示本地名单", Toast.LENGTH_SHORT).show()

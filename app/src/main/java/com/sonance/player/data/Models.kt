@@ -51,9 +51,40 @@ data class Song(
     /** 是不是局域网 DLNA / UPnP 媒体服务器上的曲目（临时会话流，不写入离线在线歌存档） */
     val isDlna: Boolean get() = source == DLNA_SOURCE
 
+    /** 是不是 WebDAV 云盘/NAS 曲目 */
+    val isWebDav: Boolean get() = source == WEBDAV_SOURCE
+
     companion object {
         const val LOCAL_SOURCE = "local"
         const val DLNA_SOURCE = "dlna"
+        const val WEBDAV_SOURCE = "webdav"
+    }
+}
+
+/** 曲目自然切换时的自动混音方式。 */
+enum class AutoMixMode(val id: String, val label: String, val desc: String) {
+    OFF("off", "关闭", "自然切歌时不进行交叉淡化"),
+    AUTO_CROSSFADE("auto_crossfade", "自动交叉淡入淡出", "结合歌词和音量判断交接时机。"),
+    FIXED("fixed", "固定时长交叉淡入淡出", "设为 0 秒时关闭重叠混音。"),
+    SMART_MIX("smart_mix", "智能混音", "分析相邻歌曲的节拍和切点。无法对拍时，按合适切点交接或交叉淡出。");
+
+    companion object {
+        fun fromId(raw: String?, fallbackEnabled: Boolean = true): AutoMixMode =
+            entries.firstOrNull { it.id == raw }
+                ?: if (fallbackEnabled) FIXED else OFF
+    }
+}
+
+/** 手动改变音轨（上一首、下一首、点歌、滑切）时的切换方式。 */
+enum class ManualSwitchFadeMode(val id: String, val label: String, val desc: String) {
+    OFF("off", "关闭", "手动切歌立即切换，不淡出旧曲"),
+    SMOOTH("smooth", "平滑淡出切换", "先柔和淡出旧曲再切入新曲，衔接更自然"),
+    QUICK("quick", "快速淡出切换", "180ms 轻快淡出，兼顾连续手势响应与柔和度");
+
+    companion object {
+        fun fromId(raw: String?, fallbackEnabled: Boolean = true): ManualSwitchFadeMode =
+            entries.firstOrNull { it.id == raw }
+                ?: if (fallbackEnabled) SMOOTH else OFF
     }
 }
 

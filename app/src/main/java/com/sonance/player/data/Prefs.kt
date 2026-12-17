@@ -128,15 +128,74 @@ class Prefs(context: Context) {
         get() = sp.getBoolean(KEY_GAPLESS, true)
         set(v) = sp.edit().putBoolean(KEY_GAPLESS, v).apply()
 
-    /** 淡入淡出。默认开启（新安装用户）：曲目结束前音量渐弱、新曲渐强；设置里可关。 */
+    /** 淡入淡出（兼容旧读取，与 [autoMixMode] 同步）。 */
     var crossfadeEnabled: Boolean
-        get() = sp.getBoolean(KEY_CROSSFADE, true)
-        set(v) = sp.edit().putBoolean(KEY_CROSSFADE, v).apply()
+        get() = autoMixMode != AutoMixMode.OFF && (autoMixMode != AutoMixMode.FIXED || crossfadeSec > 0)
+        set(v) {
+            sp.edit().putBoolean(KEY_CROSSFADE, v).apply()
+            if (!v) {
+                autoMixMode = AutoMixMode.OFF
+            } else if (autoMixMode == AutoMixMode.OFF) {
+                autoMixMode = AutoMixMode.FIXED
+                if (crossfadeSec <= 0) crossfadeSec = 3
+            }
+        }
 
-    /** 淡入淡出时长（秒），1–10，默认 3。 */
+    /** 曲目自然切换时的自动混音模式。 */
+    var autoMixMode: AutoMixMode
+        get() {
+            val saved = sp.getString(KEY_AUTO_MIX_MODE, null)
+            return AutoMixMode.fromId(saved, fallbackEnabled = sp.getBoolean(KEY_CROSSFADE, true))
+        }
+        set(v) {
+            sp.edit()
+                .putString(KEY_AUTO_MIX_MODE, v.id)
+                .putBoolean(KEY_CROSSFADE, v != AutoMixMode.OFF)
+                .apply()
+        }
+
+    /** 固定时长交叉淡入淡出时长（秒），0–12，默认 3；设为 0 秒时关闭重叠混音。 */
     var crossfadeSec: Int
-        get() = sp.getInt(KEY_CROSSFADE_SEC, 3).coerceIn(1, 10)
-        set(v) = sp.edit().putInt(KEY_CROSSFADE_SEC, v.coerceIn(1, 10)).apply()
+        get() = sp.getInt(KEY_CROSSFADE_SEC, 3).coerceIn(0, 12)
+        set(v) = sp.edit().putInt(KEY_CROSSFADE_SEC, v.coerceIn(0, 12)).apply()
+
+    /** 手动改变音轨（上一首/下一首/选歌）的淡出切换模式。 */
+    var manualSwitchFadeMode: ManualSwitchFadeMode
+        get() {
+            val saved = sp.getString(KEY_MANUAL_SWITCH_FADE_MODE, null)
+            return ManualSwitchFadeMode.fromId(saved, fallbackEnabled = sp.getBoolean(KEY_CROSSFADE, true))
+        }
+        set(v) = sp.edit().putString(KEY_MANUAL_SWITCH_FADE_MODE, v.id).apply()
+
+    /** 手动切歌平滑淡出时长（ms），150–1200，默认 420。 */
+    var manualSwitchFadeMs: Int
+        get() = sp.getInt(KEY_MANUAL_SWITCH_FADE_MS, 420).coerceIn(150, 1200)
+        set(v) = sp.edit().putInt(KEY_MANUAL_SWITCH_FADE_MS, v.coerceIn(150, 1200)).apply()
+
+    /** 播放、暂停与停止平滑淡入淡出。 */
+    var playPauseFadeEnabled: Boolean
+        get() = sp.getBoolean(KEY_PLAY_PAUSE_FADE_ENABLED, true)
+        set(v) = sp.edit().putBoolean(KEY_PLAY_PAUSE_FADE_ENABLED, v).apply()
+
+    /** 点击播放/恢复时的淡入时长（ms），80–1000，默认 260。 */
+    var playFadeInMs: Int
+        get() = sp.getInt(KEY_PLAY_FADE_IN_MS, 260).coerceIn(80, 1000)
+        set(v) = sp.edit().putInt(KEY_PLAY_FADE_IN_MS, v.coerceIn(80, 1000)).apply()
+
+    /** 点击暂停/停止时的淡出时长（ms），80–1000，默认 240。 */
+    var pauseFadeOutMs: Int
+        get() = sp.getInt(KEY_PAUSE_FADE_OUT_MS, 240).coerceIn(80, 1000)
+        set(v) = sp.edit().putInt(KEY_PAUSE_FADE_OUT_MS, v.coerceIn(80, 1000)).apply()
+
+    /** 调整进度条时的防爆音淡入淡出。 */
+    var seekFadeEnabled: Boolean
+        get() = sp.getBoolean(KEY_SEEK_FADE_ENABLED, true)
+        set(v) = sp.edit().putBoolean(KEY_SEEK_FADE_ENABLED, v).apply()
+
+    /** 调整进度条防爆音过渡总时长（ms），60–300，默认 120。 */
+    var seekFadeMs: Int
+        get() = sp.getInt(KEY_SEEK_FADE_MS, 120).coerceIn(60, 300)
+        set(v) = sp.edit().putInt(KEY_SEEK_FADE_MS, v.coerceIn(60, 300)).apply()
 
     /** 播放失败自动切换下一曲的等待时长（秒）：0 = 关闭自动切歌，1–10 秒，默认 3 秒。 */
     var errorAutoSkipSec: Int
@@ -2195,6 +2254,14 @@ class Prefs(context: Context) {
         private const val KEY_GAPLESS = "gapless_enabled"
         private const val KEY_CROSSFADE = "crossfade_enabled"
         private const val KEY_CROSSFADE_SEC = "crossfade_sec"
+        private const val KEY_AUTO_MIX_MODE = "auto_mix_mode"
+        private const val KEY_MANUAL_SWITCH_FADE_MODE = "manual_switch_fade_mode"
+        private const val KEY_MANUAL_SWITCH_FADE_MS = "manual_switch_fade_ms"
+        private const val KEY_PLAY_PAUSE_FADE_ENABLED = "play_pause_fade_enabled"
+        private const val KEY_PLAY_FADE_IN_MS = "play_fade_in_ms"
+        private const val KEY_PAUSE_FADE_OUT_MS = "pause_fade_out_ms"
+        private const val KEY_SEEK_FADE_ENABLED = "seek_fade_enabled"
+        private const val KEY_SEEK_FADE_MS = "seek_fade_ms"
         private const val KEY_PLAY_TOAST = "play_toast_enabled"
         private const val KEY_PLAY_BTN_COLOR_MODE = "play_btn_color_mode"
         private const val KEY_PLAY_BTN_SHAPE = "play_btn_shape"

@@ -290,6 +290,9 @@ sealed interface Detail {
     /** D-LAN（DLNA / UPnP 局域网曲库与无线投屏） */
     data object Dlna : Detail
 
+    /** WebDAV 云盘与私有 NAS 音乐浏览 */
+    data object WebDav : Detail
+
     /**
      * 在线歌单详情。
      *
@@ -913,7 +916,7 @@ private fun Shell(vm: SonanceViewModel, playerState: PlayerUiState) {
 
     // onlineRevision / externalRevision 是必须的 key：在线歌与外部直开歌不在 vm.songs 里，
     // 队列页 / 播放页要按 id 反查它们，映射必须重建。
-    val songMap = remember(vm.songs, vm.onlineRevision, vm.externalRevision, vm.dlnaRevision) { vm.songMap() }
+    val songMap = remember(vm.songs, vm.onlineRevision, vm.externalRevision, vm.dlnaRevision, vm.webDavRevision) { vm.songMap() }
 
     // 分页器的数据源必须和播放器时间轴严格 1:1：
     // `queueIds` 里可能有被隐藏/清理、或扫描后已不在 songs 里的曲目，
@@ -2452,6 +2455,10 @@ private fun CompactLayout(
                 onOpenDlna = {
                     showViewSheet = false
                     onOpenDetail(Detail.Dlna)
+                },
+                onOpenWebDav = {
+                    showViewSheet = false
+                    onOpenDetail(Detail.WebDav)
                 }
             )
         }
@@ -2466,7 +2473,7 @@ private fun CompactLayout(
  * 方案 A · 琉璃中枢（Bento 黄金拼图 + 顶部扫描胶囊 + 统一柔光探索组 + 二级滑入顶部切换栏管理页）。
  */
 private enum class ViewSheetGlyph {
-    SONGS, PLAYLISTS, ALBUMS, ARTISTS, FOLDERS, STATS, COVER_WALL, DLAN, TAB_BAR
+    SONGS, PLAYLISTS, ALBUMS, ARTISTS, FOLDERS, STATS, COVER_WALL, DLAN, WEBDAV, TAB_BAR
 }
 
 private fun formatViewCount(n: Int): String {
@@ -2494,7 +2501,8 @@ private fun ViewPickerSheet(
     onPick: (LibraryTab) -> Unit,
     onScan: () -> Unit,
     onOpenWall: () -> Unit,
-    onOpenDlna: () -> Unit = {}
+    onOpenDlna: () -> Unit = {},
+    onOpenWebDav: () -> Unit = {}
 ) {
     val skin = LocalSkin.current
     var managingTabs by remember { mutableStateOf(false) }
@@ -2579,6 +2587,7 @@ private fun ViewPickerSheet(
                         onScan = onScan,
                         onOpenWall = onOpenWall,
                         onOpenDlna = onOpenDlna,
+                        onOpenWebDav = onOpenWebDav,
                         onOpenTabManager = { managingTabs = true }
                     )
                 } else {
@@ -2606,6 +2615,7 @@ private fun ViewSheetMainPage(
     onScan: () -> Unit,
     onOpenWall: () -> Unit,
     onOpenDlna: () -> Unit,
+    onOpenWebDav: () -> Unit,
     onOpenTabManager: () -> Unit
 ) {
     val skin = LocalSkin.current
@@ -2846,6 +2856,24 @@ private fun ViewSheetMainPage(
                 subtitle = "浏览局域网曲库并投屏到音箱或电视",
                 selected = false,
                 onClick = onOpenDlna
+            )
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(start = 48.dp, end = 14.dp)
+                    .height(0.65.dp)
+                    .background(hairline)
+            )
+            ViewSheetExploreRow(
+                glyph = ViewSheetGlyph.WEBDAV,
+                title = "WebDAV 云盘音乐",
+                subtitle = if (vm.webDavServers.isNotEmpty()) {
+                    "已配置 ${vm.webDavServers.size} 个云盘 · NAS / Alist / 坚果云"
+                } else {
+                    "挂载 NAS / Alist / 坚果云 · 加密保存在线听"
+                },
+                selected = false,
+                onClick = onOpenWebDav
             )
         }
 
@@ -3437,6 +3465,21 @@ private fun ViewSheetDuotoneIcon(
                 )
             }
 
+            ViewSheetGlyph.WEBDAV -> {
+                // 双色云朵 + 清音圆点
+                drawCircle(mint.copy(alpha = 0.28f), radius = 5.4f * u, center = Offset(10.5f * u, 10.6f * u))
+                drawCircle(mint.copy(alpha = 0.24f), radius = 4.2f * u, center = Offset(15.6f * u, 12.2f * u))
+                drawRoundRect(
+                    color = mint,
+                    topLeft = Offset(3.5f * u, 11.2f * u),
+                    size = Size(17f * u, 7.2f * u),
+                    cornerRadius = CornerRadius(3.6f * u, 3.6f * u)
+                )
+                drawCircle(Color.White.copy(alpha = 0.92f), radius = 1.3f * u, center = Offset(9.2f * u, 14.8f * u))
+                drawCircle(Color.White.copy(alpha = 0.72f), radius = 1.3f * u, center = Offset(13.2f * u, 14.8f * u))
+                drawCircle(Color.White.copy(alpha = 0.52f), radius = 1.3f * u, center = Offset(17.0f * u, 14.8f * u))
+            }
+
             ViewSheetGlyph.TAB_BAR -> {
                 drawRoundRect(
                     color = mint.copy(alpha = 0.26f),
@@ -3536,6 +3579,9 @@ private fun MediumLayout(
             dlnaVisible = true,
             dlnaSelected = detail is Detail.Dlna,
             onOpenDlna = { onOpenDetail(Detail.Dlna) },
+            webDavVisible = true,
+            webDavSelected = detail is Detail.WebDav,
+            onOpenWebDav = { onOpenDetail(Detail.WebDav) },
             appName = vm.appDisplayName,
             logoId = vm.topBarLogoId,
             customLogoRev = vm.customTopBarLogoRev,
@@ -3762,6 +3808,9 @@ private fun ExpandedLayout(
             dlnaVisible = true,
             dlnaSelected = detail is Detail.Dlna,
             onOpenDlna = { onOpenDetail(Detail.Dlna) },
+            webDavVisible = true,
+            webDavSelected = detail is Detail.WebDav,
+            onOpenWebDav = { onOpenDetail(Detail.WebDav) },
             appName = vm.appDisplayName,
             logoId = vm.topBarLogoId,
             customLogoRev = vm.customTopBarLogoRev,
@@ -4088,6 +4137,7 @@ private fun ScreenBody(
 
             Detail.BiliCache -> BiliCacheScreen()
             Detail.Dlna -> DlnaHubScreen(vm = vm)
+            Detail.WebDav -> com.sonance.player.ui.screens.WebDavHubScreen(vm = vm)
         }
         return
     }
@@ -4202,6 +4252,7 @@ private fun detailTitle(vm: SonanceViewModel, detail: Detail): String = when (de
     is Detail.LxSheetDetail -> detail.target.title
     Detail.BiliCache -> "B站缓存"
     Detail.Dlna -> "D-LAN 共享与投屏"
+    Detail.WebDav -> "WebDAV 云盘音乐"
 }
 
 private fun detailSubtitle(vm: SonanceViewModel, detail: Detail): String = when (detail) {
@@ -4227,6 +4278,7 @@ private fun detailSubtitle(vm: SonanceViewModel, detail: Detail): String = when 
 
     Detail.BiliCache -> "本机离线缓存"
     Detail.Dlna -> vm.dlnaActiveRenderer?.let { "当前投屏：${it.friendlyName}" } ?: "局域网 DLNA / UPnP 媒体库与音箱投屏"
+    Detail.WebDav -> vm.webDavSelectedServer?.let { "${it.name} · ${if (it.isHttps) "HTTPS" else "HTTP"}" } ?: "私有 NAS / Alist / 坚果云加密挂载"
 }
 
 /**

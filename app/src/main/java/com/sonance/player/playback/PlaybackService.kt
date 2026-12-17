@@ -882,6 +882,15 @@ class PlaybackService : MediaLibraryService() {
         internal fun manualSwitchFadeMs(): Long =
             liveService?.transitions?.manualSwitchFadeMs() ?: 0L
 
+        internal fun togglePlayWithFade(): Boolean =
+            liveService?.togglePlayWithFade() ?: false
+
+        internal fun pauseWithFade(): Boolean =
+            liveService?.pauseWithFade() ?: false
+
+        internal fun seekWithFade(positionMs: Long): Boolean =
+            liveService?.seekWithFade(positionMs) ?: false
+
         internal fun cancelSwitchFade(): Boolean =
             liveService?.cancelSwitchFade() ?: false
 
@@ -1815,6 +1824,10 @@ class PlaybackService : MediaLibraryService() {
             }
             if (applyLoadedLyricsIfStillCurrent(query, lines)) {
                 runOnMain {
+                    transitions?.updateActiveTrackLyricTail(
+                        mediaId = query.mediaId.toString(),
+                        lastLyricMs = lines.lastOrNull()?.timeMs ?: 0L
+                    )
                     publishSessionLyricsOnMain(query.mediaId, query.title, query.artist, lines)
                     tickLive()
                     enqueueWidgetLivePush()
@@ -2607,9 +2620,55 @@ class PlaybackService : MediaLibraryService() {
         }
         runOnMain {
             if (player.mediaItemCount > 0) {
-                transitions?.cancelSwitchFade(restoreVolume = true)
-                PlaybackCommands.execute(player, command)
+                if (command == PlaybackCommands.PLAY_PAUSE) {
+                    if (!togglePlayWithFade()) {
+                        transitions?.cancelSwitchFade(restoreVolume = true)
+                        PlaybackCommands.execute(player, command)
+                    }
+                } else {
+                    transitions?.cancelSwitchFade(restoreVolume = true)
+                    PlaybackCommands.execute(player, command)
+                }
             }
+        }
+        return true
+    }
+
+    internal fun togglePlayWithFade(): Boolean {
+        if (Looper.myLooper() != Looper.getMainLooper()) return false
+        val player = playerOrNull() ?: return false
+        val fx = transitions ?: return false
+        if (player.mediaItemCount <= 0) return false
+        val isPlayingNow = player.isPlaying || player.playWhenReady
+        if (isPlayingNow) {
+            fx.pauseWithFade {
+                PlaybackCommands.execute(player, PlaybackCommands.PLAY_PAUSE)
+            }
+        } else {
+            fx.playWithFade {
+                PlaybackCommands.execute(player, PlaybackCommands.PLAY_PAUSE)
+            }
+        }
+        return true
+    }
+
+    internal fun pauseWithFade(): Boolean {
+        if (Looper.myLooper() != Looper.getMainLooper()) return false
+        val player = playerOrNull() ?: return false
+        val fx = transitions ?: return false
+        fx.pauseWithFade {
+            player.pause()
+        }
+        return true
+    }
+
+    internal fun seekWithFade(positionMs: Long): Boolean {
+        if (Looper.myLooper() != Looper.getMainLooper()) return false
+        val player = playerOrNull() ?: return false
+        val fx = transitions ?: return false
+        val safePos = positionMs.coerceAtLeast(0L)
+        fx.seekWithFade {
+            player.seekTo(safePos)
         }
         return true
     }

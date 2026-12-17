@@ -476,10 +476,151 @@ class TransitionEffectsTest {
         assertEquals(1.0f, harness.volume, 1e-3f)
     }
 
+    @Test
+    fun `fixed crossfade set to 0 seconds disables automatic overlap fade`() {
+        val scheduler = FakeScheduler()
+        val config = MutableTransitionConfig(
+            crossfadeEnabled = true,
+            crossfadeSec = 0,
+            gaplessEnabled = true,
+            autoMixMode = com.sonance.player.data.AutoMixMode.FIXED,
+            manualSwitchFadeMode = com.sonance.player.data.ManualSwitchFadeMode.OFF
+        )
+        val harness = FakePlayerHarness(initialVolume = 0.8f)
+        harness.durationMs = 120_000L
+        harness.positionMs = 119_000L
+        val fx = TransitionEffects(harness.player, config, scheduler)
+        harness.listeners.add(fx)
+        fx.start()
+
+        scheduler.advanceBy(900L)
+        assertEquals(0.8f, harness.volume, 1e-3f)
+        assertEquals(0L, fx.manualSwitchFadeMs())
+    }
+
+    @Test
+    fun `playWithFade and pauseWithFade ramp smoothly and preserve exact userVolume`() {
+        val scheduler = FakeScheduler()
+        val config = MutableTransitionConfig(
+            crossfadeEnabled = false,
+            crossfadeSec = 0,
+            gaplessEnabled = true,
+            autoMixMode = com.sonance.player.data.AutoMixMode.OFF,
+            manualSwitchFadeMode = com.sonance.player.data.ManualSwitchFadeMode.OFF,
+            playPauseFadeEnabled = true,
+            playFadeInMs = 300,
+            pauseFadeOutMs = 240
+        )
+        val harness = FakePlayerHarness(initialVolume = 0.9f)
+        val fx = TransitionEffects(harness.player, config, scheduler)
+        harness.listeners.add(fx)
+        fx.start()
+
+        // 暂停淡出：中途音量下降、提交暂停后恢复用户基准音量 0.9f
+        var pausedCommitted = false
+        fx.pauseWithFade {
+            pausedCommitted = true
+            harness.player.pause()
+        }
+        scheduler.advanceBy(120L)
+        assertFalse(pausedCommitted)
+        assertTrue("volume should be fading down, was ${harness.volume}", harness.volume < 0.7f)
+
+        scheduler.advanceBy(150L)
+        assertTrue(pausedCommitted)
+        assertFalse(harness.playWhenReady)
+        assertEquals(0.9f, harness.volume, 1e-3f)
+
+        // 再次播放淡入：从 0 爬升回 0.9f
+        fx.playWithFade { harness.player.play() }
+        assertTrue(harness.playWhenReady)
+        assertEquals(0f, harness.volume, 1e-3f)
+
+        scheduler.advanceBy(150L)
+        assertTrue("volume should be climbing, was ${harness.volume}", harness.volume in 0.25f..0.65f)
+
+        scheduler.advanceBy(200L)
+        assertEquals(0.9f, harness.volume, 1e-3f)
+    }
+
+    @Test
+    fun `seekWithFade dips to zero at seek commit then recovers to userVolume`() {
+        val scheduler = FakeScheduler()
+        val config = MutableTransitionConfig(
+            crossfadeEnabled = false,
+            crossfadeSec = 0,
+            gaplessEnabled = true,
+            autoMixMode = com.sonance.player.data.AutoMixMode.OFF,
+            manualSwitchFadeMode = com.sonance.player.data.ManualSwitchFadeMode.OFF,
+            seekFadeEnabled = true,
+            seekFadeMs = 120
+        )
+        val harness = FakePlayerHarness(initialVolume = 0.75f)
+        val fx = TransitionEffects(harness.player, config, scheduler)
+        harness.listeners.add(fx)
+        fx.start()
+
+        var volumeAtSeek = -1f
+        fx.seekWithFade {
+            volumeAtSeek = harness.volume
+            harness.positionMs = 60_000L
+        }
+        scheduler.advanceBy(60L)
+        assertEquals(0f, volumeAtSeek, 1e-3f)
+
+        scheduler.advanceBy(100L)
+        assertEquals(0.75f, harness.volume, 1e-3f)
+    }
+
+    @Test
+    fun `auto crossfade mode detects quiet tail past lyrics and smart mix locks onto beat`() {
+        val scheduler = FakeScheduler()
+        val telemetry = FakeAudioTelemetry(rms = 0.02f, beatPeriodMs = 500L, onsetPeak = true)
+        val config = MutableTransitionConfig(
+            crossfadeEnabled = true,
+            crossfadeSec = 3,
+            gaplessEnabled = true,
+            autoMixMode = com.sonance.player.data.AutoMixMode.SMART_MIX
+        )
+        val harness = FakePlayerHarness(initialVolume = 1f)
+        harness.durationMs = 180_000L
+        harness.positionMs = 171_000L
+        val fx = TransitionEffects(harness.player, config, scheduler, telemetry)
+        harness.listeners.add(fx)
+        fx.start()
+
+        // 节拍 500ms（120 BPM）下 4 拍 = 2000ms，在剩余 9s 且处于尾段起音时触发智能混音淡出
+        scheduler.advanceBy(100L)
+        harness.positionMs = 177_200L
+        scheduler.advanceBy(400L)
+        assertTrue("smart mix should begin fading out, volume was ${harness.volume}", harness.volume < 0.95f)
+    }
+
+    private class FakeAudioTelemetry(
+        var rms: Float = 0.2f,
+        var beatPeriodMs: Long = 0L,
+        var onsetPeak: Boolean = false
+    ) : LiveAudioTelemetry {
+        override fun sampleRms(): Float = rms
+        override fun analyzeBeat(rms: Float, nowMs: Long): BeatAnalysis =
+            BeatAnalysis(periodMs = beatPeriodMs, isOnsetPeak = onsetPeak)
+        override fun reset() {}
+    }
+
     private class MutableTransitionConfig(
         override var crossfadeEnabled: Boolean,
         override var crossfadeSec: Int,
-        override var gaplessEnabled: Boolean
+        override var gaplessEnabled: Boolean,
+        override var autoMixMode: com.sonance.player.data.AutoMixMode =
+            if (crossfadeEnabled) com.sonance.player.data.AutoMixMode.FIXED else com.sonance.player.data.AutoMixMode.OFF,
+        override var manualSwitchFadeMode: com.sonance.player.data.ManualSwitchFadeMode =
+            if (crossfadeEnabled) com.sonance.player.data.ManualSwitchFadeMode.SMOOTH else com.sonance.player.data.ManualSwitchFadeMode.OFF,
+        override var manualSwitchFadeMs: Int = (crossfadeSec * 160).coerceIn(320, 650),
+        override var playPauseFadeEnabled: Boolean = false,
+        override var playFadeInMs: Int = 260,
+        override var pauseFadeOutMs: Int = 240,
+        override var seekFadeEnabled: Boolean = false,
+        override var seekFadeMs: Int = 120
     ) : TransitionConfig
 
     private class FakeScheduler : TransitionScheduler {

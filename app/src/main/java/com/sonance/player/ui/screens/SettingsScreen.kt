@@ -234,6 +234,7 @@ private fun settingsModuleColorIconRes(id: String): Int = when (id) {
     "desktop" -> com.sonance.player.R.drawable.ic_set_desktop
     "eq" -> com.sonance.player.R.drawable.ic_set_eq
     "output" -> com.sonance.player.R.drawable.ic_set_output
+    "crossfade" -> com.sonance.player.R.drawable.ic_set_output
     "behavior" -> com.sonance.player.R.drawable.ic_set_behavior
     "dlna" -> com.sonance.player.R.drawable.ic_set_dlna
     "scan" -> com.sonance.player.R.drawable.ic_set_scan
@@ -337,10 +338,20 @@ private val SETTINGS_MODULES = listOf(
         category = SettingsCategory.AUDIO_PLAYBACK,
         group = "音效与输出",
         title = "音频输出与播放衔接",
-        subtitle = "USB 独占 Bit-Perfect 直出、无缝播放、切歌淡化与后台混音",
+        subtitle = "USB 独占 Bit-Perfect 直出、无缝播放、失败自动切歌与后台混音",
         icon = SonanceIcons.Sliders,
         singleCard = true,
-        keywords = "USB独占 USB 独占输出 bit-perfect DAC 采样率 无缝播放 淡入淡出 切歌淡化时长 播放失败自动切换下一曲 自动切歌 报错跳过 播放提示 允许后台混音 同时播放 音频焦点"
+        keywords = "USB独占 USB 独占输出 bit-perfect DAC 采样率 无缝播放 播放失败自动切换下一曲 自动切歌 报错跳过 播放提示 允许后台混音 同时播放 音频焦点"
+    ),
+    SettingsModule(
+        id = "crossfade",
+        category = SettingsCategory.AUDIO_PLAYBACK,
+        group = "音效与输出",
+        title = "淡入淡出",
+        subtitle = "手动切歌淡出、自动混音、智能节拍切点、播停与拖动进度防爆音",
+        icon = SonanceIcons.Waveform,
+        singleCard = false,
+        keywords = "淡入淡出 自动混音 智能混音 自动交叉淡入淡出 固定时长交叉淡入淡出 手动改变音轨 播放暂停停止 调整进度淡入淡出 防爆音 电流声 节拍 切点"
     ),
     SettingsModule(
         id = "behavior",
@@ -470,6 +481,14 @@ private fun moduleLiveValue(id: String, vm: SonanceViewModel): String = when (id
         vm.gaplessEnabled -> "无缝播放"
         else -> "标准"
     }
+    "crossfade" -> when (vm.autoMixMode) {
+        com.sonance.player.data.AutoMixMode.OFF ->
+            if (vm.playPauseFadeEnabled || vm.seekFadeEnabled) "已开启" else "关闭"
+        com.sonance.player.data.AutoMixMode.AUTO_CROSSFADE -> "自动交叉"
+        com.sonance.player.data.AutoMixMode.FIXED ->
+            if (vm.crossfadeSec > 0) "${vm.crossfadeSec} 秒" else "关闭"
+        com.sonance.player.data.AutoMixMode.SMART_MIX -> "智能混音"
+    }
     "behavior" -> if (vm.bluetoothAutoPlay) "蓝牙续播" else "常规"
     "dlna" -> "局域网"
     "scan" -> "${vm.songs.size} 首"
@@ -585,6 +604,7 @@ fun SettingsScreen(
                     highlightQuery = trimmedQuery,
                     vm = vm,
                     onBack = { activeModuleId = null },
+                    onOpenModule = { targetId -> activeModuleId = targetId },
                     onOpenEqualizer = onOpenEqualizer,
                     onOpenDlna = onOpenDlna,
                     openScanScope = { showScanScope = true },
@@ -1185,6 +1205,7 @@ private fun SettingsModuleDetailPage(
     highlightQuery: String,
     vm: SonanceViewModel,
     onBack: () -> Unit,
+    onOpenModule: (String) -> Unit = {},
     onOpenEqualizer: () -> Unit,
     onOpenDlna: () -> Unit,
     openScanScope: () -> Unit,
@@ -1263,6 +1284,7 @@ private fun SettingsModuleDetailPage(
                 SettingsModuleContent(
                     module = module,
                     vm = vm,
+                    onOpenModule = onOpenModule,
                     onOpenEqualizer = onOpenEqualizer,
                     onOpenDlna = onOpenDlna,
                     openScanScope = openScanScope
@@ -1277,6 +1299,7 @@ private fun SettingsModuleDetailPage(
 private fun SettingsModuleContent(
     module: SettingsModule,
     vm: SonanceViewModel,
+    onOpenModule: (String) -> Unit,
     onOpenEqualizer: () -> Unit,
     onOpenDlna: () -> Unit,
     openScanScope: () -> Unit
@@ -1366,7 +1389,8 @@ private fun SettingsModuleContent(
         }
 
         "eq" -> PlaybackSettingsSection(vm = vm, onOpenEqualizer = onOpenEqualizer)
-        "output" -> AudioOutputSettingsSection(vm = vm)
+        "output" -> AudioOutputSettingsSection(vm = vm, onOpenCrossfade = { onOpenModule("crossfade") })
+        "crossfade" -> CrossfadeSettingsSection(vm = vm)
         "behavior" -> PlaybackBehaviorSection(vm = vm)
         "dlna" -> DlnaSettingsSection(vm = vm, onOpenDlna = onOpenDlna)
 
@@ -3567,11 +3591,14 @@ private fun PlaybackSettingsSection(vm: SonanceViewModel, onOpenEqualizer: () ->
  * 播放输出与衔接：USB 独占（bit-perfect）、无缝播放、淡入淡出、播放提示。
  */
 @Composable
-private fun AudioOutputSettingsSection(vm: SonanceViewModel) {
+private fun AudioOutputSettingsSection(
+    vm: SonanceViewModel,
+    onOpenCrossfade: () -> Unit = {}
+) {
     val summary = buildString {
         append(if (vm.usbExclusiveEnabled) "USB 独占开" else "USB 独占关")
         append(if (vm.gaplessEnabled) " · 无缝" else " · 曲间停顿")
-        if (vm.crossfadeEnabled) append(" · 淡化 ${vm.crossfadeSec} 秒")
+        append(" · ${vm.autoMixMode.label}")
         if (vm.errorAutoSkipSec > 0) append(" · 失败 ${vm.errorAutoSkipSec} 秒切歌") else append(" · 失败不自动切")
         if (vm.playToastEnabled) append(" · 播放提示开")
         if (vm.allowMixWithOthers) append(" · 允许混音")
@@ -3654,20 +3681,18 @@ private fun AudioOutputSettingsSection(vm: SonanceViewModel) {
             checked = vm.gaplessEnabled,
             onCheckedChange = { vm.changeGapless(it) }
         )
-        SettingsSwitchRow(
-            title = "淡入淡出",
-            subtitle = "曲目结束前音量渐弱、新曲渐强，切歌更柔和",
-            checked = vm.crossfadeEnabled,
-            onCheckedChange = { vm.changeCrossfade(it) }
+        SettingsActionRow(
+            title = "淡入淡出与自动混音",
+            subtitle = buildString {
+                append("自动混音：${vm.autoMixMode.label}")
+                if (vm.autoMixMode == com.sonance.player.data.AutoMixMode.FIXED) {
+                    append("（${vm.crossfadeSec} 秒）")
+                }
+                append(" · 手动切歌：${vm.manualSwitchFadeMode.label}")
+            },
+            actionLabel = "配置",
+            onClick = onOpenCrossfade
         )
-        if (vm.crossfadeEnabled) {
-            Spacer(Modifier.height(4.dp))
-            SliderLine(
-                label = "淡化时长",
-                valueText = "${vm.crossfadeSec} 秒",
-                value = (vm.crossfadeSec - 1) / 9f
-            ) { f -> vm.changeCrossfadeSec((1 + f * 9).roundToInt()) }
-        }
         SettingsSwitchRow(
             title = "播放失败自动切换下一曲",
             subtitle = if (vm.errorAutoSkipSec > 0) {
@@ -3698,6 +3723,268 @@ private fun AudioOutputSettingsSection(vm: SonanceViewModel) {
             checked = vm.allowMixWithOthers,
             onCheckedChange = vm::changeAllowMixWithOthers
         )
+    }
+}
+
+/**
+ * 淡入淡出二级页面（4 张独立可折叠卡片）：
+ * 1. 手动改变音轨；
+ * 2. 自动混音（关闭 / 自动交叉淡入淡出 / 固定时长交叉淡入淡出 / 智能混音）；
+ * 3. 播放、暂停与停止；
+ * 4. 调整进度淡入淡出。
+ */
+@Composable
+private fun CrossfadeSettingsSection(vm: SonanceViewModel) {
+    var manualExpanded by remember { mutableStateOf(false) }
+    var autoMixExpanded by remember { mutableStateOf(true) }
+    var transportExpanded by remember { mutableStateOf(false) }
+    var seekExpanded by remember { mutableStateOf(false) }
+
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        // 1) 手动改变音轨
+        CrossfadeExpandableCard(
+            title = "手动改变音轨",
+            subtitle = "上一首、下一首和选歌时的切换方式。",
+            expanded = manualExpanded,
+            onToggle = { manualExpanded = !manualExpanded }
+        ) {
+            com.sonance.player.data.ManualSwitchFadeMode.entries.forEach { mode ->
+                CrossfadeRadioOption(
+                    title = mode.label,
+                    subtitle = mode.desc,
+                    selected = vm.manualSwitchFadeMode == mode,
+                    onClick = { vm.changeManualSwitchFadeMode(mode) }
+                )
+            }
+            if (vm.manualSwitchFadeMode == com.sonance.player.data.ManualSwitchFadeMode.SMOOTH) {
+                Spacer(Modifier.height(6.dp))
+                SliderLine(
+                    label = "手动切歌淡出时长",
+                    valueText = "${vm.manualSwitchFadeMs} ms",
+                    value = ((vm.manualSwitchFadeMs - 150) / 1050f).coerceIn(0f, 1f)
+                ) { f ->
+                    val stepped = ((150 + f * 1050f) / 10f).roundToInt() * 10
+                    vm.changeManualSwitchFadeMs(stepped)
+                }
+            }
+        }
+
+        // 2) 自动混音（默认展开）
+        CrossfadeExpandableCard(
+            title = "自动混音",
+            subtitle = "选择曲目自然切换时的混音方式。",
+            expanded = autoMixExpanded,
+            onToggle = { autoMixExpanded = !autoMixExpanded }
+        ) {
+            com.sonance.player.data.AutoMixMode.entries.forEach { mode ->
+                val showDesc = mode != com.sonance.player.data.AutoMixMode.OFF
+                CrossfadeRadioOption(
+                    title = mode.label,
+                    subtitle = if (showDesc) mode.desc else null,
+                    selected = vm.autoMixMode == mode,
+                    onClick = { vm.changeAutoMixMode(mode) }
+                )
+                if (mode == com.sonance.player.data.AutoMixMode.FIXED &&
+                    vm.autoMixMode == com.sonance.player.data.AutoMixMode.FIXED
+                ) {
+                    Box(Modifier.padding(start = 34.dp, end = 4.dp, bottom = 6.dp)) {
+                        SliderLine(
+                            label = "交叉时长",
+                            valueText = if (vm.crossfadeSec == 0) "0 秒（已关闭）" else "${vm.crossfadeSec} 秒",
+                            value = (vm.crossfadeSec / 12f).coerceIn(0f, 1f)
+                        ) { f -> vm.changeCrossfadeSec((f * 12f).roundToInt()) }
+                    }
+                }
+            }
+        }
+
+        // 3) 播放、暂停与停止
+        CrossfadeExpandableCard(
+            title = "播放、暂停与停止",
+            subtitle = "让用户触发的播放开始和结束更平滑。",
+            expanded = transportExpanded,
+            onToggle = { transportExpanded = !transportExpanded }
+        ) {
+            SettingsSwitchRow(
+                title = "启用播放/暂停平滑淡入淡出",
+                subtitle = "点击播放柔和淡入、暂停与停止柔和淡出；来电失焦与拔耳机仍瞬时静音",
+                checked = vm.playPauseFadeEnabled,
+                onCheckedChange = { vm.changePlayPauseFadeEnabled(it) }
+            )
+            if (vm.playPauseFadeEnabled) {
+                Spacer(Modifier.height(4.dp))
+                SliderLine(
+                    label = "播放淡入时长",
+                    valueText = "${vm.playFadeInMs} ms",
+                    value = ((vm.playFadeInMs - 80) / 920f).coerceIn(0f, 1f)
+                ) { f ->
+                    val stepped = ((80 + f * 920f) / 10f).roundToInt() * 10
+                    vm.changePlayFadeInMs(stepped)
+                }
+                Spacer(Modifier.height(4.dp))
+                SliderLine(
+                    label = "暂停与停止淡出时长",
+                    valueText = "${vm.pauseFadeOutMs} ms",
+                    value = ((vm.pauseFadeOutMs - 80) / 920f).coerceIn(0f, 1f)
+                ) { f ->
+                    val stepped = ((80 + f * 920f) / 10f).roundToInt() * 10
+                    vm.changePauseFadeOutMs(stepped)
+                }
+            }
+        }
+
+        // 4) 调整进度淡入淡出
+        CrossfadeExpandableCard(
+            title = "调整进度淡入淡出",
+            subtitle = "拖动播放进度时减少爆音、电流声和旧缓冲残留。",
+            expanded = seekExpanded,
+            onToggle = { seekExpanded = !seekExpanded }
+        ) {
+            SettingsSwitchRow(
+                title = "启用拖动进度防爆音淡化",
+                subtitle = "拖动或点击进度条跳转瞬间极短归零切点并平滑回升",
+                checked = vm.seekFadeEnabled,
+                onCheckedChange = { vm.changeSeekFadeEnabled(it) }
+            )
+            if (vm.seekFadeEnabled) {
+                Spacer(Modifier.height(4.dp))
+                SliderLine(
+                    label = "防爆音过渡时长",
+                    valueText = "${vm.seekFadeMs} ms",
+                    value = ((vm.seekFadeMs - 60) / 240f).coerceIn(0f, 1f)
+                ) { f ->
+                    val stepped = ((60 + f * 240f) / 10f).roundToInt() * 10
+                    vm.changeSeekFadeMs(stepped)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CrossfadeExpandableCard(
+    title: String,
+    subtitle: String,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit
+) {
+    val skin = LocalSkin.current
+    val shape = RoundedCornerShape(20.dp)
+    val cardBg = when {
+        skin.isLight -> Color.White.copy(alpha = 0.88f)
+        skin.immersive -> Color.White.copy(alpha = 0.06f)
+        else -> skin.surface2.copy(alpha = 0.92f)
+    }
+    val borderColor = if (skin.isLight) Color(0xFF14201C).copy(alpha = 0.08f) else Color.White.copy(alpha = 0.09f)
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(cardBg)
+            .border(0.75.dp, borderColor, shape)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onToggle)
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(
+                    text = title,
+                    fontSize = 15.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = skin.text
+                )
+                Text(
+                    text = subtitle,
+                    fontSize = 12.sp,
+                    color = skin.textDim,
+                    lineHeight = 16.sp
+                )
+            }
+            Text(
+                text = if (expanded) "已展开" else "展开",
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.Medium,
+                color = skin.accent
+            )
+        }
+        AnimatedVisibility(
+            visible = expanded,
+            enter = expandVertically(tween(200)) + fadeIn(tween(180)),
+            exit = shrinkVertically(tween(180)) + fadeOut(tween(140))
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 16.dp, bottom = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 6.dp)
+                        .height(0.6.dp)
+                        .background(borderColor)
+                )
+                content()
+            }
+        }
+    }
+}
+
+@Composable
+private fun CrossfadeRadioOption(
+    title: String,
+    subtitle: String?,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    val skin = LocalSkin.current
+    val shape = RoundedCornerShape(14.dp)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 4.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Box(
+            modifier = Modifier.size(22.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            if (selected) {
+                Icon(
+                    imageVector = SonanceIcons.Check,
+                    contentDescription = "已选中",
+                    tint = skin.accent,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = title,
+                fontSize = 14.5.sp,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                color = if (selected) skin.accent else skin.text
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    fontSize = 12.sp,
+                    color = if (selected) skin.accent.copy(alpha = 0.85f) else skin.textDim,
+                    lineHeight = 16.5.sp
+                )
+            }
+        }
     }
 }
 

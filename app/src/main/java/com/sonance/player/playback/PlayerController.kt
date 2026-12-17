@@ -870,6 +870,9 @@ class PlayerController(private val context: Context) {
 
     fun pause() {
         cancelAutoSkip(resetFailures = true)
+        if (!blockAutoplayForCast && PlaybackService.pauseWithFade()) {
+            return
+        }
         cancelPendingSwitchFade()
         controller?.pause()
     }
@@ -1010,6 +1013,9 @@ class PlayerController(private val context: Context) {
     fun togglePlay() {
         val c = controller ?: return
         cancelAutoSkip(resetFailures = true)
+        if (!blockAutoplayForCast && PlaybackService.togglePlayWithFade()) {
+            return
+        }
         cancelPendingSwitchFade()
         // 与桌面小组件共用同一套判定（见 PlaybackCommands）
         PlaybackCommands.execute(c, PlaybackCommands.PLAY_PAUSE)
@@ -1246,9 +1252,14 @@ class PlayerController(private val context: Context) {
 
     fun seekTo(ms: Long) {
         val c = controller ?: return
+        val safeMs = ms.coerceAtLeast(0L)
         cancelAutoSkip(resetFailures = true)
-        c.seekTo(ms.coerceAtLeast(0L))
-        _state.update { it.copy(positionMs = ms.coerceAtLeast(0L)) }
+        if (!blockAutoplayForCast && PlaybackService.seekWithFade(safeMs)) {
+            _state.update { it.copy(positionMs = safeMs) }
+            return
+        }
+        c.seekTo(safeMs)
+        _state.update { it.copy(positionMs = safeMs) }
     }
 
     fun setVolume(value: Float) {

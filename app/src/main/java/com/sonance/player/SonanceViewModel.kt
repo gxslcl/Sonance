@@ -123,6 +123,17 @@ import com.sonance.player.data.PinyinIndex
 import com.sonance.player.data.ScanFilters
 import com.sonance.player.data.dlna.DlnaAudioItem
 import com.sonance.player.data.dlna.DlnaBrowseEntry
+import com.sonance.player.data.webdav.WebDavAudioFile
+import com.sonance.player.data.webdav.WebDavBreadcrumb
+import com.sonance.player.data.webdav.WebDavClient
+import com.sonance.player.data.webdav.WebDavCredentialStore
+import com.sonance.player.data.webdav.WebDavEntry
+import com.sonance.player.data.webdav.WebDavFolder
+import com.sonance.player.data.webdav.WebDavPlayMode
+import com.sonance.player.data.webdav.WebDavServer
+import com.sonance.player.data.webdav.WebDavTestResult
+import com.sonance.player.data.webdav.normalizeWebDavPath
+import com.sonance.player.playback.OnlineStreamCache
 import com.sonance.player.data.dlna.DlnaClient
 import com.sonance.player.data.dlna.DlnaContainer
 import com.sonance.player.data.dlna.DlnaDevice
@@ -1043,6 +1054,37 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
     var dlnaRevision by mutableIntStateOf(0)
         private set
 
+    // ===== WebDAV 云盘音乐（标准 WebDAV / NAS / Alist / 坚果云）=====
+
+    private val webDavClient by lazy { WebDavClient() }
+    private val webDavSongMap = mutableStateMapOf<Long, Song>()
+    private var webDavLoaded = false
+    private var webDavBrowseJob: Job? = null
+    private var webDavDownloadJob: Job? = null
+    private var webDavSiblingLrcByStem: Map<String, String> = emptyMap()
+    private var webDavFolderCoverUrl: String? = null
+
+    var webDavRevision by mutableIntStateOf(0)
+        private set
+    var webDavCacheRev by mutableIntStateOf(0)
+        private set
+    var webDavServers by mutableStateOf<List<WebDavServer>>(emptyList())
+        private set
+    var webDavSelectedServer by mutableStateOf<WebDavServer?>(null)
+        private set
+    var webDavBrowseStack by mutableStateOf<List<WebDavBreadcrumb>>(emptyList())
+        private set
+    var webDavEntries by mutableStateOf<List<WebDavEntry>>(emptyList())
+        private set
+    var webDavBrowseLoading by mutableStateOf(false)
+        private set
+    var webDavError by mutableStateOf<String?>(null)
+        private set
+    var webDavDownloadingTitle by mutableStateOf<String?>(null)
+        private set
+    var webDavDownloadProgress by mutableFloatStateOf(0f)
+        private set
+
     var dlnaScanning by mutableStateOf(false)
         private set
     var dlnaManualAdding by mutableStateOf(false)
@@ -1550,6 +1592,9 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
     fun onAppForeground() {
         player.setUiVisible(true)
         flushListenSeconds()
+        viewModelScope.launch {
+            com.sonance.player.data.SponsorRepository.refreshOnAppOpen(getApplication())
+        }
     }
 
     init {
@@ -3033,9 +3078,21 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
     var crossfadeEnabled by mutableStateOf(prefs.crossfadeEnabled)
         private set
 
+    var autoMixMode by mutableStateOf(prefs.autoMixMode)
+        private set
+
+    fun changeAutoMixMode(mode: com.sonance.player.data.AutoMixMode) {
+        autoMixMode = mode
+        prefs.autoMixMode = mode
+        crossfadeEnabled = prefs.crossfadeEnabled
+        PlaybackService.syncTransitionConfig()
+    }
+
     fun changeCrossfade(on: Boolean) {
-        crossfadeEnabled = on
         prefs.crossfadeEnabled = on
+        autoMixMode = prefs.autoMixMode
+        crossfadeEnabled = prefs.crossfadeEnabled
+        crossfadeSec = prefs.crossfadeSec
         PlaybackService.syncTransitionConfig()
     }
 
@@ -3043,8 +3100,72 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
         private set
 
     fun changeCrossfadeSec(sec: Int) {
-        crossfadeSec = sec.coerceIn(1, 10)
+        crossfadeSec = sec.coerceIn(0, 12)
         prefs.crossfadeSec = crossfadeSec
+        crossfadeEnabled = prefs.crossfadeEnabled
+        PlaybackService.syncTransitionConfig()
+    }
+
+    var manualSwitchFadeMode by mutableStateOf(prefs.manualSwitchFadeMode)
+        private set
+
+    fun changeManualSwitchFadeMode(mode: com.sonance.player.data.ManualSwitchFadeMode) {
+        manualSwitchFadeMode = mode
+        prefs.manualSwitchFadeMode = mode
+        PlaybackService.syncTransitionConfig()
+    }
+
+    var manualSwitchFadeMs by mutableIntStateOf(prefs.manualSwitchFadeMs)
+        private set
+
+    fun changeManualSwitchFadeMs(ms: Int) {
+        manualSwitchFadeMs = ms.coerceIn(150, 1200)
+        prefs.manualSwitchFadeMs = manualSwitchFadeMs
+        PlaybackService.syncTransitionConfig()
+    }
+
+    var playPauseFadeEnabled by mutableStateOf(prefs.playPauseFadeEnabled)
+        private set
+
+    fun changePlayPauseFadeEnabled(on: Boolean) {
+        playPauseFadeEnabled = on
+        prefs.playPauseFadeEnabled = on
+        PlaybackService.syncTransitionConfig()
+    }
+
+    var playFadeInMs by mutableIntStateOf(prefs.playFadeInMs)
+        private set
+
+    fun changePlayFadeInMs(ms: Int) {
+        playFadeInMs = ms.coerceIn(80, 1000)
+        prefs.playFadeInMs = playFadeInMs
+        PlaybackService.syncTransitionConfig()
+    }
+
+    var pauseFadeOutMs by mutableIntStateOf(prefs.pauseFadeOutMs)
+        private set
+
+    fun changePauseFadeOutMs(ms: Int) {
+        pauseFadeOutMs = ms.coerceIn(80, 1000)
+        prefs.pauseFadeOutMs = pauseFadeOutMs
+        PlaybackService.syncTransitionConfig()
+    }
+
+    var seekFadeEnabled by mutableStateOf(prefs.seekFadeEnabled)
+        private set
+
+    fun changeSeekFadeEnabled(on: Boolean) {
+        seekFadeEnabled = on
+        prefs.seekFadeEnabled = on
+        PlaybackService.syncTransitionConfig()
+    }
+
+    var seekFadeMs by mutableIntStateOf(prefs.seekFadeMs)
+        private set
+
+    fun changeSeekFadeMs(ms: Int) {
+        seekFadeMs = ms.coerceIn(60, 300)
+        prefs.seekFadeMs = seekFadeMs
         PlaybackService.syncTransitionConfig()
     }
 
@@ -5182,7 +5303,7 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun resolveOnlineSongForFavorite(id: Long): Song? {
-        songById(id)?.takeIf { !it.isLocal && !it.isDlna }?.let { return it }
+        songById(id)?.takeIf { !it.isLocal && !it.isDlna && !it.isWebDav }?.let { return it }
         recentEntries.firstOrNull { it.online?.songId() == id }?.online?.toSong()?.let { return it }
         onlineFavorites.firstOrNull { it.song.songId() == id }?.song?.toSong()?.let { return it }
         return null
@@ -5196,7 +5317,7 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
         }
 
         val currentSong = songById(id)
-        val isOnlineTarget = isRemoteSongId(id) || (currentSong != null && !currentSong.isLocal && !currentSong.isDlna)
+        val isOnlineTarget = isRemoteSongId(id) || (currentSong != null && !currentSong.isLocal && !currentSong.isDlna && !currentSong.isWebDav)
         if (isOnlineTarget) {
             val currentlyLiked = isSongFavoriteId(id)
             if (currentlyLiked) {
@@ -5220,7 +5341,7 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
                 return false
             }
 
-            val song = currentSong?.takeIf { !it.isLocal && !it.isDlna }
+            val song = currentSong?.takeIf { !it.isLocal && !it.isDlna && !it.isWebDav }
                 ?: resolveOnlineSongForFavorite(id)
             val stored = song?.toStoredOrNull()
             if (song == null || stored == null) {
@@ -5554,7 +5675,7 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun maybeDownload(song: Song) {
         if (!isAutoDownloadEnabledFor(song)) return
-        if (song.isLocal || song.isDlna) return
+        if (song.isLocal || song.isDlna || song.isWebDav) return
         lxRepo.rememberSongHint(song)
         val src = OnlineSources.byId(song.source) ?: return
         val remoteId = song.remoteId ?: return
@@ -5595,7 +5716,7 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
         notifyAlreadySaved: Boolean = true,
         notifyStart: Boolean = true
     ) {
-        if (song.isLocal || song.isDlna) return
+        if (song.isLocal || song.isDlna || song.isWebDav) return
         lxRepo.rememberSongHint(song)
         val src = OnlineSources.byId(song.source) ?: run {
             showToast("当前音源不可用，无法下载「${song.title}」")
@@ -6116,8 +6237,8 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
 
         val currentId = player.state.value.mediaId
         val curSong = songById(currentId)
-        val queueHasOnline = player.state.value.queueIds.any { isRemoteSongId(it) } ||
-            (curSong != null && !curSong.isLocal && !curSong.isDlna)
+        val queueHasOnline = player.state.value.queueIds.any { isRemoteSongId(it) && songById(it)?.isWebDav != true } ||
+            (curSong != null && !curSong.isLocal && !curSong.isDlna && !curSong.isWebDav)
         if (queueHasOnline) {
             downloadJob?.cancel()
             player.clearQueue()
@@ -7106,8 +7227,8 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
     private fun resolveStreamIfMissing(song: Song) {
         resolveStreamJob?.cancel()
         resolveStreamJob = null
-        if (song.isLocal || song.isDlna) {
-            // 本地与 D-LAN 局域网曲目不走在线音质档位标签
+        if (song.isLocal || song.isDlna || song.isWebDav) {
+            // 本地、D-LAN 与 WebDAV 曲目不走在线平台音质档位解析
             nowPlayingQuality = null
             return
         }
@@ -8043,7 +8164,7 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
 
     fun isSongDownloaded(song: Song): Boolean {
         if (song.isLocal) return true
-        if (song.isDlna || song.remoteId.isNullOrBlank()) return false
+        if (song.isDlna || song.isWebDav || song.remoteId.isNullOrBlank()) return false
         val key = OnlineDownloader.downloadKeyOf(song.source, song.remoteId) ?: return false
         return key in prefs.downloadedKeys()
     }
@@ -8422,7 +8543,7 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun songById(id: Long): Song? =
-        songs.firstOrNull { it.id == id } ?: onlineSongMap[id] ?: externalSongMap[id] ?: dlnaSongMap[id]
+        songs.firstOrNull { it.id == id } ?: onlineSongMap[id] ?: externalSongMap[id] ?: dlnaSongMap[id] ?: webDavSongMap[id]
 
     fun albumById(albumId: Long): Album? = albums.firstOrNull { it.albumId == albumId }
 
@@ -9142,6 +9263,7 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
         if (onlineSongMap.isNotEmpty()) merged = merged + onlineSongMap
         if (externalSongMap.isNotEmpty()) merged = merged + externalSongMap
         if (dlnaSongMap.isNotEmpty()) merged = merged + dlnaSongMap
+        if (webDavSongMap.isNotEmpty()) merged = merged + webDavSongMap
         return merged
     }
 
@@ -9837,6 +9959,259 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
         playNext(s)
     }
 
+    // ===== WebDAV 云盘音乐操作 =====
+
+    fun ensureWebDavLoaded() {
+        if (webDavLoaded) return
+        webDavLoaded = true
+        val loaded = WebDavCredentialStore.loadAll(getApplication())
+        webDavServers = loaded
+        val first = loaded.firstOrNull()
+        if (first != null && webDavSelectedServer == null) {
+            selectWebDavServer(first)
+        }
+    }
+
+    suspend fun testWebDavServer(server: WebDavServer): WebDavTestResult =
+        webDavClient.testConnection(server)
+
+    fun saveWebDavServer(server: WebDavServer) {
+        val updated = buildList {
+            var replaced = false
+            for (s in webDavServers) {
+                if (s.id == server.id) {
+                    add(server)
+                    replaced = true
+                } else {
+                    add(s)
+                }
+            }
+            if (!replaced) add(server)
+        }
+        webDavServers = updated
+        if (!WebDavCredentialStore.saveAll(getApplication(), updated)) {
+            showToast("本机加密保存凭证失败，请重试")
+            return
+        }
+        showToast("已加密保存「${server.name}」")
+        selectWebDavServer(server)
+    }
+
+    fun deleteWebDavServer(serverId: String) {
+        val updated = webDavServers.filterNot { it.id == serverId }
+        webDavServers = updated
+        WebDavCredentialStore.saveAll(getApplication(), updated)
+        if (webDavSelectedServer?.id == serverId) {
+            val next = updated.firstOrNull()
+            if (next != null) {
+                selectWebDavServer(next)
+            } else {
+                webDavSelectedServer = null
+                webDavBrowseStack = emptyList()
+                webDavEntries = emptyList()
+                webDavError = null
+            }
+        }
+        showToast("已删除该 WebDAV 配置")
+    }
+
+    fun selectWebDavServer(server: WebDavServer) {
+        webDavSelectedServer = server
+        val root = server.normalizedRootPath
+        webDavBrowseStack = listOf(WebDavBreadcrumb(path = root, label = "根目录"))
+        browseWebDavDirectory(server, root)
+    }
+
+    fun openWebDavFolder(folder: WebDavFolder) {
+        val server = webDavSelectedServer ?: return
+        val nextPath = normalizeWebDavPath(folder.path)
+        webDavBrowseStack = webDavBrowseStack + WebDavBreadcrumb(path = nextPath, label = folder.name)
+        browseWebDavDirectory(server, nextPath)
+    }
+
+    fun popWebDavBreadcrumb(index: Int) {
+        val server = webDavSelectedServer ?: return
+        if (index !in webDavBrowseStack.indices) return
+        val trimmed = webDavBrowseStack.take(index + 1)
+        webDavBrowseStack = trimmed
+        browseWebDavDirectory(server, trimmed.last().path)
+    }
+
+    fun navigateUpWebDav(): Boolean {
+        if (webDavBrowseStack.size > 1) {
+            popWebDavBreadcrumb(webDavBrowseStack.lastIndex - 1)
+            return true
+        }
+        return false
+    }
+
+    fun refreshCurrentWebDavFolder() {
+        val server = webDavSelectedServer ?: return
+        val dir = webDavBrowseStack.lastOrNull()?.path ?: server.normalizedRootPath
+        browseWebDavDirectory(server, dir)
+    }
+
+    private fun browseWebDavDirectory(server: WebDavServer, directoryPath: String) {
+        webDavBrowseJob?.cancel()
+        webDavBrowseLoading = true
+        webDavError = null
+        webDavBrowseJob = viewModelScope.launch {
+            val result = webDavClient.browse(server, directoryPath)
+            webDavBrowseLoading = false
+            result.onSuccess { res ->
+                webDavEntries = res.folders + res.audios
+                webDavSiblingLrcByStem = res.siblingLrcByStem
+                webDavFolderCoverUrl = res.folderCoverUrl
+            }.onFailure { err ->
+                webDavError = err.message ?: "读取 WebDAV 目录失败"
+            }
+        }
+    }
+
+    fun webDavSongIdFor(server: WebDavServer, file: WebDavAudioFile): Long =
+        remoteSongId(Song.WEBDAV_SOURCE, "${server.id}${file.path}")
+
+    private fun webDavAudioToSong(server: WebDavServer, file: WebDavAudioFile, localOverride: Uri? = null): Song {
+        val remoteId = "${server.id}${file.path}"
+        val id = remoteSongId(Song.WEBDAV_SOURCE, remoteId)
+        val app = getApplication<Application>()
+        val cachedFile = WebDavClient.cachedAudioFile(app, server.id, file.path, file.ext)
+        val effectiveUri = when {
+            localOverride != null -> localOverride
+            cachedFile.isFile && cachedFile.length() > 0L -> Uri.fromFile(cachedFile)
+            else -> {
+                OnlineStreamCache.registerHeaders(
+                    source = Song.WEBDAV_SOURCE,
+                    remoteId = remoteId,
+                    headers = WebDavClient.buildAuthHeaders(server)
+                )
+                Uri.parse(file.resourceUrl)
+            }
+        }
+        return Song(
+            id = id,
+            title = file.title,
+            artist = file.artist,
+            album = server.name,
+            albumId = -1L,
+            durationMs = 0L,
+            uri = effectiveUri,
+            folderPath = server.id,
+            folderName = server.name,
+            displayName = file.name,
+            sizeBytes = file.sizeBytes,
+            dateAddedSec = file.lastModifiedMs / 1000L,
+            track = 0,
+            source = Song.WEBDAV_SOURCE,
+            remoteId = remoteId,
+            coverUrl = null
+        )
+    }
+
+    private fun registerWebDavSongs(songsList: List<Song>) {
+        var changed = false
+        for (s in songsList) {
+            if (webDavSongMap.put(s.id, s) != s) changed = true
+        }
+        if (changed) webDavRevision++
+    }
+
+    private fun maybePrefetchWebDavLyric(server: WebDavServer, file: WebDavAudioFile, song: Song) {
+        val stem = file.name.substringBeforeLast('.').trim().lowercase(java.util.Locale.ROOT)
+        val lrcUrl = webDavSiblingLrcByStem[stem] ?: return
+        viewModelScope.launch {
+            val lrcText = webDavClient.fetchTextFile(server, lrcUrl)?.takeIf { it.isNotBlank() } ?: return@launch
+            com.sonance.player.data.LyricsCache.saveImported(getApplication(), song.id, lrcText)
+        }
+    }
+
+    fun playWebDavAudioFile(clicked: WebDavAudioFile) {
+        val server = webDavSelectedServer ?: return
+        val audios = webDavEntries.filterIsInstance<WebDavAudioFile>()
+        if (audios.isEmpty()) return
+        val app = getApplication<Application>()
+
+        val alreadyCached = WebDavClient.isAudioCachedLocally(app, server.id, clicked.path, clicked.ext)
+        if (server.playMode == WebDavPlayMode.CACHE_BEFORE_PLAY && !alreadyCached) {
+            webDavDownloadJob?.cancel()
+            webDavDownloadingTitle = clicked.title
+            webDavDownloadProgress = 0f
+            webDavDownloadJob = viewModelScope.launch {
+                val res = webDavClient.downloadToLocalCache(app, server, clicked) { p ->
+                    webDavDownloadProgress = p
+                }
+                webDavDownloadingTitle = null
+                webDavDownloadProgress = 0f
+                res.onSuccess { localFile ->
+                    webDavCacheRev++
+                    val songsList = audios.map { item ->
+                        if (item.path == clicked.path) {
+                            webDavAudioToSong(server, item, localOverride = Uri.fromFile(localFile))
+                        } else {
+                            webDavAudioToSong(server, item)
+                        }
+                    }
+                    registerWebDavSongs(songsList)
+                    val target = songsList.firstOrNull { it.remoteId == "${server.id}${clicked.path}" } ?: songsList.first()
+                    maybePrefetchWebDavLyric(server, clicked, target)
+                    playFrom(songsList, target)
+                }.onFailure { err ->
+                    showToast(err.message ?: "缓存云端歌曲失败")
+                }
+            }
+            return
+        }
+
+        val songsList = audios.map { webDavAudioToSong(server, it) }
+        registerWebDavSongs(songsList)
+        val target = songsList.firstOrNull { it.remoteId == "${server.id}${clicked.path}" } ?: songsList.first()
+        maybePrefetchWebDavLyric(server, clicked, target)
+        playFrom(songsList, target)
+    }
+
+    fun playAllWebDavFolderTracks() {
+        val first = webDavEntries.filterIsInstance<WebDavAudioFile>().firstOrNull() ?: run {
+            showToast("当前目录没有可播放音频")
+            return
+        }
+        playWebDavAudioFile(first)
+    }
+
+    fun enqueueWebDavAudioFile(file: WebDavAudioFile) {
+        val server = webDavSelectedServer ?: return
+        val s = webDavAudioToSong(server, file)
+        registerWebDavSongs(listOf(s))
+        maybePrefetchWebDavLyric(server, file, s)
+        playNext(s)
+    }
+
+    fun precacheWebDavAudioFile(file: WebDavAudioFile) {
+        val server = webDavSelectedServer ?: return
+        val app = getApplication<Application>()
+        webDavDownloadJob?.cancel()
+        webDavDownloadingTitle = file.title
+        webDavDownloadProgress = 0f
+        webDavDownloadJob = viewModelScope.launch {
+            val res = webDavClient.downloadToLocalCache(app, server, file) { p ->
+                webDavDownloadProgress = p
+            }
+            webDavDownloadingTitle = null
+            webDavDownloadProgress = 0f
+            res.onSuccess {
+                webDavCacheRev++
+                showToast("已缓存到本地：${file.title}")
+            }.onFailure { err ->
+                showToast(err.message ?: "缓存失败")
+            }
+        }
+    }
+
+    fun clearWebDavAudioCache() {
+        val removed = WebDavClient.clearCache(getApplication())
+        webDavCacheRev++
+        showToast(if (removed > 0) "已清理 $removed 个 WebDAV 缓存文件" else "暂无可清理的 WebDAV 缓存")
+    }
+
     // ===== 投屏渲染器控制（Sonance -> DMR）=====
 
     fun selectDlnaRenderer(device: DlnaDevice) {
@@ -10089,7 +10464,7 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
         }
 
         // 在线歌若尚未解析真实流地址，先通过插件源解析后再投屏
-        if (!song.isLocal && !song.isDlna) {
+        if (!song.isLocal && !song.isDlna && !song.isWebDav) {
             val localCopy = localCopyOf(song)
             if (localCopy != null && localCopy.uri != Uri.EMPTY) {
                 return resolveLocalCastResource(localCopy)
@@ -10319,7 +10694,7 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
                     delay(750)
                     onlineConsecutiveFailures = 0
                     val startedSong = songById(id)
-                    val isDlnaTrack = startedSong?.isDlna == true
+                    val isSessionStreamTrack = startedSong?.isDlna == true || startedSong?.isWebDav == true
                     // 播放提示：切歌/起播时告诉用户正在放哪首（设置里可关，默认开）。
                     // 冷启动恢复现场不会走到这里（notifyStart=false 已被控制器拦掉）。
                     if (prefs.playToastEnabled) {
@@ -10339,7 +10714,7 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
                         // 不清的话恢复时会读到一份过期的在线现场，走错分支
                         prefs.lastOnlineSongJson = null
                         prefs.onlineQueueJson = null
-                    } else if (isRemoteSongId(id) && !isDlnaTrack) {
+                    } else if (isRemoteSongId(id) && !isSessionStreamTrack) {
                         // 在线歌**不进**最近播放（用户要求），但**播放现场存档必须保留**。
                         startedSong?.toStoredOrNull()?.let { stored ->
                             prefs.lastOnlineSongJson = storedOnlineSongToJson(stored).toString()
@@ -10348,8 +10723,8 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
                         }
                     }
                     recentEntries = prefs.recentEntries()
-                    // 听歌统计记账：本地 / 在线都算一次播放（外部打开、DLNA 不算）
-                    if (startedSong != null && !isExternalSongId(id) && !isDlnaTrack) {
+                    // 听歌统计记账：本地 / 在线都算一次播放（外部打开、DLNA / WebDAV 不写入本地统计存档）
+                    if (startedSong != null && !isExternalSongId(id) && !isSessionStreamTrack) {
                         prefs.listenStatsStore.recordPlay(
                             startedSong.id,
                             startedSong.title,
@@ -10361,8 +10736,8 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
                     }
                     val st = player.state.value
                     val queueHasTransient = isExternalSongId(st.mediaId) ||
-                        isDlnaTrack ||
-                        st.queueIds.any { isExternalSongId(it) || songById(it)?.isDlna == true }
+                        isSessionStreamTrack ||
+                        st.queueIds.any { isExternalSongId(it) || songById(it)?.isDlna == true || songById(it)?.isWebDav == true }
                     if (st.queueIds.isNotEmpty() && !queueHasTransient) {
                         if (isRemoteSongId(st.mediaId)) {
                             val stored = st.queueIds.mapNotNull { songById(it)?.toStoredOrNull() }
@@ -10377,7 +10752,7 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
                             prefs.playQueueIndex = st.queueIndex
                         }
                     }
-                    if (!isExternalSongId(id) && !isDlnaTrack) prefs.playPositionMs = 0L
+                    if (!isExternalSongId(id) && !isSessionStreamTrack) prefs.playPositionMs = 0L
                     // 本地没有封面就顺手联网补一张（开关没开时内部直接返回）
                     // 刷新通知栏封面不受开关影响：下载过的封面是本地数据，随时该显示
                     startedSong?.let { song ->
@@ -10530,7 +10905,7 @@ internal fun filterDownloadableUserPlaylistSongs(
     songs: List<Song>,
     downloadedKeys: Set<String>
 ): List<Song> = songs.filter { song ->
-    if (song.isLocal || song.isDlna || song.remoteId.isNullOrBlank()) return@filter false
+    if (song.isLocal || song.isDlna || song.isWebDav || song.remoteId.isNullOrBlank()) return@filter false
     val key = OnlineDownloader.downloadKeyOf(song.source, song.remoteId) ?: return@filter false
     key !in downloadedKeys
 }

@@ -104,6 +104,9 @@ fun SideNavigation(
     dlnaVisible: Boolean = false,
     dlnaSelected: Boolean = false,
     onOpenDlna: () -> Unit = {},
+    webDavVisible: Boolean = false,
+    webDavSelected: Boolean = false,
+    onOpenWebDav: () -> Unit = {},
     /** 左上角的品牌名（= 应用显示名，可在双击时修改） */
     appName: String = "Sonance",
     /** 左上角的品牌图案（AppIcons id，空串 = 内置 Logo，"custom" = 自定义上传图片） */
@@ -306,6 +309,16 @@ fun SideNavigation(
                     expanded = expanded,
                     badge = null,
                     onClick = onOpenDlna
+                )
+            }
+            if (entry.tab == LibraryTab.FAVORITES && webDavVisible) {
+                NavRow(
+                    icon = SonanceIcons.Cloud,
+                    label = "WebDAV",
+                    selected = webDavSelected,
+                    expanded = expanded,
+                    badge = null,
+                    onClick = onOpenWebDav
                 )
             }
         }
