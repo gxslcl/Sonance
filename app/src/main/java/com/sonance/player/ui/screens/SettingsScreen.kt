@@ -446,7 +446,7 @@ private val SETTINGS_MODULES = listOf(
         subtitle = "如果清音陪你听过很多好歌，欢迎赞赏支持",
         icon = SonanceIcons.Heart,
         singleCard = true,
-        keywords = "支持作者 赞赏 捐赠 微信 二维码"
+        keywords = "支持作者 赞赏 捐赠 微信 二维码 赞赏致谢 致谢名单 感谢 星河"
     )
 )
 
@@ -1013,49 +1013,54 @@ private fun SettingsHubCategoryPage(
                 bottom = 16.dp + com.sonance.player.ui.components.LocalBottomOverlayReserve.current
             )
     ) {
-        if (category == SettingsCategory.APPEARANCE) {
-            SettingsVisualStudioCard(
-                vm = vm,
-                onOpenThemes = { SETTINGS_MODULES.firstOrNull { it.id == "theme" }?.let(onOpenModule) },
-                onOpenMiniBar = { SETTINGS_MODULES.firstOrNull { it.id == "minibar" }?.let(onOpenModule) }
-            )
+        if (category == SettingsCategory.SYSTEM_ABOUT) {
+            SystemSponsorsFusedContent(vm = vm)
             Spacer(Modifier.height(16.dp))
-        }
+        } else {
+            if (category == SettingsCategory.APPEARANCE) {
+                SettingsVisualStudioCard(
+                    vm = vm,
+                    onOpenThemes = { SETTINGS_MODULES.firstOrNull { it.id == "theme" }?.let(onOpenModule) },
+                    onOpenMiniBar = { SETTINGS_MODULES.firstOrNull { it.id == "minibar" }?.let(onOpenModule) }
+                )
+                Spacer(Modifier.height(16.dp))
+            }
 
-        grouped.forEach { (groupName, groupModules) ->
-            Text(
-                text = groupName,
-                style = MaterialTheme.typography.labelSmall,
-                fontWeight = FontWeight.SemiBold,
-                color = skin.textMuted,
-                modifier = Modifier.padding(start = 6.dp, bottom = 7.dp)
-            )
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(cardBg)
-                    .border(0.75.dp, cardBorder, RoundedCornerShape(20.dp))
-            ) {
-                groupModules.forEachIndexed { idx, mod ->
-                    if (idx > 0) {
-                        Box(
-                            Modifier
-                                .fillMaxWidth()
-                                .padding(start = 50.dp, end = 14.dp)
-                                .height(0.5.dp)
-                                .background(dividerColor)
+            grouped.forEach { (groupName, groupModules) ->
+                Text(
+                    text = groupName,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = skin.textMuted,
+                    modifier = Modifier.padding(start = 6.dp, bottom = 7.dp)
+                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(cardBg)
+                        .border(0.75.dp, cardBorder, RoundedCornerShape(20.dp))
+                ) {
+                    groupModules.forEachIndexed { idx, mod ->
+                        if (idx > 0) {
+                            Box(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 50.dp, end = 14.dp)
+                                    .height(0.5.dp)
+                                    .background(dividerColor)
+                            )
+                        }
+                        SettingsHubModuleRow(
+                            module = mod,
+                            liveValue = moduleLiveValue(mod.id, vm),
+                            highlight = "",
+                            onClick = { onOpenModule(mod) }
                         )
                     }
-                    SettingsHubModuleRow(
-                        module = mod,
-                        liveValue = moduleLiveValue(mod.id, vm),
-                        highlight = "",
-                        onClick = { onOpenModule(mod) }
-                    )
                 }
+                Spacer(Modifier.height(16.dp))
             }
-            Spacer(Modifier.height(16.dp))
         }
 
         // 保留隐藏的格式还原 & 音乐缓存嗅探工具（在关于页连点署名 10 次解锁，1 小时后自动收起）

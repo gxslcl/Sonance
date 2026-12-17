@@ -81,7 +81,7 @@ object AppIcons {
     /** 19 款微质感高定 · 暗色套系（保留原有 16 款暗色完全不变 + 为原有 3 款浅瓷补齐暗色版） */
     val luxuryDark: List<AppIconVariant> = listOf(
         lux("lux_swave", "清韵双涟 · S 丝带", R.drawable.logo_lux_swave, R.mipmap.ic_launcher_lux_swave, 0xFF0A201C, AppIconTone.DARK),
-        lux("lux_crest", "声澜三峰 · 丝绸波", R.drawable.logo_lux_crest, R.mipmap.ic_launcher_lux_crest, 0xFF0A201C, AppIconTone.DARK),
+        lux("lux_crest", "曜墨漆器 · 朱砂双澜", R.drawable.logo_lux_crest, R.mipmap.ic_launcher_lux_crest, 0xFF12141A, AppIconTone.DARK),
         lux("lux_petal", "静谧回响 · 渐收声翼", R.drawable.logo_lux_petal, R.mipmap.ic_launcher_lux_petal, 0xFF0A201C, AppIconTone.DARK),
         lux("lux_silk_disc", "丝绸黑曜 · 静谧唱片", R.drawable.logo_lux_silk_disc, R.mipmap.ic_launcher_lux_silk_disc, 0xFF13151B, AppIconTone.DARK),
         lux("lux_glass_chord", "琉璃和弦 · 三层音片", R.drawable.logo_lux_glass_chord, R.mipmap.ic_launcher_lux_glass_chord, 0xFF0C101C, AppIconTone.DARK),
@@ -104,7 +104,7 @@ object AppIcons {
     /** 19 款微质感高定 · 亮色套系（与暗色套系一一对应原位切换，保留原有 3 款浅瓷原样不变） */
     val luxuryLight: List<AppIconVariant> = listOf(
         lux("lux_l_swave", "清韵双涟 · 亮色青瓷", R.drawable.logo_lux_l_swave, R.mipmap.ic_launcher_lux_l_swave, 0xFFEAF6F1, AppIconTone.LIGHT),
-        lux("lux_l_crest", "声澜三峰 · 亮色青瓷", R.drawable.logo_lux_l_crest, R.mipmap.ic_launcher_lux_l_crest, 0xFFEAF6F1, AppIconTone.LIGHT),
+        lux("lux_l_crest", "月白宣瓷 · 朱砂双澜", R.drawable.logo_lux_l_crest, R.mipmap.ic_launcher_lux_l_crest, 0xFFF7F5F0, AppIconTone.LIGHT),
         lux("lux_l_petal", "静谧回响 · 亮色青瓷", R.drawable.logo_lux_l_petal, R.mipmap.ic_launcher_lux_l_petal, 0xFFEAF6F1, AppIconTone.LIGHT),
         lux("lux_l_silk_disc", "丝绸黑曜 · 亮色羊脂", R.drawable.logo_lux_l_silk_disc, R.mipmap.ic_launcher_lux_l_silk_disc, 0xFFF4EFE6, AppIconTone.LIGHT),
         lux("lux_l_glass_chord", "琉璃和弦 · 亮色晴空", R.drawable.logo_lux_l_glass_chord, R.mipmap.ic_launcher_lux_l_glass_chord, 0xFFECF3FF, AppIconTone.LIGHT),
