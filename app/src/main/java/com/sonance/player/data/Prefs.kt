@@ -1794,6 +1794,11 @@ class Prefs(context: Context) {
         get() = sp.getBoolean(KEY_LYRICS_SHOW_TOP_CAPSULE, true)
         set(v) = sp.edit().putBoolean(KEY_LYRICS_SHOW_TOP_CAPSULE, v).apply()
 
+    /** 全屏歌词页底部控制按钮上方是否显示歌名与歌手信息（默认开启） */
+    var lyricsShowBottomInfo: Boolean
+        get() = sp.getBoolean(KEY_LYRICS_SHOW_BOTTOM_INFO, true)
+        set(v) = sp.edit().putBoolean(KEY_LYRICS_SHOW_BOTTOM_INFO, v).apply()
+
     /** 播放主界面（封面页）是否全屏隐藏系统状态栏（默认关闭，下拉可临时呼出） */
     var playerHideStatusBar: Boolean
         get() = sp.getBoolean(KEY_PLAYER_HIDE_STATUS_BAR, false)
@@ -2556,6 +2561,7 @@ class Prefs(context: Context) {
         private const val KEY_ERROR_AUTO_SKIP_SEC = "error_auto_skip_sec"
         private const val KEY_PLAY_BTN_SIZE = "play_btn_size"
         private const val KEY_LYRICS_SHOW_TOP_CAPSULE = "lyrics_show_top_capsule"
+        private const val KEY_LYRICS_SHOW_BOTTOM_INFO = "lyrics_show_bottom_info"
         private const val KEY_PLAYER_HIDE_STATUS_BAR = "player_hide_status_bar"
         private const val KEY_PLAYER_COVER_BREATH = "player_cover_breath_enabled"
         private const val KEY_VIZ_BAR_SQUARE_CAP = "viz_bar_square_cap"

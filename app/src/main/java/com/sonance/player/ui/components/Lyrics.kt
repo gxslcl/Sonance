@@ -333,6 +333,7 @@ fun LyricsOverlay(
     var scrollHaptic by rememberLyricsScrollHaptic(prefs)
     // 黑胶/彩胶/镜湖模式左上角歌曲信息胶囊显隐
     var showTopCapsule by remember { mutableStateOf(prefs.lyricsShowTopCapsule) }
+    var showBottomInfo by remember { mutableStateOf(prefs.lyricsShowBottomInfo) }
 
     // 歌词进度偏移：**按歌记忆**。页内 ± 调整即时生效并写回 prefs，
     // 换歌时回到这首歌自己的偏移值
@@ -823,7 +824,7 @@ fun LyricsOverlay(
                         modifier = Modifier
                             .fillMaxWidth()
                             .navigationBarsPadding()
-                            .padding(horizontal = 28.dp, vertical = 10.dp),
+                            .padding(start = 28.dp, end = 28.dp, top = 10.dp, bottom = 14.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         LyricsPlayBar(
@@ -838,47 +839,62 @@ fun LyricsOverlay(
                     Spacer(Modifier.navigationBarsPadding().height(12.dp))
                 }
             } else {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .navigationBarsPadding()
-                        .layerFling(
-                            offsetProvider = layerOffsetProvider,
-                            extraShiftDp = 132.dp,
-                            scaleDrop = 0.05f,
-                            fadeSpeed = 1.50f
-                        )
-                        .padding(horizontal = 28.dp, vertical = 16.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(3.dp)
-                ) {
-                    if (prefs.lyricsPlaybar) {
-                        LyricsPlayBar(
-                            isPlaying = state.isPlaybackActive,
-                            onPrev = onPrev,
-                            onPlayPause = onPlayPause,
-                            onNext = onNext,
-                            skin = skin
-                        )
-                        Spacer(Modifier.height(10.dp))
+                val showPlaybar = prefs.lyricsPlaybar
+                if (showBottomInfo || showPlaybar) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .navigationBarsPadding()
+                            .layerFling(
+                                offsetProvider = layerOffsetProvider,
+                                extraShiftDp = 132.dp,
+                                scaleDrop = 0.05f,
+                                fadeSpeed = 1.50f
+                            )
+                            // 底部距导航栏 14.dp（有播控时）/ 26.dp（无播控时），与律动柱页面控制按钮高度严格对齐
+                            .padding(
+                                start = 28.dp,
+                                end = 28.dp,
+                                top = 10.dp,
+                                bottom = if (showPlaybar) 14.dp else 26.dp
+                            ),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        if (showBottomInfo) {
+                            Text(
+                                text = song.title,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = skin.text,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = TextAlign.Center
+                            )
+                            Text(
+                                text = song.artist,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = skin.textMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = TextAlign.Center
+                            )
+                            if (showPlaybar) {
+                                Spacer(Modifier.height(10.dp))
+                            }
+                        }
+                        if (showPlaybar) {
+                            LyricsPlayBar(
+                                isPlaying = state.isPlaybackActive,
+                                onPrev = onPrev,
+                                onPlayPause = onPlayPause,
+                                onNext = onNext,
+                                skin = skin
+                            )
+                        }
                     }
-                    Text(
-                        text = song.title,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = skin.text,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        textAlign = TextAlign.Center
-                    )
-                    Text(
-                        text = song.artist,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = skin.textMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        textAlign = TextAlign.Center
-                    )
+                } else {
+                    Spacer(Modifier.navigationBarsPadding().height(12.dp))
                 }
             }
         }
@@ -1057,6 +1073,16 @@ fun LyricsOverlay(
                     onCheckedChange = {
                         showTopCapsule = it
                         prefs.lyricsShowTopCapsule = it
+                    },
+                    skin = skin
+                )
+                ToggleSettingRow(
+                    title = "底部歌曲信息",
+                    subtitle = "在歌词页底部控制按钮上方显示歌名与歌手",
+                    checked = showBottomInfo,
+                    onCheckedChange = {
+                        showBottomInfo = it
+                        prefs.lyricsShowBottomInfo = it
                     },
                     skin = skin
                 )

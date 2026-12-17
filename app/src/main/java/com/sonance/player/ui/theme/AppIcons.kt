@@ -41,11 +41,11 @@ data class AppIconVariant(
 object AppIcons {
 
     /**
-     * 默认图标：s2_4「均衡器 · 圆弧波形」（深墨绿底 + 青绿三圆弧）。
+     * 默认图标：lux_crest「曜墨漆器 · 朱砂双澜」（暗色高定）。
      * manifest 里默认启用的 alias 与 [com.sonance.player.data.Prefs.appIconId]
      * 的兜底值都以它为准 —— 三处要一起改。
      */
-    const val DEFAULT_ID = "s2_4"
+    const val DEFAULT_ID = "lux_crest"
 
     private fun v(
         id: String,
