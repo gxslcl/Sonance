@@ -1968,6 +1968,9 @@ internal fun OnlineTrackRow(
         } else if (track.vip) {
             Spacer(Modifier.width(8.dp))
             VipBadge(playable = track.playable)
+        } else if (track.hasMaster) {
+            Spacer(Modifier.width(8.dp))
+            MasterBadge()
         }
 
         if (downloaded) {
@@ -2006,6 +2009,27 @@ private fun VipBadge(playable: Boolean = false) {
     ) {
         Text(
             text = "VIP",
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = fg
+        )
+    }
+}
+
+/** 「母带」小徽标：音源标记该曲目有母带版本。暖金色随明暗皮肤自适应 */
+@Composable
+private fun MasterBadge() {
+    val skin = LocalSkin.current
+    val fg = if (skin.isLight) Color(0xFF8A5A1A) else Color(0xFFF2C879)
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(4.dp))
+            .background(fg.copy(alpha = 0.13f))
+            .border(1.dp, fg.copy(alpha = 0.36f), RoundedCornerShape(4.dp))
+            .padding(horizontal = 5.dp, vertical = 1.dp)
+    ) {
+        Text(
+            text = "母带",
             style = MaterialTheme.typography.labelSmall,
             fontWeight = FontWeight.SemiBold,
             color = fg

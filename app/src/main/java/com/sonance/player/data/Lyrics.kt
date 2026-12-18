@@ -113,7 +113,8 @@ object LyricsRepository {
         remoteSource: String = ""
     ): LyricsResult? {
         val lxPlatform = com.sonance.player.data.lx.LxPlatform.platformIdFromSource(remoteSource)
-        val effectiveBase = if (lxPlatform != null) "$apiBase|$remoteSource" else apiBase
+        val isScriptSource = remoteSource.startsWith(com.sonance.player.data.script.ScriptSource.SOURCE_PREFIX)
+        val effectiveBase = if (lxPlatform != null || isScriptSource) "$apiBase|$remoteSource" else apiBase
         val cacheKey = LyricsCache.keyOf(title, artist, effectiveBase) ?: "id:$songId"
         val scopedKey = "$cacheKey|id:$songId|t2s:$convertToSimplified|rev:${revision.value}"
         return cache.get(scopedKey)
@@ -139,8 +140,9 @@ object LyricsRepository {
         remoteId: String? = null
     ): LyricsResult {
         val lxPlatform = com.sonance.player.data.lx.LxPlatform.platformIdFromSource(remoteSource)
-        // 缓存键带服务地址（洛雪平台曲目隔离独立命名空间，避免被本地 LrcAPI 哨兵短路）
-        val effectiveBase = if (lxPlatform != null) "$apiBase|$remoteSource" else apiBase
+        val isScriptSource = remoteSource.startsWith(com.sonance.player.data.script.ScriptSource.SOURCE_PREFIX)
+        // 缓存键带服务地址（洛雪平台 / 脚本音源曲目隔离独立命名空间，避免被本地 LrcAPI 哨兵短路）
+        val effectiveBase = if (lxPlatform != null || isScriptSource) "$apiBase|$remoteSource" else apiBase
         val cacheKey = LyricsCache.keyOf(title, artist, effectiveBase) ?: "id:$songId"
         val rev = revision.value
         val scopedKey = "$cacheKey|id:$songId|t2s:$convertToSimplified|rev:$rev"
@@ -288,7 +290,10 @@ object LyricsRepository {
 
         // ---- 3) 在线（用户开启时才走，一次只请求这一首）----
         val canFetchLx = onlineEnabled && lxPlatform != null && !remoteId.isNullOrBlank()
-        if (source == null && onlineEnabled && (apiBase.isNotBlank() || canFetchLx || (neteaseEnabled && remoteSource == NeteaseSource.id && !remoteId.isNullOrBlank()))) {
+        val canFetchScript = onlineEnabled &&
+            remoteSource.startsWith(com.sonance.player.data.script.ScriptSource.SOURCE_PREFIX) &&
+            !remoteId.isNullOrBlank()
+        if (source == null && onlineEnabled && (apiBase.isNotBlank() || canFetchLx || canFetchScript || (neteaseEnabled && remoteSource == NeteaseSource.id && !remoteId.isNullOrBlank()))) {
             authoritativeMiss = true
             var online: String? = null
             if (remoteSource == NeteaseSource.id && !remoteId.isNullOrBlank()) {
@@ -303,8 +308,16 @@ object LyricsRepository {
                     durationMs = durationMs
                 )
             }
+            if (online.isNullOrBlank() && canFetchScript) {
+                online = com.sonance.player.data.script.ScriptRepository.get(context).fetchLyric(
+                    remoteId = remoteId!!,
+                    title = title,
+                    artist = artist,
+                    durationMs = durationMs
+                )
+            }
             if (online.isNullOrBlank() && apiBase.isNotBlank()) {
-                // 洛雪平台无结果或普通曲目，走 LrcAPI
+                // 洛雪平台 / 脚本音源无结果或普通曲目，走 LrcAPI
                 online = OnlineLyrics.fetch(apiBase, title, artist, album)
             }
 

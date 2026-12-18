@@ -38,6 +38,7 @@ class SonanceApplication : Application() {
         Prefs(this).migrateOnce()
         // 已导入的洛雪音源按平台注册进 OnlineSources 解析映射（仅用于播/下/恢复，不混入内置源列表）
         runCatching { LxRepository.get(this).refreshOnlineSources() }
+        runCatching { com.sonance.player.data.script.ScriptRepository.get(this).refreshOnlineSources() }
     }
 
     @Suppress("DEPRECATION")
@@ -109,6 +110,7 @@ class SonanceApplication : Application() {
                 runCatching { WidgetCover.clear() }
                 runCatching { WidgetRenderer.clearDecorCache() }
                 runCatching { LxRepository.trimMemoryIfInitialized() }
+                runCatching { com.sonance.player.data.script.ScriptRepository.trimMemoryIfInitialized() }
                 runCatching { AudioFingerprinter.trimMemoryIfIdle() }
             }
         }

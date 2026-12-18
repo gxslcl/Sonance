@@ -187,7 +187,7 @@ private fun StatsTopRangeBar(
                     label = "statsTabInd"
                 )
                 Column(
-                    horizontalAlignment = Alignment.Start,
+                    horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },

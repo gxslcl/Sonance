@@ -35,6 +35,7 @@ import com.sonance.player.data.CoverRequest
 import com.sonance.player.data.CoverTagWriter
 import com.sonance.player.desktoplyrics.DesktopLyricsManager
 import java.io.ByteArrayOutputStream
+import java.io.File
 import com.sonance.player.data.ExternalStoragePaths
 import com.sonance.player.data.GlowMode
 import com.sonance.player.data.GlowTransition
@@ -65,6 +66,9 @@ import com.sonance.player.data.lx.LxPlatform
 import com.sonance.player.data.lx.LxQuality
 import com.sonance.player.data.lx.LxRepository
 import com.sonance.player.data.lx.LxScriptRecord
+import com.sonance.player.data.script.ScriptRecord
+import com.sonance.player.data.script.ScriptSource
+import com.sonance.player.data.script.ScriptTier
 import com.sonance.player.data.lx.LxSearchMode
 import com.sonance.player.data.lx.LxSheetDetailTarget
 import com.sonance.player.data.lx.LxSheetSummary
@@ -236,6 +240,7 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
     private val repo = MediaRepository(app)
     val player = PlayerController(app)
     private val lxRepo = LxRepository.get(app)
+    private val scriptRepo = com.sonance.player.data.script.ScriptRepository.get(app)
 
     // ===== 媒体库 =====
     private val songsState = mutableStateOf<List<Song>>(emptyList())
@@ -1682,13 +1687,15 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
     private var authorTaps = 0
 
     init {
-        refreshConversionUnlock()
+        // 这里不能调 refreshConversionUnlock()：scriptOnlineActive 的属性委托在更靠后的位置才初始化
+        conversionUnlocked = prefs.conversionUnlockUntil > System.currentTimeMillis()
     }
 
     /** 按落盘的截止时间重新判定可见性；界面每隔几秒调一次，到点就自动隐藏 */
     fun refreshConversionUnlock() {
         val unlocked = prefs.conversionUnlockUntil > System.currentTimeMillis()
         if (unlocked != conversionUnlocked) conversionUnlocked = unlocked
+        if (!unlocked && scriptOnlineActive) scriptOnlineActive = false
     }
 
     /**
@@ -5677,6 +5684,7 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
         if (!isAutoDownloadEnabledFor(song)) return
         if (song.isLocal || song.isDlna || song.isWebDav) return
         lxRepo.rememberSongHint(song)
+        scriptRepo.rememberSongHint(song)
         val src = OnlineSources.byId(song.source) ?: return
         val remoteId = song.remoteId ?: return
         val key = OnlineDownloader.downloadKeyOf(song.source, remoteId) ?: return
@@ -5718,6 +5726,7 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
     ) {
         if (song.isLocal || song.isDlna || song.isWebDav) return
         lxRepo.rememberSongHint(song)
+        scriptRepo.rememberSongHint(song)
         val src = OnlineSources.byId(song.source) ?: run {
             showToast("当前音源不可用，无法下载「${song.title}」")
             return
@@ -5934,6 +5943,9 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
             text = com.sonance.player.data.lx.LxCatalogProvider.fetchLyric(
                 lxPlatform, remoteId, title, artist, durationMs
             )
+        } else if (ScriptSource.scriptIdFromSource(src.id) != null && remoteId.isNotBlank()) {
+            text = com.sonance.player.data.script.ScriptRepository.get(app)
+                .fetchLyric(remoteId, title, artist, durationMs)
         }
         if (text.isNullOrBlank() && apiBase.isNotBlank()) {
             text = com.sonance.player.data.OnlineLyrics.fetch(apiBase, title, artist, album)
@@ -6256,6 +6268,7 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
         clearOnlineHome()
         clearLxSearch()
         clearLxHome()
+        scriptOnlineActive = false
         lxRepo.runtime.clearCaches()
         com.sonance.player.playback.OnlineStreamCache.clearAllAsync()
 
@@ -6417,7 +6430,15 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun changeLxHomeSectionTab(index: Int) {
-        lxHomeSectionTab = index.coerceIn(0, 1)
+        val maxTab = if (scriptSourceEnabled && scriptRecord != null) 2 else 1
+        val target = index.coerceIn(0, maxTab)
+        if (lxHomeSectionTab == 2 && target != 2 && scriptDetailPlaylist != null) {
+            closeScriptPlaylist()
+        }
+        lxHomeSectionTab = target
+        if (target == 2) {
+            loadScriptHome()
+        }
     }
 
     fun updateLxQuery(q: String) {
@@ -6765,6 +6786,549 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
         val key = OnlineDownloader.downloadKeyOf(LxPlatform.sourceIdFor(platform), remoteId) ?: return false
         if (key in sessionDownloadedEntries) return true
         return localSongIndex.isLibraryEmpty && key in downloadedKeysSet
+    }
+
+    // ===== 脚本音源（隐藏功能：设置彩蛋区块开启并导入容器后可用）=====
+
+    var scriptSourceEnabled by mutableStateOf(prefs.scriptSourceEnabled)
+        private set
+
+    var scriptQuality by mutableStateOf(prefs.scriptQuality)
+        private set
+
+    var scriptRecord by mutableStateOf(scriptRepo.active.value)
+        private set
+
+    var scriptRestoreError by mutableStateOf(scriptRepo.restoreError)
+        private set
+
+    var scriptImporting by mutableStateOf(false)
+        private set
+
+    var scriptImportError by mutableStateOf<String?>(null)
+        private set
+
+    /** 本机扫描到的 .jsx 脚本文件（需已授予文件访问权限） */
+    var scriptLocalFiles by mutableStateOf<List<File>>(emptyList())
+        private set
+
+    var scriptLocalScanning by mutableStateOf(false)
+        private set
+
+    var scriptLocalScanned by mutableStateOf(false)
+        private set
+
+    /** 当前是否停留在专属脚本在线音乐页 */
+    var scriptOnlineActive by mutableStateOf(false)
+        private set
+
+    var scriptQuery by mutableStateOf("")
+        private set
+
+    var scriptSearchMode by mutableStateOf(LxSearchMode.SONG)
+        private set
+
+    var scriptHistory by mutableStateOf(prefs.scriptHistory())
+        private set
+
+    var scriptSongResults by mutableStateOf<List<RemoteTrack>>(emptyList())
+        private set
+
+    var scriptSongSearching by mutableStateOf(false)
+        private set
+
+    var scriptSongError by mutableStateOf<String?>(null)
+        private set
+
+    var scriptSongTotal by mutableIntStateOf(-1)
+        private set
+
+    var scriptSongHasMore by mutableStateOf(false)
+        private set
+
+    var scriptSongLoadingMore by mutableStateOf(false)
+        private set
+
+    var scriptSheetResults by mutableStateOf<List<RemotePlaylist>>(emptyList())
+        private set
+
+    var scriptSheetSearching by mutableStateOf(false)
+        private set
+
+    var scriptSheetError by mutableStateOf<String?>(null)
+        private set
+
+    var scriptSheetTotal by mutableIntStateOf(-1)
+        private set
+
+    var scriptSheetHasMore by mutableStateOf(false)
+        private set
+
+    var scriptSheetLoadingMore by mutableStateOf(false)
+        private set
+
+    var scriptRecPlaylists by mutableStateOf<List<RemotePlaylist>>(emptyList())
+        private set
+
+    var scriptRecTracks by mutableStateOf<List<RemoteTrack>>(emptyList())
+        private set
+
+    var scriptHomeLoading by mutableStateOf(false)
+        private set
+
+    var scriptHomeError by mutableStateOf<String?>(null)
+        private set
+
+    var scriptDetailPlaylist by mutableStateOf<RemotePlaylist?>(null)
+        private set
+
+    var scriptDetailTracks by mutableStateOf<List<RemoteTrack>>(emptyList())
+        private set
+
+    var scriptDetailLoading by mutableStateOf(false)
+        private set
+
+    var scriptDetailError by mutableStateOf<String?>(null)
+        private set
+
+    private var scriptSearchJob: Job? = null
+    private var scriptLoadMoreJob: Job? = null
+    private var scriptHomeJob: Job? = null
+    private var scriptDetailJob: Job? = null
+
+    private fun scriptSource(): ScriptSource? {
+        val rec = scriptRecord ?: return null
+        return OnlineSources.byId(ScriptSource.sourceIdFor(rec.id)) as? ScriptSource
+    }
+
+    private fun syncScriptState() {
+        scriptRecord = scriptRepo.active.value
+        scriptRestoreError = scriptRepo.restoreError
+        scriptQuality = prefs.scriptQuality
+    }
+
+    fun changeScriptSourceEnabled(enabled: Boolean) {
+        scriptSourceEnabled = enabled
+        prefs.scriptSourceEnabled = enabled
+        if (!enabled) {
+            scriptOnlineActive = false
+        } else {
+            loadScriptHome(force = true)
+        }
+        showToast(if (enabled) "已开启脚本音源，可导入 .jsx 音源文件" else "已关闭脚本音源")
+    }
+
+    fun importScriptFromUri(uri: Uri) {
+        if (!scriptSourceEnabled) {
+            showToast("请先打开脚本音源开关")
+            return
+        }
+        if (scriptImporting) return
+        viewModelScope.launch { applyScriptImport { scriptRepo.importFromUri(uri) } }
+    }
+
+    fun importScriptFromFile(file: File) {
+        if (!scriptSourceEnabled) {
+            showToast("请先打开脚本音源开关")
+            return
+        }
+        if (scriptImporting) return
+        viewModelScope.launch { applyScriptImport { scriptRepo.importFromFile(file) } }
+    }
+
+    /** 扫描本机 Download / Documents 等目录下的 .jsx 脚本（需已授予文件访问权限） */
+    fun refreshScriptLocalFiles() {
+        if (scriptLocalScanning) return
+        viewModelScope.launch {
+            scriptLocalScanning = true
+            val files = withContext(Dispatchers.IO) {
+                runCatching { scriptRepo.findLocalScriptFiles() }.getOrDefault(emptyList())
+            }
+            scriptLocalFiles = files
+            scriptLocalScanned = true
+            scriptLocalScanning = false
+        }
+    }
+
+    private suspend fun applyScriptImport(block: suspend () -> Result<ScriptRecord>) {
+        scriptImporting = true
+        scriptImportError = null
+        val res = block()
+        scriptImporting = false
+        res.onSuccess { record ->
+            syncScriptState()
+            clearScriptSearch()
+            scriptRecPlaylists = emptyList()
+            scriptRecTracks = emptyList()
+            com.sonance.player.playback.OnlineStreamCache.clearAllAsync()
+            val extra = if (record.isTicket) "（剩余 ${record.uses} 次）" else ""
+            showToast("已导入脚本音源：${record.name}$extra")
+            if (scriptOnlineActive) loadScriptHome(force = true)
+        }.onFailure { err ->
+            val msg = err.message ?: "导入脚本音源失败"
+            scriptImportError = msg
+            showToast(msg)
+        }
+    }
+
+    fun removeScriptSource() {
+        scriptRepo.removeActive()
+        syncScriptState()
+        scriptOnlineActive = false
+        clearScriptSearch()
+        scriptRecPlaylists = emptyList()
+        scriptRecTracks = emptyList()
+        scriptDetailPlaylist = null
+        scriptDetailTracks = emptyList()
+        com.sonance.player.playback.OnlineStreamCache.clearAllAsync()
+        showToast("已移除脚本音源")
+    }
+
+    fun changeScriptQuality(tierId: String) {
+        val tier = ScriptTier.byId(tierId)
+        scriptQuality = tier.id
+        prefs.scriptQuality = tier.id
+        com.sonance.player.playback.OnlineStreamCache.clearAllAsync()
+        showToast("脚本音源音质：${tier.title}")
+    }
+
+    fun dismissScriptImportError() {
+        scriptImportError = null
+    }
+
+    fun dismissScriptRestoreError() {
+        scriptRepo.dismissRestoreError()
+        scriptRestoreError = scriptRepo.restoreError
+    }
+
+    fun enterScriptOnline() {
+        if (!scriptSourceEnabled) {
+            showToast("请先打开脚本音源开关")
+            return
+        }
+        if (scriptRecord == null) {
+            showToast("请先导入音源脚本文件")
+            return
+        }
+        if (onlineMode == OnlineMode.LX) {
+            scriptOnlineActive = false
+            scriptDetailPlaylist = null
+            scriptDetailTracks = emptyList()
+            scriptDetailError = null
+            lxHomeSectionTab = 2
+            loadScriptHome()
+            return
+        }
+        scriptOnlineActive = true
+        scriptDetailPlaylist = null
+        scriptDetailTracks = emptyList()
+        scriptDetailError = null
+        loadScriptHome()
+    }
+
+    fun exitScriptOnline() {
+        scriptOnlineActive = false
+        scriptDetailJob?.cancel()
+        scriptDetailPlaylist = null
+        scriptDetailTracks = emptyList()
+        scriptDetailError = null
+        if (lxHomeSectionTab == 2) {
+            lxHomeSectionTab = 0
+        }
+    }
+
+    private fun ensureScriptAccessValid() {
+        val ready = scriptSourceEnabled && scriptRecord != null
+        if (!ready) {
+            if (scriptOnlineActive) scriptOnlineActive = false
+            if (lxHomeSectionTab == 2) {
+                lxHomeSectionTab = 0
+                closeScriptPlaylist()
+            }
+        }
+    }
+
+    fun updateScriptQuery(q: String) {
+        scriptQuery = q
+        if (q.isBlank()) {
+            scriptSearchJob?.cancel()
+            scriptLoadMoreJob?.cancel()
+            clearScriptResultsOnly()
+        }
+    }
+
+    fun changeScriptSearchMode(mode: LxSearchMode) {
+        if (scriptSearchMode == mode) return
+        scriptSearchMode = mode
+        scriptSearchJob?.cancel()
+        scriptLoadMoreJob?.cancel()
+        clearScriptResultsOnly()
+        if (scriptQuery.isNotBlank() && scriptSourceEnabled) searchScript(scriptQuery)
+    }
+
+    fun clearScriptSearch() {
+        scriptQuery = ""
+        scriptSearchJob?.cancel()
+        scriptLoadMoreJob?.cancel()
+        clearScriptResultsOnly()
+    }
+
+    private fun clearScriptResultsOnly() {
+        scriptSongResults = emptyList()
+        scriptSongSearching = false
+        scriptSongError = null
+        scriptSongTotal = -1
+        scriptSongHasMore = false
+        scriptSongLoadingMore = false
+        scriptSheetResults = emptyList()
+        scriptSheetSearching = false
+        scriptSheetError = null
+        scriptSheetTotal = -1
+        scriptSheetHasMore = false
+        scriptSheetLoadingMore = false
+    }
+
+    private fun pushScriptHistory(term: String) {
+        prefs.pushScriptHistory(term)
+        scriptHistory = prefs.scriptHistory()
+    }
+
+    fun removeScriptHistory(term: String) {
+        prefs.removeScriptHistory(term)
+        scriptHistory = prefs.scriptHistory()
+    }
+
+    fun clearScriptHistory() {
+        prefs.clearScriptHistory()
+        scriptHistory = prefs.scriptHistory()
+    }
+
+    fun searchScript(explicitQuery: String? = null) {
+        val q = (explicitQuery ?: scriptQuery).trim()
+        if (explicitQuery != null) scriptQuery = explicitQuery
+        if (!scriptSourceEnabled || q.isEmpty()) return
+        val src = scriptSource() ?: run {
+            scriptSongError = "脚本音源尚未就绪，请重新导入"
+            return
+        }
+        scriptSearchJob?.cancel()
+        scriptLoadMoreJob?.cancel()
+        val mode = scriptSearchMode
+        scriptSearchJob = viewModelScope.launch {
+            when (mode) {
+                LxSearchMode.SHEET -> {
+                    scriptSheetSearching = true
+                    scriptSheetError = null
+                    val page = src.searchPlaylists(q, limit = SCRIPT_SHEET_PAGE_SIZE, offset = 0)
+                    scriptSheetSearching = false
+                    if (page == null) {
+                        scriptSheetError = "歌单搜索失败，请检查网络连接"
+                        scriptSheetResults = emptyList()
+                        scriptSheetHasMore = false
+                    } else {
+                        scriptSheetResults = page.playlists
+                        scriptSheetTotal = page.total
+                        scriptSheetHasMore = page.hasMore(0, SCRIPT_SHEET_PAGE_SIZE)
+                        if (page.playlists.isNotEmpty()) pushScriptHistory(q)
+                    }
+                }
+                LxSearchMode.SONG, LxSearchMode.ARTIST -> {
+                    scriptSongSearching = true
+                    scriptSongError = null
+                    val page = src.search(q, limit = SCRIPT_PAGE_SIZE, offset = 0)
+                    scriptSongSearching = false
+                    if (page == null) {
+                        scriptSongError = "搜索失败，请检查网络连接"
+                        scriptSongResults = emptyList()
+                        scriptSongHasMore = false
+                    } else {
+                        scriptSongResults = page.tracks
+                        scriptSongTotal = page.total
+                        scriptSongHasMore = page.hasMore(0, SCRIPT_PAGE_SIZE)
+                        if (page.tracks.isNotEmpty()) pushScriptHistory(q)
+                    }
+                }
+            }
+        }
+    }
+
+    fun loadMoreScript() {
+        val q = scriptQuery.trim()
+        if (!scriptSourceEnabled || q.isEmpty()) return
+        val src = scriptSource() ?: return
+        when (scriptSearchMode) {
+            LxSearchMode.SONG, LxSearchMode.ARTIST -> {
+                if (scriptSongSearching || scriptSongLoadingMore || !scriptSongHasMore) return
+                val offset = scriptSongResults.size
+                scriptLoadMoreJob = viewModelScope.launch {
+                    scriptSongLoadingMore = true
+                    val page = src.search(q, limit = SCRIPT_PAGE_SIZE, offset = offset)
+                    scriptSongLoadingMore = false
+                    if (page != null && page.tracks.isNotEmpty()) {
+                        val seen = scriptSongResults.mapTo(HashSet()) { it.remoteId }
+                        scriptSongResults = scriptSongResults + page.tracks.filter { it.remoteId !in seen }
+                        scriptSongTotal = page.total
+                        scriptSongHasMore = page.hasMore(offset, SCRIPT_PAGE_SIZE)
+                    } else {
+                        scriptSongHasMore = false
+                    }
+                }
+            }
+            LxSearchMode.SHEET -> {
+                if (scriptSheetSearching || scriptSheetLoadingMore || !scriptSheetHasMore) return
+                val offset = scriptSheetResults.size
+                scriptLoadMoreJob = viewModelScope.launch {
+                    scriptSheetLoadingMore = true
+                    val page = src.searchPlaylists(q, limit = SCRIPT_SHEET_PAGE_SIZE, offset = offset)
+                    scriptSheetLoadingMore = false
+                    if (page != null && page.playlists.isNotEmpty()) {
+                        val seen = scriptSheetResults.mapTo(HashSet()) { it.remoteId }
+                        scriptSheetResults = scriptSheetResults + page.playlists.filter { it.remoteId !in seen }
+                        scriptSheetTotal = page.total
+                        scriptSheetHasMore = page.hasMore(offset, SCRIPT_SHEET_PAGE_SIZE)
+                    } else {
+                        scriptSheetHasMore = false
+                    }
+                }
+            }
+        }
+    }
+
+    fun loadScriptHome(force: Boolean = false) {
+        if (!scriptSourceEnabled) return
+        val src = scriptSource() ?: return
+        if (!force && (scriptRecPlaylists.isNotEmpty() || scriptRecTracks.isNotEmpty())) return
+        if (scriptHomeLoading) return
+        scriptHomeJob?.cancel()
+        scriptHomeJob = viewModelScope.launch {
+            scriptHomeLoading = true
+            scriptHomeError = null
+            val playlists = try { src.recommendedPlaylists(12) } catch (e: CancellationException) { throw e } catch (t: Throwable) { null }
+            val tracks = try { src.recommendedTracks(12) } catch (e: CancellationException) { throw e } catch (t: Throwable) { null }
+            scriptHomeLoading = false
+            if (playlists == null && tracks == null) {
+                scriptHomeError = "推荐内容加载失败，请检查网络后重试"
+            } else {
+                scriptRecPlaylists = playlists.orEmpty()
+                scriptRecTracks = tracks.orEmpty()
+            }
+        }
+    }
+
+    fun openScriptPlaylist(playlist: RemotePlaylist) {
+        val src = scriptSource() ?: return
+        scriptDetailJob?.cancel()
+        scriptDetailPlaylist = playlist
+        scriptDetailTracks = emptyList()
+        scriptDetailError = null
+        scriptDetailLoading = true
+        scriptDetailJob = viewModelScope.launch {
+            val tracks = try {
+                src.playlistTracks(playlist.remoteId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                null
+            }
+            if (scriptDetailPlaylist?.remoteId != playlist.remoteId) return@launch
+            scriptDetailLoading = false
+            if (tracks == null) {
+                scriptDetailError = "歌单曲目加载失败，请检查网络连接"
+            } else {
+                scriptDetailTracks = tracks
+            }
+        }
+    }
+
+    fun retryScriptPlaylist() {
+        scriptDetailPlaylist?.let { openScriptPlaylist(it) }
+    }
+
+    fun closeScriptPlaylist() {
+        scriptDetailJob?.cancel()
+        scriptDetailJob = null
+        scriptDetailPlaylist = null
+        scriptDetailTracks = emptyList()
+        scriptDetailLoading = false
+        scriptDetailError = null
+    }
+
+    fun playScriptTrackAt(tracks: List<RemoteTrack>, index: Int) {
+        if (!scriptSourceEnabled) {
+            showToast("请先开启脚本音源")
+            return
+        }
+        val src = scriptSource() ?: run {
+            showToast("请先导入音源脚本文件")
+            return
+        }
+        val target = tracks.getOrNull(index) ?: return
+        if (!target.playable) {
+            showToast("「${target.title}」${target.unavailableReason ?: "暂无可播音源"}，无法播放")
+            return
+        }
+        val playableTracks = tracks.filter { it.playable }
+        val playIdx = tracks.take(index).count { it.playable }
+        scriptRepo.rememberTrackHints(playableTracks)
+        val onlineSongs = playableTracks.map { t ->
+            onlineSongMap[remoteSongId(src.id, t.remoteId)] ?: src.toSong(t).also { s ->
+                onlineSongMap[s.id] = s
+            }
+        }
+        onlineRevision++
+        viewModelScope.launch {
+            try {
+                playOnlineQueue(src, onlineSongs, playIdx, target.title)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                Log.w("Sonance", "脚本音源起播失败: ${t.message}", t)
+                showToast("播放失败：${t.message ?: "请稍后重试"}")
+            }
+        }
+    }
+
+    fun playScriptAll(tracks: List<RemoteTrack>) {
+        val firstIdx = tracks.indexOfFirst { it.playable }
+        if (firstIdx < 0) {
+            showToast("当前列表暂无可播歌曲")
+            return
+        }
+        playScriptTrackAt(tracks, firstIdx)
+    }
+
+    fun isScriptTrackDownloaded(track: RemoteTrack): Boolean {
+        val src = scriptSource() ?: return false
+        return OnlineFavorites.isRemoteTrackAvailableLocally(
+            sourceId = src.id,
+            track = track,
+            localIndex = localSongIndex,
+            downloadedKeys = downloadedKeysSet,
+            sessionDownloadedKeys = sessionDownloadedEntries.keys
+        )
+    }
+
+    /** 长按脚本曲目：立即下载到本地 */
+    fun downloadSingleScriptTrack(track: RemoteTrack) {
+        val src = scriptSource() ?: run {
+            showToast("脚本音源尚未就绪")
+            return
+        }
+        if (!track.playable) {
+            showToast("「${track.title}」暂无可播音源，无法下载")
+            return
+        }
+        val key = OnlineDownloader.downloadKeyOf(src.id, track.remoteId)
+        if (key != null && key in prefs.downloadedKeys()) {
+            showToast("「${track.title}」已保存到本地曲库")
+            return
+        }
+        startTrackDownloadBatch(
+            tracks = listOf(track),
+            ownerKey = DOWNLOAD_OWNER_SEARCH,
+            singleLabel = track.title,
+            srcOverride = src
+        )
     }
 
     /** 正在跑的那次搜索。新的一次会取消它，理由见 [searchOnline] */
@@ -7185,6 +7749,8 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
     ) {
         // 洛雪中继接口严禁并发批量预取，仅在点播或切歌时即时按需解析当前曲目
         if (LxPlatform.platformIdFromSource(src.id) != null) return
+        // 脚本音源同样按需单首取流（脚本内部自带跨源兜底），不做并发批量预取
+        if (ScriptSource.scriptIdFromSource(src.id) != null) return
         prefetchStreamsJob?.cancel()
         prefetchStreamsJob = viewModelScope.launch {
             // 网易云的取流接口有频率限制（实测高频会回 460），整页 20 首一起打没意义：
@@ -7234,6 +7800,7 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
         }
         val src = OnlineSources.byId(song.source) ?: return
         lxRepo.rememberSongHint(song)
+        scriptRepo.rememberSongHint(song)
         val rid = song.remoteId ?: return
         // 预取过的话缓存里已经有实际档位，切歌时直接显示，不必等重新取流
         nowPlayingQuality = src.streamQualityLabel(rid)
@@ -7245,6 +7812,7 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
         resolveStreamJob = viewModelScope.launch {
             try {
                 lxRepo.rememberSongHint(song)
+        scriptRepo.rememberSongHint(song)
                 val url = src.resolveStream(rid, song.durationMs)?.takeIf { it.isNotBlank() } ?: run {
                     if (player.state.value.mediaId != song.id) return@launch
                     val baseErr = src.lastStreamError(rid) ?: "「${song.title}」无法获取播放地址"
@@ -7295,6 +7863,7 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
     private fun prefetchNextOnlineStreams(currentSong: Song, aheadCount: Int = 2) {
         if (currentSong.isLocal) return
         if (LxPlatform.platformIdFromSource(currentSong.source) != null) return
+        if (ScriptSource.scriptIdFromSource(currentSong.source) != null) return
         val src = OnlineSources.byId(currentSong.source) ?: return
         val queue = currentQueue()
         val curIdx = queue.indexOfFirst { it.id == currentSong.id }
@@ -10473,6 +11042,7 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
             val rid = song.remoteId
             if (src != null && rid != null) {
                 lxRepo.rememberSongHint(song)
+        scriptRepo.rememberSongHint(song)
                 val url = src.resolveStream(rid, song.durationMs)
                 if (!url.isNullOrBlank()) {
                     val parsed = Uri.parse(url)
@@ -10854,6 +11424,8 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
         /** 洛雪模式单曲与歌单搜索每页条数。 */
         private const val LX_PAGE_SIZE = 30
         private const val LX_SHEET_PAGE_SIZE = 20
+        private const val SCRIPT_PAGE_SIZE = 30
+        private const val SCRIPT_SHEET_PAGE_SIZE = 20
 
         /** 「关于」里点多少下署名才解锁私有格式还原 */
         private const val AUTHOR_TAP_TARGET = 10

@@ -1593,6 +1593,33 @@ class Prefs(context: Context) {
 
     fun clearLxHistory() = sp.edit().remove(KEY_LX_HISTORY).apply()
 
+    // ===== 脚本音源（隐藏彩蛋区块内开启后才可导入）=====
+
+    /** 是否允许脚本音源功能（隐藏区块内的总开关，默认关闭） */
+    var scriptSourceEnabled: Boolean
+        get() = sp.getBoolean(KEY_SCRIPT_SOURCE_ENABLED, false)
+        set(v) = sp.edit().putBoolean(KEY_SCRIPT_SOURCE_ENABLED, v).apply()
+
+    /** 脚本音源优先音质档位（`mp3_128` / `mp3_320` / `lossless` / `hires`） */
+    var scriptQuality: String
+        get() = sp.getString(KEY_SCRIPT_QUALITY, null).orEmpty().ifBlank { "mp3_320" }
+        set(v) = sp.edit().putString(KEY_SCRIPT_QUALITY, v).apply()
+
+    fun scriptHistory(): List<String> = readHistory(KEY_SCRIPT_HISTORY)
+
+    fun pushScriptHistory(term: String) {
+        val next = nextOnlineHistory(scriptHistory(), term, MAX_ONLINE_HISTORY)
+        sp.edit().putString(KEY_SCRIPT_HISTORY, next.joinToString("\n")).apply()
+    }
+
+    fun removeScriptHistory(term: String) {
+        val current = scriptHistory()
+        if (!current.contains(term)) return
+        sp.edit().putString(KEY_SCRIPT_HISTORY, current.filter { it != term }.joinToString("\n")).apply()
+    }
+
+    fun clearScriptHistory() = sp.edit().remove(KEY_SCRIPT_HISTORY).apply()
+
     private fun readHistory(key: String): List<String> =
         (sp.getString(key, "") ?: "")
             .split('\n')
@@ -2356,6 +2383,9 @@ class Prefs(context: Context) {
         private const val KEY_LX_DOWNLOAD_ENABLED = "lx_download_enabled"
         private const val KEY_LX_AUTO_FALLBACK = "lx_auto_fallback"
         private const val KEY_LX_HISTORY = "lx_search_history"
+        private const val KEY_SCRIPT_SOURCE_ENABLED = "script_source_enabled"
+        private const val KEY_SCRIPT_QUALITY = "script_source_quality"
+        private const val KEY_SCRIPT_HISTORY = "script_search_history"
 
         /** 搜索历史最多存几条。再多这一行胶囊就翻不动了，而且没人会翻回去用 */
         const val MAX_ONLINE_HISTORY = 12

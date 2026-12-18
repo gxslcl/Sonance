@@ -191,6 +191,7 @@ import com.sonance.player.ui.screens.FoldersScreen
 import com.sonance.player.ui.screens.LibraryPagerScreen
 import com.sonance.player.ui.screens.ListenStatsScreen
 import com.sonance.player.ui.screens.LxOnlineScreen
+import com.sonance.player.ui.screens.ScriptOnlineScreen
 import com.sonance.player.ui.screens.LxSheetDetailScreen
 import com.sonance.player.ui.screens.OnlinePlaylistScreen
 import com.sonance.player.ui.screens.OnlineScreen
@@ -893,7 +894,19 @@ private fun Shell(vm: SonanceViewModel, playerState: PlayerUiState) {
                 vm.tab == LibraryTab.FOLDERS ||
                 vm.tab == LibraryTab.STATS)
     ) {
-        vm.selectTab(LibraryTab.SONGS)
+        val onScriptPage = vm.tab == LibraryTab.ONLINE &&
+            vm.scriptSourceEnabled && vm.scriptRecord != null &&
+            (vm.scriptOnlineActive || (vm.onlineMode == OnlineMode.LX && vm.lxHomeSectionTab == 2))
+        if (onScriptPage) {
+            if (vm.scriptDetailPlaylist != null) {
+                vm.closeScriptPlaylist()
+            } else {
+                vm.exitScriptOnline()
+                vm.selectTab(LibraryTab.SONGS)
+            }
+        } else {
+            vm.selectTab(LibraryTab.SONGS)
+        }
     }
 
     // 曲库搜索框有内容时，返回键先清空搜索，而不是直接退出应用。
@@ -2003,7 +2016,14 @@ private fun CompactLayout(
                 com.sonance.player.ui.components.LocalBottomOverlayReserve provides bottomReserve
             ) {
             Column(Modifier.fillMaxSize()) {
-            val inLxHome = detail == null && vm.tab == LibraryTab.ONLINE && vm.onlineMode == OnlineMode.LX
+            val hasCloudListenTab = vm.scriptSourceEnabled && vm.scriptRecord != null
+            val inScriptLibrary = detail == null && vm.tab == LibraryTab.ONLINE &&
+                vm.onlineMode != OnlineMode.LX &&
+                vm.scriptOnlineActive && hasCloudListenTab
+            val inLxHome = detail == null && vm.tab == LibraryTab.ONLINE &&
+                vm.onlineMode == OnlineMode.LX && !inScriptLibrary
+            val inLxCloudListenDetail = inLxHome && hasCloudListenTab &&
+                vm.lxHomeSectionTab == 2 && vm.scriptDetailPlaylist != null
             val topHeaderDimOn = detail == null &&
                 !skin.inkTheme &&
                 vm.listHeaderDimPct > 0 &&
@@ -2050,8 +2070,19 @@ private fun CompactLayout(
                 // 主页面标题固定成**应用名**：原来跟着页签换（"全部歌曲 · 共 N 首 ·
                 // 21 小时"），每切一次页文字都在变，顶栏永远没有稳定锚点。
                 // 详情页仍是专辑/艺术家名 —— 那是"我在看什么"的位置指示。
-                title = detail?.let { detailTitle(vm, it) } ?: vm.appDisplayName,
-                subtitle = if (inLxHome) null else (detail?.let { detailSubtitle(vm, it) } ?: tabSubtitle(vm)),
+                title = when {
+                    detail != null -> detailTitle(vm, detail)
+                    inLxHome && hasCloudListenTab -> ""
+                    else -> vm.appDisplayName
+                },
+                subtitle = when {
+                    inLxHome -> null
+                    inScriptLibrary -> {
+                        val name = vm.scriptRecord?.name.orEmpty()
+                        if (name.isNotBlank()) "云听 · $name" else "云听"
+                    }
+                    else -> detail?.let { detailSubtitle(vm, it) } ?: tabSubtitle(vm)
+                },
                 // 列表页把统计并进标题行（省一整行）；详情页标题可能是长专辑名，
                 // 挤一行会把标题截没，所以保持两行
                 subtitleInline = detail == null,
@@ -2061,6 +2092,7 @@ private fun CompactLayout(
                         com.sonance.player.ui.screens.LxTopDiscoverChartsToggle(
                             selectedTab = vm.lxHomeSectionTab,
                             isSearching = vm.lxQuery.isNotBlank(),
+                            showCloudListen = hasCloudListenTab,
                             onSelectTab = { tabIdx ->
                                 if (vm.lxQuery.isNotBlank()) vm.clearLxSearch()
                                 vm.changeLxHomeSectionTab(tabIdx)
@@ -2083,6 +2115,17 @@ private fun CompactLayout(
                 // 左上角始终保留品牌图标不显示返回箭头；仅钻进二级详情或未放进顶栏的独立页才显示返回键。
                 onBack = when {
                     detail != null -> { { onCloseDetail() } }
+                    inLxCloudListenDetail -> { { vm.closeScriptPlaylist() } }
+                    inScriptLibrary -> {
+                        if (vm.scriptDetailPlaylist != null) {
+                            { vm.closeScriptPlaylist() }
+                        } else {
+                            {
+                                vm.exitScriptOnline()
+                                vm.selectTab(LibraryTab.SONGS)
+                            }
+                        }
+                    }
                     vm.tab in vm.pagerTabs -> {
                         if (vm.tab == LibraryTab.PLAYLISTS && vm.activeUserPlaylistId != null) {
                             { vm.closeUserPlaylist() }
@@ -4173,19 +4216,31 @@ private fun ScreenBody(
             reportCurrentVisibility = reportCurrentVisibility
         )
 
-        LibraryTab.ONLINE -> if (vm.onlineMode == OnlineMode.LX) {
-            LxOnlineScreen(
-                vm = vm,
-                playerState = playerState,
-                onOpenSheet = { onOpenDetail(Detail.LxSheetDetail(it)) }
-            )
-        } else {
-            OnlineScreen(
-                vm = vm,
-                currentMediaId = playerState.mediaId,
-                isPlaying = playerState.isPlaying,
-                onOpenPlaylist = { onOpenDetail(Detail.PlaylistDetail(it)) }
-            )
+        LibraryTab.ONLINE -> {
+            val hasScript = vm.scriptSourceEnabled && vm.scriptRecord != null
+            val scriptStandalonePage = vm.onlineMode != OnlineMode.LX &&
+                vm.scriptOnlineActive && hasScript
+            if (scriptStandalonePage) {
+                ScriptOnlineScreen(
+                    vm = vm,
+                    playerState = playerState
+                )
+            } else if (vm.onlineMode == OnlineMode.LX) {
+                LxOnlineScreen(
+                    vm = vm,
+                    playerState = playerState,
+                    onOpenSheet = { onOpenDetail(Detail.LxSheetDetail(it)) },
+                    showScriptEntry = hasScript,
+                    onOpenScriptLibrary = { vm.enterScriptOnline() }
+                )
+            } else {
+                OnlineScreen(
+                    vm = vm,
+                    currentMediaId = playerState.mediaId,
+                    isPlaying = playerState.isPlaying,
+                    onOpenPlaylist = { onOpenDetail(Detail.PlaylistDetail(it)) }
+                )
+            }
         }
 
         LibraryTab.FAVORITES -> FavoritesScreen(

@@ -92,6 +92,7 @@
         android:supportsRtl="true"
         android:hardwareAccelerated="true"
         android:largeHeap="false"
+        android:requestLegacyExternalStorage="true"
         android:theme="@style/Theme.Sonance"
         tools:targetApi="35">
 

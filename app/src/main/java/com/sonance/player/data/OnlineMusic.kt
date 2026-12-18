@@ -255,7 +255,9 @@ data class RemoteTrack(
     /** 需要会员 */
     val vip: Boolean,
     /** 不可播放原因徽章（例如「无版权」/「数专」），可播时为 null */
-    val unavailableReason: String? = null
+    val unavailableReason: String? = null,
+    /** 音源标记该曲目有母带 / 超清母带版本（列表展示「母带」徽标） */
+    val hasMaster: Boolean = false
 )
 
 /**
@@ -559,13 +561,23 @@ object OnlineSources {
     @Volatile
     private var lxSources: List<OnlineSource> = emptyList()
 
+    /** 脚本音源（`scr:<id>`），由 `ScriptRepository` 按已导入的容器注册 */
+    @Volatile
+    private var scriptSources: List<OnlineSource> = emptyList()
+
     val all: List<OnlineSource> get() = listOf(NeteaseSource)
 
     fun byId(id: String?): OnlineSource? =
-        all.firstOrNull { it.id == id } ?: lxSources.firstOrNull { it.id == id }
+        all.firstOrNull { it.id == id }
+            ?: lxSources.firstOrNull { it.id == id }
+            ?: scriptSources.firstOrNull { it.id == id }
 
     fun replaceLxSources(list: List<OnlineSource>) {
         lxSources = list.toList()
+    }
+
+    fun replaceScriptSources(list: List<OnlineSource>) {
+        scriptSources = list.toList()
     }
 }
 

@@ -9,6 +9,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -117,38 +118,73 @@ import kotlinx.coroutines.launch
  * - 默认探索区：精选歌单（带平台分类标签）+ 排行榜（按榜单分组）
  */
 /**
- * 顶部居中「发现 | 榜单」切换胶囊（由 [SonanceRoot] 顶栏居中槽位挂载）。
+ * 顶部居中「发现 | 榜单 | 云听（导入脚本音乐后出现）」切换栏（由 [SonanceRoot] 顶栏居中槽位挂载）。
+ * 选中指示条严格水平居中对齐在对应 Tab 文字正下方。
  */
 @Composable
 internal fun LxTopDiscoverChartsToggle(
     selectedTab: Int,
     isSearching: Boolean,
+    showCloudListen: Boolean = false,
     onSelectTab: (Int) -> Unit
 ) {
     val skin = LocalSkin.current
+    val accent2 = androidx.compose.ui.graphics.lerp(
+        skin.accent,
+        if (skin.isLight) Color(0xFFE38646) else Color(0xFFFFC178),
+        0.42f
+    )
+    val tabs = remember(showCloudListen) {
+        buildList {
+            add(0 to "发现")
+            add(1 to "榜单")
+            if (showCloudListen) add(2 to "云听")
+        }
+    }
     Row(
         modifier = Modifier
             .clip(CircleShape)
-            .background(skin.surface2.copy(alpha = 0.86f))
-            .border(1.dp, skin.border, CircleShape)
-            .padding(3.dp),
-        horizontalArrangement = Arrangement.spacedBy(2.dp)
+            .background(if (skin.isLight) Color.White.copy(alpha = 0.78f) else skin.surface2.copy(alpha = 0.82f))
+            .border(0.75.dp, skin.border, CircleShape)
+            .padding(horizontal = 6.dp, vertical = 3.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        listOf(0 to "发现", 1 to "榜单").forEach { (tabIdx, label) ->
-            val selected = selectedTab == tabIdx
-            Box(
+        tabs.forEach { (tabIdx, label) ->
+            val selected = selectedTab == tabIdx && (!isSearching || tabIdx == 2)
+            val indWidth by androidx.compose.animation.core.animateDpAsState(
+                targetValue = if (selected) 18.dp else 0.dp,
+                animationSpec = androidx.compose.animation.core.tween(220),
+                label = "lxTopTabInd"
+            )
+            Column(
                 modifier = Modifier
                     .clip(CircleShape)
-                    .background(if (selected) skin.accent else Color.Transparent)
-                    .clickable { onSelectTab(tabIdx) }
-                    .padding(horizontal = 14.dp, vertical = 5.dp),
-                contentAlignment = Alignment.Center
+                    .background(if (selected) skin.accent.copy(alpha = if (skin.isLight) 0.14f else 0.18f) else Color.Transparent)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) { onSelectTab(tabIdx) }
+                    .padding(horizontal = 13.dp, vertical = 4.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
             ) {
                 Text(
                     text = label,
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                    color = if (selected) skin.onAccent else skin.textMuted
+                    color = if (selected) skin.text else skin.textMuted,
+                    maxLines = 1
+                )
+                Spacer(Modifier.height(2.5.dp))
+                Box(
+                    modifier = Modifier
+                        .width(indWidth)
+                        .height(2.5.dp)
+                        .clip(CircleShape)
+                        .background(
+                            Brush.horizontalGradient(listOf(skin.accent, accent2))
+                        )
                 )
             }
         }
@@ -161,7 +197,9 @@ fun LxOnlineScreen(
     vm: SonanceViewModel,
     playerState: PlayerUiState,
     onOpenSheet: (LxSheetDetailTarget) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    showScriptEntry: Boolean = false,
+    onOpenScriptLibrary: (() -> Unit)? = null
 ) {
     val skin = LocalSkin.current
     val visualStyle = vm.lxVisualStyle
@@ -186,10 +224,22 @@ fun LxOnlineScreen(
         availablePlatforms.firstOrNull { it.id == vm.lxPlatform } ?: availablePlatforms.first()
     }
 
-    LaunchedEffect(vm.onlineMusicEnabled, currentPlatform.id) {
-        if (vm.onlineMusicEnabled) {
+    LaunchedEffect(vm.onlineMusicEnabled, currentPlatform.id, vm.lxHomeSectionTab) {
+        if (vm.onlineMusicEnabled && vm.lxHomeSectionTab != 2) {
             vm.loadLxHome()
+        } else if (showScriptEntry && vm.lxHomeSectionTab == 2) {
+            vm.loadScriptHome()
         }
+    }
+
+    // 「云听」Tab：导入脚本音乐后直接挂载在洛雪模式第 3 个页签下，无需二级跳转
+    if (showScriptEntry && vm.lxHomeSectionTab == 2) {
+        ScriptOnlineScreen(
+            vm = vm,
+            playerState = playerState,
+            modifier = modifier.fillMaxSize()
+        )
+        return
     }
 
     Column(modifier = modifier.fillMaxSize()) {
@@ -208,7 +258,9 @@ fun LxOnlineScreen(
                     keyboard?.hide()
                     vm.searchLx()
                 },
-                onClearQuery = { vm.clearLxSearch() }
+                onClearQuery = { vm.clearLxSearch() },
+                showScriptEntry = showScriptEntry,
+                onOpenScriptLibrary = onOpenScriptLibrary
             )
             LxVisualStyle.LUMINOUS -> LuminousHeaderSection(
                 scriptName = activeScript?.meta?.name,
@@ -226,7 +278,9 @@ fun LxOnlineScreen(
                     keyboard?.hide()
                     vm.searchLx()
                 },
-                onClearQuery = { vm.clearLxSearch() }
+                onClearQuery = { vm.clearLxSearch() },
+                showScriptEntry = showScriptEntry,
+                onOpenScriptLibrary = onOpenScriptLibrary
             )
         }
 
@@ -567,7 +621,9 @@ private fun NocturneHeaderSection(
     onSelectPlatform: (String) -> Unit,
     onQueryChange: (String) -> Unit,
     onSearch: () -> Unit,
-    onClearQuery: () -> Unit
+    onClearQuery: () -> Unit,
+    showScriptEntry: Boolean,
+    onOpenScriptLibrary: (() -> Unit)?
 ) {
     val skin = LocalSkin.current
     val currentPlatName = platforms.firstOrNull { it.id == selectedPlatformId }?.displayName ?: "曲库"
@@ -649,7 +705,9 @@ private fun LuminousHeaderSection(
     onSelectSectionTab: (Int) -> Unit,
     onQueryChange: (String) -> Unit,
     onSearch: () -> Unit,
-    onClearQuery: () -> Unit
+    onClearQuery: () -> Unit,
+    showScriptEntry: Boolean,
+    onOpenScriptLibrary: (() -> Unit)?
 ) {
     val skin = LocalSkin.current
     var showPlatformMenu by remember { mutableStateOf(false) }

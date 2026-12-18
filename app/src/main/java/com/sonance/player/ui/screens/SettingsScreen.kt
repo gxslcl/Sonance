@@ -1127,6 +1127,8 @@ private fun SettingsHubCategoryPage(
                 topSpacing = 4.dp
             )
             Spacer(Modifier.height(8.dp))
+            ScriptSourceSection(vm = vm)
+            Spacer(Modifier.height(10.dp))
             RestoreSection(vm = vm)
             Spacer(Modifier.height(10.dp))
             NeteaseCacheSection(vm = vm)
