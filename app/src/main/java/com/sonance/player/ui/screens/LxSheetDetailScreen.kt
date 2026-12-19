@@ -174,9 +174,27 @@ fun LxSheetDetailScreen(
                     ) { index, track ->
                         val songId = remoteSongId(sourceId, track.remoteId)
                         val checked = track.remoteId in selectedIds
+                        val resolvedCover by androidx.compose.runtime.produceState(
+                            initialValue = track.coverUrl ?: if (target.platform == "kw") {
+                                com.sonance.player.data.lx.LxCatalogProvider.peekKuwoRidCover(track.remoteId)
+                            } else {
+                                null
+                            },
+                            key1 = target.platform,
+                            key2 = track.remoteId,
+                            key3 = track.coverUrl
+                        ) {
+                            if (value.isNullOrBlank() && target.platform == "kw") {
+                                val fetched = com.sonance.player.data.lx.LxCatalogProvider.fetchKuwoRidCover(
+                                    track.remoteId,
+                                    size = 300
+                                )
+                                if (!fetched.isNullOrBlank()) value = fetched
+                            }
+                        }
                         OnlineTrackRow(
                             track = track,
-                            thumbUrl = track.coverUrl,
+                            thumbUrl = resolvedCover,
                             sourceLabel = sourceLabel,
                             downloaded = vm.isLxTrackDownloaded(target.platform, track),
                             isCurrent = playerState.mediaId == songId,

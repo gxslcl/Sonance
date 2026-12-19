@@ -354,12 +354,45 @@ object LxCatalogProvider {
         }
     }
 
+    private val kuwoRidCoverCache = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val kuwoRidCoverMiss = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    fun peekKuwoRidCover(remoteId: String): String? {
+        val rid = remoteId.removePrefix("MUSIC_").trim()
+        if (rid.isEmpty()) return null
+        return kuwoRidCoverCache[rid]
+    }
+
+    suspend fun fetchKuwoRidCover(remoteId: String, size: Int = 300): String? = withContext(Dispatchers.IO) {
+        val rid = remoteId.removePrefix("MUSIC_").trim()
+        if (rid.isEmpty()) return@withContext null
+        kuwoRidCoverCache[rid]?.let { return@withContext it }
+        val missAt = kuwoRidCoverMiss[rid]
+        if (missAt != null && System.currentTimeMillis() - missAt < 60_000L) return@withContext null
+        val url =
+            "https://artistpicserver.kuwo.cn/pic.web?corp=kuwo&type=rid_pic&pictype=url&content=list&size=$size&rid=${enc(rid)}"
+        val raw = httpGet(url)?.trim().orEmpty()
+        val normalized = if (raw.startsWith("http://", true) || raw.startsWith("https://", true) || raw.startsWith("//")) {
+            normalizeKuwoCoverUrl(raw)
+        } else {
+            null
+        }
+        if (normalized != null) {
+            kuwoRidCoverCache[rid] = normalized
+            kuwoRidCoverMiss.remove(rid)
+        } else {
+            kuwoRidCoverMiss[rid] = System.currentTimeMillis()
+        }
+        normalized
+    }
+
     suspend fun fetchCoverUrl(platform: String, remoteId: String): String? = withContext(Dispatchers.IO) {
         when (platform) {
             "kw" -> {
-                val body = httpGet("https://m.kuwo.cn/newh5/singles/songinfoandlrc?musicId=${enc(remoteId)}&httpStatus=1")
-                    ?: return@withContext null
-                parseKuwoLyricAndCover(body).second
+                val fromSongInfo = httpGet(
+                    "https://m.kuwo.cn/newh5/singles/songinfoandlrc?musicId=${enc(remoteId)}&httpStatus=1"
+                )?.let { parseKuwoLyricAndCover(it).second }
+                fromSongInfo ?: fetchKuwoRidCover(remoteId, size = 500)
             }
             "tx" -> normalizeQqAlbumCoverUrl(LxRemoteId.parseTx(remoteId).albumMid)
             "wy" -> NeteaseSource.songDetail(remoteId)?.coverUrl
@@ -801,12 +834,14 @@ object LxCatalogProvider {
                 o.optString("albumpic").ifBlank { o.optString("pic") }
             )
             val status = parseKuwoTrackStatus(o)
+            val durSec = o.optLong("song_duration", 0L).takeIf { it > 0L }
+                ?: o.optLong("duration", 0L).coerceAtLeast(0L)
             list += RemoteTrack(
                 remoteId = LxRemoteId.encodeKw(rid),
                 title = decodeHtmlEntities(o.optString("name").ifBlank { o.optString("songName") }),
                 artist = cleanKuwoArtists(o.optString("artist")),
                 album = decodeHtmlEntities(o.optString("album")),
-                durationMs = o.optLong("duration", 0L).coerceAtLeast(0L) * 1000L,
+                durationMs = durSec * 1000L,
                 coverUrl = pic,
                 playable = status.playable,
                 vip = status.vip,

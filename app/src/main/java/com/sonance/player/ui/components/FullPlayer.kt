@@ -72,6 +72,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -390,8 +391,9 @@ fun FullPlayer(
     hiResBadgeEnabled: Boolean = true,
     /** 小金标尺寸档位（小 / 中 / 大） */
     hiResBadgeSize: HiResBadgeSize = HiResBadgeSize.MEDIUM,
-    /** 是否正在启用 USB 独占输出（启用时在播放主界面顶栏显示「独占」小图标） */
+    /** 是否正在启用 USB 独占输出（启用或检测到 DAC 待命时在播放主界面显示「USB · DAC」印章） */
     usbExclusiveActive: Boolean = false,
+    usbDeviceConnected: Boolean = false,
     usbOutputLabel: String? = null,
     onToggleUsbExclusive: (Boolean) -> Unit = {},
     onClickUsbExclusive: () -> Unit = {},
@@ -424,6 +426,8 @@ fun FullPlayer(
     followListBackdrop: Boolean = false,
     onFollowListBackdropChange: (Boolean) -> Unit = {},
     listBackdrop: PlayerListBackdrop? = null,
+    previewTarget: SettingsPreviewTarget = SettingsPreviewTarget.NONE,
+    previewTargetSeq: Long = 0L,
     modifier: Modifier = Modifier
 ) {
     val skin = LocalSkin.current
@@ -450,6 +454,10 @@ fun FullPlayer(
 
     /** 右上角胶囊更多按钮打开的「更多功能」面板 */
     var showTopMoreSheet by rememberSaveable { mutableStateOf(false) }
+
+    /** 由设置页「实时精调」触发的歌词/律动柱弹层自动打开序号 */
+    var lyricsPreviewSheetSeq by remember { mutableLongStateOf(0L) }
+    var visualizerPreviewSheetSeq by remember { mutableLongStateOf(0L) }
 
     /**
      * 本页（FullPlayer 根 Box）在 root 坐标系里的左上角。
@@ -501,12 +509,19 @@ fun FullPlayer(
      * - `AROUND` 走径向 Brush 不烘位图，直接跟随平滑过渡后的 [animatedGlowStrength]。
      */
     val animatedGlowStrength by animateFloatAsState(
-        targetValue = glowStrength.coerceIn(0f, 1f),
+        targetValue = glowStrength.coerceIn(0f, Prefs.MAX_GLOW_STRENGTH),
         animationSpec = tween(durationMillis = 110),
         label = "glowStrengthSmooth"
     )
-    val glowBakeStrength = remember(glowMode) {
-        if (glowMode == GlowMode.AROUND) 1f else 1f
+    // 100% 以内按 1.0f 烘焙，保持原有曲线与缓存完全不变；超过 100%（101%~120%）按 1.20f 单 pass 烘焙，
+    // 交叉淡化时仍是双图单层叠加，彻底消除双倍 boost 叠画造成的亮度顿闪。
+    // IMMERSIVE 模式本身带 IMMERSIVE_BOOST(1.35f) 已饱和到 1.0f，若切到 1.20f 烘焙反而会在 101%~119% 被除暗，故保持 1f。
+    val glowBakeStrength = remember(glowMode, glowStrength > 1.0f) {
+        if (glowMode != GlowMode.AROUND && glowMode != GlowMode.IMMERSIVE && glowStrength > 1.0f) {
+            Prefs.MAX_GLOW_STRENGTH
+        } else {
+            1f
+        }
     }
 
     /**
@@ -619,11 +634,13 @@ fun FullPlayer(
 
     // 跟手模式下的零重组背景渐变补全：快速滑切多首歌后停稳、随机切歌或异步色卡后到时，
     // 从当前屏幕上实际呈现的那一帧平滑交叉溶解到新歌颜色，彻底杜绝停滑瞬间或异步到达时硬闪切色。
-    LaunchedEffect(displayedQueueIndex, normalizedCurGlowColors, glowMode, glowBakeStrength, skin.id, isSwipeGlow, layoutStyle) {
+    LaunchedEffect(displayedQueueIndex, normalizedCurGlowColors, pendingSwipeTarget, glowMode, glowBakeStrength, skin.id, isSwipeGlow, layoutStyle) {
         if (!isSwipeGlow || layoutStyle != PlayerLayoutStyle.CLASSIC || normalizedCurGlowColors.isEmpty()) return@LaunchedEffect
         snapshotFlow {
             activeSwitch == null && optimisticTargetIdx !in queue.indices &&
-                !pagerState.isScrollInProgress && !userDraggedPager
+                pendingSwipeTarget < 0 &&
+                !pagerState.isScrollInProgress && !userDraggedPager &&
+                pagerState.settledPage == displayedQueueIndex
         }.first { it }
         val normalized = normalizedCurGlowColors
         val nextFrame = withContext(Dispatchers.Default) {
@@ -649,7 +666,14 @@ fun FullPlayer(
                 )
                 drawGlowFade.lastDrawnFrame = nextFrame
             } finally {
-                drawGlowFade.active = false
+                if (drawGlowFade.active) {
+                    drawGlowFade.lastDrawnFrame = if (drawGlowFade.progress.value >= 0.5f) {
+                        drawGlowFade.toFrame ?: nextFrame
+                    } else {
+                        drawGlowFade.fromFrame ?: prevFrame
+                    }
+                    drawGlowFade.active = false
+                }
             }
         } else {
             drawGlowFade.lastDrawnFrame = nextFrame
@@ -723,10 +747,12 @@ fun FullPlayer(
     ) {
         if (!pagerState.isScrollInProgress || queue.isEmpty() || coveredByVinyl || coveredByQueue) return@LaunchedEffect
         if (layoutStyle == PlayerLayoutStyle.COVER_WALL || layoutStyle == PlayerLayoutStyle.INK_SCROLL) return@LaunchedEffect
+        // 快速甩飞途中先等 60ms，滑过的中间页直接取消，避免每帧对 7 首歌并发解码色卡与重烘位图
+        delay(60L)
         val n = queue.size
         val cur = pagerState.currentPage.coerceIn(0, n - 1)
-        val offsets = listOf(0, 1, -1, 2, -2, 3, -3)
-        val seen = LinkedHashSet<Int>(7)
+        val offsets = listOf(0, 1, -1)
+        val seen = LinkedHashSet<Int>(3)
         offsets.forEach { off -> seen.add(((cur + off) % n + n) % n) }
         var bakedAny = false
         for (idx in seen) {
@@ -785,6 +811,28 @@ fun FullPlayer(
         val step = if (delta == n - 1) -1 else delta
         if (step == 0) return
         scope.launch { layerPager.animateScrollToPage(current + step) }
+    }
+
+    LaunchedEffect(previewTargetSeq) {
+        if (previewTargetSeq <= 0L || previewTarget == SettingsPreviewTarget.NONE) return@LaunchedEffect
+        val targetLayer = when (previewTarget) {
+            SettingsPreviewTarget.PLAYER_LYRICS -> PlayerLayer.LYRICS
+            SettingsPreviewTarget.PLAYER_SPECTRUM -> PlayerLayer.VISUALIZER
+            else -> PlayerLayer.COVER
+        }
+        val n = PlayerLayer.entries.size
+        val current = layerPager.currentPage
+        val delta = ((targetLayer.ordinal - current % n) + n) % n
+        val step = if (delta == n - 1) -1 else delta
+        if (step != 0) {
+            layerPager.scrollToPage(current + step)
+        }
+        when (previewTarget) {
+            SettingsPreviewTarget.PLAYER_COVER -> showTopMoreSheet = true
+            SettingsPreviewTarget.PLAYER_LYRICS -> lyricsPreviewSheetSeq++
+            SettingsPreviewTarget.PLAYER_SPECTRUM -> visualizerPreviewSheetSeq++
+            else -> Unit
+        }
     }
 
     // 离开封面层（例如左右滑去全屏歌词 / 律动柱）落定后再自动收起封面内歌词，避免拖动中途触发封面页布局跳动
@@ -1181,7 +1229,14 @@ fun FullPlayer(
             if (scrolling && !progScroll) {
                 userDraggedPager = true
                 smoothGlow.fadeActive = false
-                drawGlowFade.active = false
+                if (drawGlowFade.active) {
+                    drawGlowFade.lastDrawnFrame = if (drawGlowFade.progress.value >= 0.5f) {
+                        drawGlowFade.toFrame ?: drawGlowFade.lastDrawnFrame
+                    } else {
+                        drawGlowFade.fromFrame ?: drawGlowFade.lastDrawnFrame
+                    }
+                    drawGlowFade.active = false
+                }
                 pendingButtonSwitch = null
                 activeSwitch = null
                 optimisticTargetIdx = -1
@@ -1235,8 +1290,9 @@ fun FullPlayer(
             // 按钮切歌已经在动效期间完成晕染渐变，仅自动续播/外部点队列时触发淡入过渡。
             if (mediaChanged && !suppressFade) {
                 if (isSwipeGlow && !smoothGlow.fadeActive) {
-                    val fromColors = resolveGlowColors(latestQueue.getOrNull(pagerState.currentPage), skin)
-                        .ifEmpty { resolveGlowColors(latestQueue.getOrNull(latestIdx), skin) }
+                    val fromColors = drawGlowFade.lastDrawnFrame?.colors?.takeIf { it.isNotEmpty() }
+                        ?: resolveGlowColors(latestQueue.getOrNull(pagerState.currentPage), skin)
+                            .ifEmpty { resolveGlowColors(latestQueue.getOrNull(latestIdx), skin) }
                     if (fromColors.isNotEmpty()) {
                         smoothGlow.snapTo(fromColors, skin.bg)
                     }
@@ -1516,9 +1572,10 @@ fun FullPlayer(
         )
     } else null
 
-    val usbBadgeState = remember(usbExclusiveActive, onClickUsbExclusive) {
+    val usbBadgeState = remember(usbExclusiveActive, usbDeviceConnected, onClickUsbExclusive) {
         UsbExclusiveBadgeState(
-            active = usbExclusiveActive,
+            active = usbExclusiveActive || usbDeviceConnected,
+            standby = !usbExclusiveActive && usbDeviceConnected,
             onClick = {
                 hapticTick(context)
                 onClickUsbExclusive()
@@ -1584,7 +1641,7 @@ fun FullPlayer(
                     .matchParentSize()
                     .graphicsLayer {
                         if (layerBreathAlpha) {
-                            alpha = (animatedGlowStrength * glowBreath.floatValue).coerceIn(0f, 1f)
+                            alpha = ((animatedGlowStrength / glowBakeStrength) * glowBreath.floatValue).coerceIn(0f, 1f)
                         }
                     }
                     .drawBehind {
@@ -1683,7 +1740,7 @@ fun FullPlayer(
                     // 非 AROUND 模式已由外层 graphicsLayer.alpha 承载呼吸（0 Canvas 重绘）；
                     // AROUND 走径向 Brush 动态半径，保留在绘制期读取 glowBreath。
                     val strengthArg = if (glowMode == GlowMode.AROUND) {
-                        (animatedGlowStrength * glowBreath.floatValue).coerceIn(0f, 1f)
+                        (animatedGlowStrength * glowBreath.floatValue).coerceIn(0f, Prefs.MAX_GLOW_STRENGTH)
                     } else {
                         glowBakeStrength
                     }
@@ -1766,7 +1823,7 @@ fun FullPlayer(
                         if (fp > 0f) {
                             drawGlow(drawGlowFade.toFrame!!, cover, glowMode, strengthArg, alpha = fp * alphaScale)
                         }
-                        drawGlowFade.lastDrawnFrame = if (fp >= 0.99f) drawGlowFade.toFrame else drawGlowFade.fromFrame
+                        drawGlowFade.lastDrawnFrame = if (fp >= 0.5f) drawGlowFade.toFrame else drawGlowFade.fromFrame
                     } else if (!pagerState.isScrollInProgress &&
                         !userDraggedPager &&
                         drawGlowFade.lastDrawnFrame != null &&
@@ -1829,8 +1886,13 @@ fun FullPlayer(
                                 drawGlow(it, cover, glowMode, strengthArg, alpha = alphaScale)
                             }
                             firstReady && !secondReady -> {
-                                drawGlow(first!!, cover, glowMode, strengthArg, alpha = alphaScale)
-                                if (t <= 0.001f || userDraggedPager) drawGlowFade.lastDrawnFrame = first
+                                if (pagerState.isScrollInProgress && lastColors != null && first!!.colors != lastColors) {
+                                    // 滑动途中本页色卡刚异步到达而相邻页未就绪时稳住上一帧，停滑后由 drawGlowFade 平滑过渡，杜绝单帧硬切
+                                    drawGlow(drawGlowFade.lastDrawnFrame!!, cover, glowMode, strengthArg, alpha = alphaScale)
+                                } else {
+                                    drawGlow(first!!, cover, glowMode, strengthArg, alpha = alphaScale)
+                                    if (t <= 0.001f || userDraggedPager) drawGlowFade.lastDrawnFrame = first
+                                }
                             }
                             !firstReady && secondReady -> drawGlow(second!!, cover, glowMode, strengthArg, alpha = alphaScale)
                             else -> {
@@ -2511,6 +2573,7 @@ fun FullPlayer(
                 positionMsProvider = positionMsProvider,
                 sharedBackdrop = sharedBackdropStaggeredFling,
                 layerOffsetProvider = layerOffsetProvider,
+                externalSettingsOpenSeq = lyricsPreviewSheetSeq,
                 modifier = Modifier.fillMaxSize()
             )
         }
@@ -2537,7 +2600,8 @@ fun FullPlayer(
                 onHideStatusBarChange = onVisualizerHideStatusBarChange,
                 positionMsProvider = positionMsProvider,
                 sharedBackdrop = sharedBackdropStaggeredFling,
-                layerOffsetProvider = layerOffsetProvider
+                layerOffsetProvider = layerOffsetProvider,
+                externalSettingsOpenSeq = visualizerPreviewSheetSeq
             )
         }
         }
@@ -2572,6 +2636,10 @@ fun FullPlayer(
             usbExclusiveActive = usbExclusiveActive,
             usbOutputLabel = usbOutputLabel,
             onToggleUsbExclusive = onToggleUsbExclusive,
+            onOpenUsbExclusive = {
+                showTopMoreSheet = false
+                onClickUsbExclusive()
+            },
             playbackSpeed = playbackSpeed,
             onSetSpeed = onSetSpeed,
             glowMode = glowMode,
@@ -3559,15 +3627,18 @@ private fun DrawScope.drawGlow(
                         // 「ending radius must be > 0」，异常发生在绘制阶段、一路冒到
                         // 主线程 —— 实测崩过一次。这里夹一下，最坏也只是画不出颜色。
                         val r = (minOf(w, h) * 0.5f + h * GLOW_REACH * 0.72f).coerceAtLeast(1f)
-                        // 内切圆之内保持满色 —— 紧贴封面四周的地方最浓
+                        val extraBoost = (strength - 1f).coerceAtLeast(0f)
+                        // 内切圆之内保持满色 —— 紧贴封面四周的地方最浓；浓度 >100% 时继续外推满色平台
                         val inner = (minOf(w, h) * 0.5f / r).coerceIn(0f, 0.95f)
+                        val plateau = (inner + (1f - inner) * (extraBoost * 0.95f).coerceIn(0f, 0.45f)).coerceIn(0f, 0.95f)
+                        val peakAlpha = (strength * alpha).coerceIn(0f, 1f)
                         // 圆形对称的渐变只有一个「径向」，所以这里取中间那个取样色
                         val c = glowTintAt(colors, 0.5f)
                         translate(left = 0f, top = cy - r) {
                             drawRect(
                                 brush = Brush.radialGradient(
-                                    0.00f to c.copy(alpha = strength * alpha),
-                                    inner to c.copy(alpha = strength * alpha),
+                                    0.00f to c.copy(alpha = peakAlpha),
+                                    plateau to c.copy(alpha = peakAlpha),
                                     1.00f to c.copy(alpha = 0f),
                                     center = Offset(cx, r),
                                     radius = r
@@ -3629,7 +3700,7 @@ private fun DrawScope.drawGlowImage(
         srcSize = IntSize(image.width, image.height),
         dstOffset = IntOffset(0, top.roundToInt()),
         dstSize = IntSize(width.roundToInt(), height.roundToInt()),
-        alpha = alpha
+        alpha = alpha.coerceIn(0f, 1f)
     )
 }
 
@@ -3658,168 +3729,208 @@ private fun GlowSheet(
 ) {
     val skin = LocalSkin.current
     val followListEffective = skin.immersive && followListBackdrop
+    val peekState = rememberSheetPeekState()
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = skin.surface.solidSurface()
+        scrimColor = Color.Transparent,
+        containerColor = Color.Transparent,
+        dragHandle = null
     ) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp)
-        ) {
-            Text(
-                "封面显示",
-                style = MaterialTheme.typography.titleMedium,
-                color = skin.text
-            )
-            Spacer(Modifier.height(4.dp))
-            Text(
-                "晕染与黑碟。以后想调，双击封面就行。",
-                style = MaterialTheme.typography.labelSmall,
-                color = skin.textMuted
-            )
-
-            if (skin.immersive) {
-                Spacer(Modifier.height(16.dp))
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            "背景跟随列表",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = skin.text
-                        )
-                        Text(
-                            "使用主界面列表的封面铺底背景（仅封面铺底主题可用）",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = skin.textMuted
-                        )
-                    }
-                    Switch(checked = followListBackdrop, onCheckedChange = onFollowListBackdropChange)
-                }
-            }
-
-            if (!followListEffective) {
-            Spacer(Modifier.height(18.dp))
-            Text("包裹方式", style = MaterialTheme.typography.labelMedium, color = skin.textMuted)
-            Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                GlowMode.entries.forEach { m ->
-                    val selected = m == mode
-                    Box(
-                        Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(if (selected) skin.accentGlow else skin.surface2)
-                            .clickable { onModeChange(m) }
-                            .padding(vertical = 10.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = m.label,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = if (selected) skin.accent else skin.textDim
-                        )
-                    }
-                }
-            }
-            Spacer(Modifier.height(8.dp))
-            Text(mode.hint, style = MaterialTheme.typography.labelSmall, color = skin.textDim)
-
-            Spacer(Modifier.height(18.dp))
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("浓度", style = MaterialTheme.typography.labelMedium, color = skin.textMuted)
-                Text(
-                    text = "%.2f".format(strength),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = skin.accent
+        CompositionLocalProvider(LocalSheetPeekState provides peekState) {
+            Box(Modifier.fillMaxWidth()) {
+                PeekSheetBackground(
+                    peekState = peekState,
+                    color = skin.surface.solidSurface(),
+                    modifier = Modifier.matchParentSize()
                 )
-            }
-            Slider(
-                value = strength,
-                onValueChange = onStrengthChange,
-                valueRange = Prefs.MIN_GLOW_STRENGTH..Prefs.MAX_GLOW_STRENGTH,
-                modifier = Modifier.fillMaxWidth()
-            )
-
-            Spacer(Modifier.height(18.dp))
-            Text("换歌过渡", style = MaterialTheme.typography.labelMedium, color = skin.textMuted)
-            Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                GlowTransition.entries.forEach { t ->
-                    val selected = t == transition
-                    Box(
-                        Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(if (selected) skin.accentGlow else skin.surface2)
-                            .clickable { onTransitionChange(t) }
-                            .padding(vertical = 10.dp),
-                        contentAlignment = Alignment.Center
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp)
+                        .padding(bottom = 28.dp)
+                ) {
+                    PeekSheetDragHandle(peekState = peekState)
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = t.label,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = if (selected) skin.accent else skin.textDim
-                        )
+                        Column(
+                            Modifier
+                                .weight(1f)
+                                .peekChromeAlpha(peekState)
+                        ) {
+                            Text(
+                                "封面显示",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = skin.text
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                "晕染与黑碟。以后想调，双击封面就行。",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = skin.textMuted
+                            )
+                        }
+                        PeekEyeButton(peekState = peekState)
+                    }
+
+                    if (skin.immersive) {
+                        Column(Modifier.fillMaxWidth().peekChromeAlpha(peekState)) {
+                            Spacer(Modifier.height(16.dp))
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        "背景跟随列表",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = skin.text
+                                    )
+                                    Text(
+                                        "使用主界面列表的封面铺底背景（仅封面铺底主题可用）",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = skin.textMuted
+                                    )
+                                }
+                                Switch(checked = followListBackdrop, onCheckedChange = onFollowListBackdropChange)
+                            }
+                        }
+                    }
+
+                    if (!followListEffective) {
+                        Column(Modifier.fillMaxWidth().peekChromeAlpha(peekState)) {
+                            Spacer(Modifier.height(18.dp))
+                            Text("包裹方式", style = MaterialTheme.typography.labelMedium, color = skin.textMuted)
+                            Spacer(Modifier.height(8.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                GlowMode.entries.forEach { m ->
+                                    val selected = m == mode
+                                    Box(
+                                        Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(if (selected) skin.accentGlow else skin.surface2)
+                                            .clickable { onModeChange(m) }
+                                            .padding(vertical = 10.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = m.label,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = if (selected) skin.accent else skin.textDim
+                                        )
+                                    }
+                                }
+                            }
+                            Spacer(Modifier.height(8.dp))
+                            Text(mode.hint, style = MaterialTheme.typography.labelSmall, color = skin.textDim)
+                        }
+
+                        Spacer(Modifier.height(18.dp))
+                        PeekableSliderBlock(id = "glow_strength", peekState = peekState) {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("浓度", style = MaterialTheme.typography.labelMedium, color = skin.textMuted)
+                                Text(
+                                    text = "${(strength * 100f).roundToInt()}%",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = skin.accent
+                                )
+                            }
+                            PreviewPeekSlider(
+                                sliderId = "glow_strength",
+                                value = strength,
+                                onValueChange = onStrengthChange,
+                                valueRange = Prefs.MIN_GLOW_STRENGTH..Prefs.MAX_GLOW_STRENGTH,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+
+                        Column(Modifier.fillMaxWidth().peekChromeAlpha(peekState)) {
+                            Spacer(Modifier.height(18.dp))
+                            Text("换歌过渡", style = MaterialTheme.typography.labelMedium, color = skin.textMuted)
+                            Spacer(Modifier.height(8.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                GlowTransition.entries.forEach { t ->
+                                    val selected = t == transition
+                                    Box(
+                                        Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(if (selected) skin.accentGlow else skin.surface2)
+                                            .clickable { onTransitionChange(t) }
+                                            .padding(vertical = 10.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = t.label,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = if (selected) skin.accent else skin.textDim
+                                        )
+                                    }
+                                }
+                            }
+                            Spacer(Modifier.height(8.dp))
+                            Text(transition.hint, style = MaterialTheme.typography.labelSmall, color = skin.textDim)
+                        }
+
+                        // 时长只在「渐变」下有意义：跟手模式的时间由手指决定，没有可调的时长
+                        if (transition == GlowTransition.FADE) {
+                            Spacer(Modifier.height(14.dp))
+                            PeekableSliderBlock(id = "glow_fade_ms", peekState = peekState) {
+                                Row(
+                                    Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("渐变时长", style = MaterialTheme.typography.labelMedium, color = skin.textMuted)
+                                    Text(
+                                        text = "${fadeMs}ms",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = skin.accent
+                                    )
+                                }
+                                PreviewPeekSlider(
+                                    sliderId = "glow_fade_ms",
+                                    value = fadeMs.toFloat(),
+                                    onValueChange = { onFadeMsChange(it.roundToInt()) },
+                                    valueRange = Prefs.MIN_GLOW_FADE_MS.toFloat()..Prefs.MAX_GLOW_FADE_MS.toFloat(),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                        }
+                    }
+
+                    Column(Modifier.fillMaxWidth().peekChromeAlpha(peekState)) {
+                        Spacer(Modifier.height(18.dp))
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    "黑碟播放器",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = skin.text
+                                )
+                                Text(
+                                    "封面变圆形黑胶唱片，播放时缓慢旋转",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = skin.textMuted
+                                )
+                            }
+                            Switch(checked = vinylMode, onCheckedChange = onVinylModeChange)
+                        }
                     }
                 }
-            }
-            Spacer(Modifier.height(8.dp))
-            Text(transition.hint, style = MaterialTheme.typography.labelSmall, color = skin.textDim)
-
-            // 时长只在「渐变」下有意义：跟手模式的时间由手指决定，没有可调的时长
-            if (transition == GlowTransition.FADE) {
-                Spacer(Modifier.height(14.dp))
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("渐变时长", style = MaterialTheme.typography.labelMedium, color = skin.textMuted)
-                    Text(
-                        text = "${fadeMs}ms",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = skin.accent
-                    )
-                }
-                Slider(
-                    value = fadeMs.toFloat(),
-                    onValueChange = { onFadeMsChange(it.roundToInt()) },
-                    valueRange = Prefs.MIN_GLOW_FADE_MS.toFloat()..Prefs.MAX_GLOW_FADE_MS.toFloat(),
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-            }
-
-            Spacer(Modifier.height(18.dp))
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        "黑碟播放器",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = skin.text
-                    )
-                    Text(
-                        "封面变圆形黑胶唱片，播放时缓慢旋转",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = skin.textMuted
-                    )
-                }
-                Switch(checked = vinylMode, onCheckedChange = onVinylModeChange)
             }
         }
     }
@@ -3840,6 +3951,7 @@ private fun PlayerMoreActionsSheet(
     usbExclusiveActive: Boolean = false,
     usbOutputLabel: String? = null,
     onToggleUsbExclusive: (Boolean) -> Unit = {},
+    onOpenUsbExclusive: () -> Unit = {},
     playbackSpeed: Float,
     onSetSpeed: (Float) -> Unit,
     glowMode: GlowMode,
@@ -3887,107 +3999,123 @@ private fun PlayerMoreActionsSheet(
     }
     val tileBg = skin.surface2
     val activeTileBg = skin.accentGlow
+    val peekState = rememberSheetPeekState()
+    val otherAlpha = rememberPeekAlpha(
+        targetAlpha = when {
+            peekState.holdPeeking -> 0f
+            peekState.isSliderPeeking -> 0.14f
+            else -> 1f
+        },
+        peeking = peekState.isPeeking
+    )
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = skin.surface.solidSurface(),
-        dragHandle = {
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 10.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Box(
-                    Modifier
-                        .width(36.dp)
-                        .height(4.dp)
-                        .clip(RoundedCornerShape(2.dp))
-                        .background(skin.textMuted.copy(alpha = 0.36f))
-                )
-            }
-        }
+        scrimColor = Color.Transparent,
+        containerColor = Color.Transparent,
+        dragHandle = null
     ) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .navigationBarsPadding()
-                .padding(horizontal = 18.dp)
-                .padding(bottom = 22.dp)
-        ) {
-            // 1) 顶部当前曲目上下文 + 柔底「+ 歌单」
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                if (song != null) {
-                    CoverArt(
-                        albumId = song.albumId,
-                        seed = song.title + song.artist,
-                        modifier = Modifier.size(42.dp),
-                        cornerRadius = 10.dp,
-                        sizePx = 128,
-                        sourceUri = song.uri,
-                        songId = song.id,
-                        coverKey = OnlineCover.keyOf(song.title, song.artist)
-                    )
-                    Spacer(Modifier.width(12.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            text = song.title,
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = skin.text,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = song.artist,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = skin.textMuted,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                } else {
-                    Text(
-                        text = "更多功能",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = skin.text,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-                if (onAddToPlaylist != null) {
-                    Spacer(Modifier.width(10.dp))
-                    Box(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(tileBg)
-                            .clickable {
-                                hapticTick(context)
-                                onAddToPlaylist()
-                            }
-                            .padding(horizontal = 13.dp, vertical = 7.dp)
+        CompositionLocalProvider(LocalSheetPeekState provides peekState) {
+            Box(Modifier.fillMaxWidth()) {
+                PeekSheetBackground(
+                    peekState = peekState,
+                    color = skin.surface.solidSurface(),
+                    sliderPeekAlpha = 0.08f,
+                    modifier = Modifier.matchParentSize()
+                )
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .navigationBarsPadding()
+                        .padding(horizontal = 18.dp)
+                        .padding(bottom = 22.dp)
+                ) {
+                    PeekSheetDragHandle(peekState = peekState)
+                    // 1) 顶部当前曲目上下文 + 眼睛透视按钮 + 柔底「+ 歌单」
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = "+ 歌单",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Medium,
-                            color = skin.text
-                        )
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .graphicsLayer { alpha = otherAlpha },
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (song != null) {
+                                CoverArt(
+                                    albumId = song.albumId,
+                                    seed = song.title + song.artist,
+                                    modifier = Modifier.size(42.dp),
+                                    cornerRadius = 10.dp,
+                                    sizePx = 128,
+                                    sourceUri = song.uri,
+                                    songId = song.id,
+                                    coverKey = OnlineCover.keyOf(song.title, song.artist)
+                                )
+                                Spacer(Modifier.width(12.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        text = song.title,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = skin.text,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Spacer(Modifier.height(2.dp))
+                                    Text(
+                                        text = song.artist,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = skin.textMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            } else {
+                                Text(
+                                    text = "更多功能",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = skin.text,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        PeekEyeButton(peekState = peekState)
+                        if (onAddToPlaylist != null) {
+                            Spacer(Modifier.width(8.dp))
+                            Box(
+                                modifier = Modifier
+                                    .graphicsLayer { alpha = otherAlpha }
+                                    .clip(CircleShape)
+                                    .background(tileBg)
+                                    .clickable {
+                                        hapticTick(context)
+                                        onAddToPlaylist()
+                                    }
+                                    .padding(horizontal = 13.dp, vertical = 7.dp)
+                            ) {
+                                Text(
+                                    text = "+ 歌单",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Medium,
+                                    color = skin.text
+                                )
+                            }
+                        }
                     }
-                }
-            }
 
             Spacer(Modifier.height(16.dp))
 
             // 2) 2×2 宽体流体状态磁贴（严格两列栅格，一眼看清实时音效名与各功能状态）
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .graphicsLayer { alpha = otherAlpha },
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 if (showEqualizerEntry) {
@@ -4069,7 +4197,7 @@ private fun PlayerMoreActionsSheet(
 
             Spacer(Modifier.height(10.dp))
 
-            // 2.5) USB 独占输出独立开关胶囊（与上方磁贴同风格无边框柔色底）
+            // 2.5) USB 独占输出独立开关胶囊（左侧点击直达独立设置页，右侧开关快速启停）
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -4077,7 +4205,7 @@ private fun PlayerMoreActionsSheet(
                     .background(if (usbExclusiveActive) activeTileBg else tileBg)
                     .clickable {
                         hapticTick(context)
-                        onToggleUsbExclusive(!usbExclusiveActive)
+                        onOpenUsbExclusive()
                     }
                     .padding(horizontal = 14.dp, vertical = 11.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -4150,19 +4278,21 @@ private fun PlayerMoreActionsSheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(18.dp))
-                    .background(tileBg)
+                    .background(tileBg.copy(alpha = tileBg.alpha * otherAlpha))
                     .padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 // 无框 3 分段：播放页样式
-                FluidSegmentedBar(
-                    options = PlayerLayoutStyle.entries.map { it.label },
-                    selectedIndex = PlayerLayoutStyle.entries.indexOf(layoutStyle),
-                    onSelect = { idx ->
-                        hapticTick(context)
-                        onLayoutStyleChange(PlayerLayoutStyle.entries[idx])
-                    }
-                )
+                Box(Modifier.fillMaxWidth().graphicsLayer { alpha = otherAlpha }) {
+                    FluidSegmentedBar(
+                        options = PlayerLayoutStyle.entries.map { it.label },
+                        selectedIndex = PlayerLayoutStyle.entries.indexOf(layoutStyle),
+                        onSelect = { idx ->
+                            hapticTick(context)
+                            onLayoutStyleChange(PlayerLayoutStyle.entries[idx])
+                        }
+                    )
+                }
 
                 // 封面墙专属：真实封面 / 艺术封面
                 if (layoutStyle == PlayerLayoutStyle.COVER_WALL) {
@@ -4267,7 +4397,8 @@ private fun PlayerMoreActionsSheet(
                         )
                     }
                     Spacer(Modifier.height(6.dp))
-                    Slider(
+                    PreviewPeekSlider(
+                        sliderId = "more_glow_strength",
                         value = glowStrength,
                         onValueChange = onGlowStrengthChange,
                         valueRange = Prefs.MIN_GLOW_STRENGTH..Prefs.MAX_GLOW_STRENGTH,
@@ -4289,6 +4420,7 @@ private fun PlayerMoreActionsSheet(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .graphicsLayer { alpha = otherAlpha }
                         .clickable {
                             hapticTick(context)
                             onVinylModeChange(!vinylMode)
@@ -4403,6 +4535,8 @@ private fun PlayerMoreActionsSheet(
                         )
                     }
                 }
+            }
+        }
             }
         }
     }
@@ -4567,10 +4701,10 @@ private fun CoverInlineLyricsOverlay(
  * ============================================================ */
 
 /** 离开多少屏高后，底部功能区完全退场 */
-private const val SWIPE_EXIT_SPAN = 0.40f
+private const val SWIPE_EXIT_SPAN = 0.26f
 
-/** 退场后保留的透明度：不归零，避免与入页之间出现"真空帧" */
-private const val SWIPE_EXIT_MIN_ALPHA = 0.05f
+/** 退场后完全归零透明，彻底告别残影与白线 */
+private const val SWIPE_EXIT_MIN_ALPHA = 0f
 
 /** 退场时向下沉的量：控件像被页面"往下压走"，而不是凭空消失 */
 private val SWIPE_EXIT_SINK = 28.dp
@@ -4603,6 +4737,36 @@ internal fun Modifier.swipeExitFade(pager: PagerState, page: Int): Modifier =
             val eased = t * t * (3f - 2f * t)          // smoothstep：起步轻、收尾快
             alpha = 1f - eased * (1f - SWIPE_EXIT_MIN_ALPHA)
             translationY = eased * SWIPE_EXIT_SINK.toPx()
+        }
+    }
+
+/**
+ * 底部音量条更早、更彻底地羽化至完全透明：起步滑动即柔和消失，绝不在画面中留下显眼横线。
+ */
+internal fun Modifier.swipeExitVolumeFade(pager: PagerState, page: Int): Modifier =
+    graphicsLayer {
+        compositingStrategy = CompositingStrategy.ModulateAlpha
+        val offset = page - (pager.currentPage + pager.currentPageOffsetFraction)
+        if (offset < 0f) {
+            val t = (-offset / 0.16f).coerceIn(0f, 1f)
+            val eased = t * t * (3f - 2f * t)
+            alpha = 1f - eased
+        }
+    }
+
+/**
+ * 歌名/歌手/爱心/词胶囊与封面内歌词行的零开销羽化退场：
+ * 用 ModulateAlpha 替代全屏 Offscreen + DstIn 离屏合成，省去每帧 3~5ms RenderThread 开销，
+ * 同时在靠近顶栏下沿前柔和溶解至完全透明，告别硬切边界。
+ */
+internal fun Modifier.swipeExitHeaderFade(pager: PagerState, page: Int): Modifier =
+    graphicsLayer {
+        compositingStrategy = CompositingStrategy.ModulateAlpha
+        val offset = page - (pager.currentPage + pager.currentPageOffsetFraction)
+        if (offset < 0f) {
+            val t = ((-offset - 0.08f) / 0.34f).coerceIn(0f, 1f)
+            val eased = t * t * (3f - 2f * t)
+            alpha = 1f - eased
         }
     }
 
@@ -6194,6 +6358,7 @@ private fun PlayerPage(
                         modifier = Modifier
                             .align(Alignment.TopCenter)
                             .fillMaxWidth()
+                            .swipeExitHeaderFade(swipePager, swipePage)
                             .layerFling(
                                 offsetProvider = layerOffsetProvider,
                                 extraShiftDp = 88.dp,
@@ -6223,6 +6388,7 @@ private fun PlayerPage(
                 Box(
                     Modifier
                         .fillMaxWidth()
+                        .swipeExitHeaderFade(swipePager, swipePage)
                         .layerFling(
                             offsetProvider = layerOffsetProvider,
                             extraShiftDp = 76.dp,
@@ -6310,6 +6476,7 @@ private fun PlayerPage(
                     Box(
                         Modifier
                             .fillMaxWidth()
+                            .swipeExitVolumeFade(swipePager, swipePage)
                             .layerFling(
                                 offsetProvider = layerOffsetProvider,
                                 extraShiftDp = 190.dp,

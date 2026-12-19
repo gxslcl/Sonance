@@ -143,6 +143,16 @@ import com.sonance.player.ui.components.rememberRemoteCover
 import com.sonance.player.ui.components.GlassControls
 import com.sonance.player.ui.components.PillButton
 import com.sonance.player.ui.components.SliderLine
+import com.sonance.player.ui.components.LocalSettingsLivePreview
+import com.sonance.player.ui.components.LocalSheetPeekState
+import com.sonance.player.ui.components.PeekEyeIcon
+import com.sonance.player.ui.components.PeekSheetBackground
+import com.sonance.player.ui.components.PreviewDrawerHeader
+import com.sonance.player.ui.components.PreviewPeekSlider
+import com.sonance.player.ui.components.SettingsPreviewTarget
+import com.sonance.player.ui.components.rememberPeekAlpha
+import com.sonance.player.ui.components.rememberSheetPeekState
+import com.sonance.player.ui.theme.solidSurface
 import com.sonance.player.ui.components.SonanceSlider
 import com.sonance.player.ui.icon.SonanceIcons
 import com.sonance.player.ui.sheets.ScanScopeSheet
@@ -511,6 +521,7 @@ fun SettingsScreen(
     vm: SonanceViewModel,
     modifier: Modifier = Modifier,
     onOpenEqualizer: () -> Unit = {},
+    onOpenUsbExclusive: () -> Unit = {},
     onOpenDlna: () -> Unit = {}
 ) {
     val session = vm.settingsUiSession
@@ -526,9 +537,11 @@ fun SettingsScreen(
         pageCount = { categories.size }
     )
 
-    // 二级详情页或搜索框打开时，拦截系统返回键平滑回到设置主屏
-    BackHandler(enabled = activeModuleId != null || searchOpen) {
-        if (activeModuleId != null) {
+    // 二级详情页、实时透视抽屉或搜索框打开时，按层级拦截系统返回键
+    BackHandler(enabled = vm.settingsListPreviewActive || activeModuleId != null || searchOpen) {
+        if (vm.settingsListPreviewActive) {
+            vm.settingsListPreviewActive = false
+        } else if (activeModuleId != null) {
             activeModuleId = null
         } else if (searchOpen) {
             query = ""
@@ -561,7 +574,12 @@ fun SettingsScreen(
     }
 
     // 实时同步设置页状态到 ViewModel 会话记忆：切回主界面查看效果再进设置，直接回到上次位置
-    LaunchedEffect(activeModuleId) { session.activeModuleId = activeModuleId }
+    LaunchedEffect(activeModuleId) {
+        session.activeModuleId = activeModuleId
+        if (activeModuleId !in setOf("backdrop", "listbar", "motion")) {
+            vm.settingsListPreviewActive = false
+        }
+    }
     LaunchedEffect(searchOpen, query) {
         session.searchOpen = searchOpen
         session.query = query
@@ -584,6 +602,77 @@ fun SettingsScreen(
         }
     }
 
+    val isListPreviewDrawer = vm.settingsListPreviewActive && activeModule?.id in setOf("backdrop", "listbar", "motion")
+    val drawerPeekState = rememberSheetPeekState()
+    val drawerContentAlpha = rememberPeekAlpha(
+        targetAlpha = when {
+            drawerPeekState.holdPeeking -> 0f
+            drawerPeekState.isSliderPeeking -> 0.22f
+            else -> 1f
+        },
+        peeking = drawerPeekState.isPeeking
+    )
+    if (isListPreviewDrawer && activeModule != null) {
+        Box(modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+            CompositionLocalProvider(LocalSheetPeekState provides drawerPeekState) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .fillMaxHeight(0.48f)
+                ) {
+                    PeekSheetBackground(
+                        peekState = drawerPeekState,
+                        color = LocalSkin.current.surface.solidSurface().copy(alpha = 0.92f),
+                        sliderPeekAlpha = 0.10f,
+                        modifier = Modifier.matchParentSize()
+                    )
+                    Column(Modifier.fillMaxSize()) {
+                        PreviewDrawerHeader(
+                            title = activeModule.title,
+                            subtitle = "拖动滑杆自动淡出 · 松手恢复",
+                            peekState = drawerPeekState,
+                            onBack = {
+                                vm.settingsListPreviewActive = false
+                                activeModuleId = null
+                            },
+                            onExitPreview = { vm.settingsListPreviewActive = false }
+                        )
+                        CompositionLocalProvider(
+                            LocalSettingsHighlight provides trimmedQuery,
+                            LocalSettingsModuleId provides activeModule.id,
+                            LocalSettingsDetailFlat provides true,
+                            LocalSettingsHideCardHeader provides activeModule.singleCard
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth()
+                                    .graphicsLayer { alpha = drawerContentAlpha }
+                                    .verticalScroll(detailScroll)
+                                    .padding(
+                                        start = 16.dp,
+                                        end = 16.dp,
+                                        top = 4.dp,
+                                        bottom = 20.dp + com.sonance.player.ui.components.LocalBottomOverlayReserve.current
+                                    ),
+                                verticalArrangement = Arrangement.spacedBy(14.dp)
+                            ) {
+                                SettingsModuleContent(
+                                    module = activeModule,
+                                    vm = vm,
+                                    onOpenModule = { targetId -> activeModuleId = targetId },
+                                    onOpenEqualizer = onOpenEqualizer,
+                                    onOpenUsbExclusive = onOpenUsbExclusive,
+                                    onOpenDlna = onOpenDlna,
+                                    openScanScope = { showScanScope = true }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    } else {
     Box(modifier.fillMaxSize()) {
         AnimatedContent(
             targetState = activeModule,
@@ -606,6 +695,7 @@ fun SettingsScreen(
                     onBack = { activeModuleId = null },
                     onOpenModule = { targetId -> activeModuleId = targetId },
                     onOpenEqualizer = onOpenEqualizer,
+                    onOpenUsbExclusive = onOpenUsbExclusive,
                     onOpenDlna = onOpenDlna,
                     openScanScope = { showScanScope = true },
                     scrollState = detailScroll
@@ -687,6 +777,37 @@ fun SettingsScreen(
 
     if (showScanScope) {
         ScanScopeSheet(vm = vm, onDismiss = { showScanScope = false })
+    }
+    }
+}
+
+@Composable
+private fun SettingsLivePreviewPill(
+    label: String,
+    onClick: () -> Unit
+) {
+    val skin = LocalSkin.current
+    Row(
+        modifier = Modifier
+            .clip(CircleShape)
+            .background(skin.accentGlow)
+            .border(0.8.dp, skin.accent.copy(alpha = 0.50f), CircleShape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        PeekEyeIcon(
+            color = skin.accent,
+            modifier = Modifier.size(14.dp)
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = skin.accent,
+            maxLines = 1
+        )
     }
 }
 
@@ -1209,6 +1330,7 @@ private fun SettingsModuleDetailPage(
     onBack: () -> Unit,
     onOpenModule: (String) -> Unit = {},
     onOpenEqualizer: () -> Unit,
+    onOpenUsbExclusive: () -> Unit,
     onOpenDlna: () -> Unit,
     openScanScope: () -> Unit,
     scrollState: ScrollState
@@ -1262,6 +1384,49 @@ private fun SettingsModuleDetailPage(
                     maxLines = 1
                 )
             }
+            val livePreview = LocalSettingsLivePreview.current
+            when (module.id) {
+                "backdrop", "listbar", "motion" -> {
+                    SettingsLivePreviewPill(
+                        label = "实时预览",
+                        onClick = { vm.settingsListPreviewActive = true }
+                    )
+                }
+                "player" -> if (livePreview != null) {
+                    SettingsLivePreviewPill(
+                        label = "实时精调",
+                        onClick = { livePreview(SettingsPreviewTarget.PLAYER_COVER) }
+                    )
+                }
+                "inappLyric" -> if (livePreview != null) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        SettingsLivePreviewPill(
+                            label = "歌词",
+                            onClick = { livePreview(SettingsPreviewTarget.PLAYER_LYRICS) }
+                        )
+                        SettingsLivePreviewPill(
+                            label = "律动柱",
+                            onClick = { livePreview(SettingsPreviewTarget.PLAYER_SPECTRUM) }
+                        )
+                    }
+                }
+                "minibar" -> {
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(skin.accentGlow.copy(alpha = 0.72f))
+                            .padding(horizontal = 9.dp, vertical = 5.dp)
+                    ) {
+                        Text(
+                            text = "底部实时可见",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = skin.accent,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
         }
 
         CompositionLocalProvider(
@@ -1288,6 +1453,7 @@ private fun SettingsModuleDetailPage(
                     vm = vm,
                     onOpenModule = onOpenModule,
                     onOpenEqualizer = onOpenEqualizer,
+                    onOpenUsbExclusive = onOpenUsbExclusive,
                     onOpenDlna = onOpenDlna,
                     openScanScope = openScanScope
                 )
@@ -1303,6 +1469,7 @@ private fun SettingsModuleContent(
     vm: SonanceViewModel,
     onOpenModule: (String) -> Unit,
     onOpenEqualizer: () -> Unit,
+    onOpenUsbExclusive: () -> Unit,
     onOpenDlna: () -> Unit,
     openScanScope: () -> Unit
 ) {
@@ -1391,7 +1558,11 @@ private fun SettingsModuleContent(
         }
 
         "eq" -> PlaybackSettingsSection(vm = vm, onOpenEqualizer = onOpenEqualizer)
-        "output" -> AudioOutputSettingsSection(vm = vm, onOpenCrossfade = { onOpenModule("crossfade") })
+        "output" -> AudioOutputSettingsSection(
+            vm = vm,
+            onOpenCrossfade = { onOpenModule("crossfade") },
+            onOpenUsbExclusive = onOpenUsbExclusive
+        )
         "crossfade" -> CrossfadeSettingsSection(vm = vm)
         "behavior" -> PlaybackBehaviorSection(vm = vm)
         "dlna" -> DlnaSettingsSection(vm = vm, onOpenDlna = onOpenDlna)
@@ -2139,7 +2310,8 @@ private fun CustomBackdropCard(
                 Text("背景模糊度", style = MaterialTheme.typography.labelMedium, color = skin.textMuted)
                 Text("${blurDp}dp", style = MaterialTheme.typography.labelMedium, color = skin.accent)
             }
-            Slider(
+            PreviewPeekSlider(
+                sliderId = "custom_bg_blur",
                 value = blurDp.toFloat(),
                 onValueChange = { onBlurChange(it.roundToInt()) },
                 valueRange = 0f..32f,
@@ -2149,7 +2321,8 @@ private fun CustomBackdropCard(
                 Text("遮罩压暗深度", style = MaterialTheme.typography.labelMedium, color = skin.textMuted)
                 Text("$dimPct%", style = MaterialTheme.typography.labelMedium, color = skin.accent)
             }
-            Slider(
+            PreviewPeekSlider(
+                sliderId = "custom_bg_dim",
                 value = dimPct.toFloat(),
                 onValueChange = { onDimChange(it.roundToInt()) },
                 valueRange = 0f..85f,
@@ -3595,7 +3768,8 @@ private fun PlaybackSettingsSection(vm: SonanceViewModel, onOpenEqualizer: () ->
 @Composable
 private fun AudioOutputSettingsSection(
     vm: SonanceViewModel,
-    onOpenCrossfade: () -> Unit = {}
+    onOpenCrossfade: () -> Unit = {},
+    onOpenUsbExclusive: () -> Unit = {}
 ) {
     val summary = buildString {
         append(if (vm.usbExclusiveEnabled) "USB 独占开" else "USB 独占关")
@@ -3617,66 +3791,18 @@ private fun AudioOutputSettingsSection(
     ) {
         SettingsSwitchRow(
             title = "USB 独占输出",
-            subtitle = "直通 USB DAC / 耳机并独占音频焦点；优先 Bit-Perfect，系统未开放时自动切换 Hi-Res 直通",
+            subtitle = vm.usbOutputLabel?.let { "当前输出：$it" }
+                ?: if (vm.usbDeviceConnected) "已检测到 USB DAC · 点下方「配置」进入直驱与诊断"
+                else "直通 USB DAC / 耳机并独占音频焦点；优先 Bit-Perfect",
             checked = vm.usbExclusiveEnabled,
             onCheckedChange = { vm.changeUsbExclusive(it) }
         )
-        if (vm.usbExclusiveEnabled) {
-            val skin = LocalSkin.current
-            Spacer(Modifier.height(4.dp))
-            Text(
-                "采样率策略",
-                style = MaterialTheme.typography.labelMedium,
-                color = skin.textMuted,
-                modifier = Modifier.padding(bottom = 6.dp)
-            )
-            val policies = listOf(
-                "auto" to "自动最优",
-                "source" to "跟随源"
-            )
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                policies.forEach { (policy, label) ->
-                    val selected = vm.usbRatePolicy == policy
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(if (selected) skin.accentGlow else skin.surface2)
-                            .border(
-                                1.dp,
-                                if (selected) skin.accent else Color.Transparent,
-                                RoundedCornerShape(10.dp)
-                            )
-                            .clickable { vm.changeUsbRatePolicy(policy) }
-                            .padding(vertical = 8.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            label,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = if (selected) skin.accent else skin.textDim
-                        )
-                    }
-                }
-            }
-            Text(
-                if (vm.usbRatePolicy == "source") {
-                    "尽量按源文件采样率输出，不升频；设备不支持时回落 44.1/48kHz"
-                } else {
-                    "自动选择设备支持的最优采样率与位深（可能升频以获得最佳兼容性）"
-                },
-                style = MaterialTheme.typography.labelSmall,
-                color = skin.textMuted,
-                modifier = Modifier.padding(top = 6.dp)
-            )
-            Text(
-                vm.usbOutputLabel?.let { "当前输出：$it" }
-                    ?: "等待播放以协商输出格式…",
-                style = MaterialTheme.typography.labelSmall,
-                color = if (vm.usbOutputLabel != null) skin.accent else skin.textMuted,
-                modifier = Modifier.padding(top = 4.dp, bottom = 4.dp)
-            )
-        }
+        SettingsActionRow(
+            title = "USB 独占详细设置",
+            subtitle = "DAC 硬件信息、信号路径、驱动/位深/音量模式、安全上限与描述符诊断",
+            actionLabel = "配置",
+            onClick = onOpenUsbExclusive
+        )
         SettingsSwitchRow(
             title = "无缝播放",
             subtitle = "曲目之间无间隙衔接；关闭后自动续播时插入短暂停顿",
@@ -4749,7 +4875,8 @@ private fun PlayerVisualsSettingsSection(vm: SonanceViewModel) {
             style = MaterialTheme.typography.labelSmall,
             color = skin.textDim
         )
-        Slider(
+        PreviewPeekSlider(
+            sliderId = "settings_glow_strength",
             value = vm.glowStrength,
             onValueChange = { vm.changeGlowStrength(it) },
             valueRange = Prefs.MIN_GLOW_STRENGTH..Prefs.MAX_GLOW_STRENGTH,
@@ -4808,7 +4935,8 @@ private fun PlayerVisualsSettingsSection(vm: SonanceViewModel) {
                     color = skin.accent
                 )
             }
-            Slider(
+            PreviewPeekSlider(
+                sliderId = "settings_glow_fade_ms",
                 value = vm.glowFadeMs.toFloat(),
                 onValueChange = { vm.changeGlowFadeMs(it.roundToInt()) },
                 valueRange = Prefs.MIN_GLOW_FADE_MS.toFloat()..Prefs.MAX_GLOW_FADE_MS.toFloat(),
@@ -4849,7 +4977,8 @@ private fun PlayerVisualsSettingsSection(vm: SonanceViewModel) {
                     color = skin.accent
                 )
             }
-            Slider(
+            PreviewPeekSlider(
+                sliderId = "settings_vinyl_sfx_vol",
                 value = vm.vinylSfxVolume,
                 onValueChange = { vm.changeVinylSfxVolume(it) },
                 valueRange = 0f..1f,
@@ -5315,7 +5444,8 @@ private fun LyricsDisplaySettingsSection(vm: SonanceViewModel) {
                     color = skin.accent
                 )
             }
-            Slider(
+            PreviewPeekSlider(
+                sliderId = "settings_desktop_lyric_size",
                 value = desktopFontSize.toFloat(),
                 onValueChange = {
                     desktopFontSize = it.roundToInt()

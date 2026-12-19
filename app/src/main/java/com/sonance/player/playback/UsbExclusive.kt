@@ -62,6 +62,125 @@ object UsbExclusive {
     @Volatile
     var onStateChanged: ((Boolean) -> Unit)? = null
 
+    /** USB 音频设备物理接入/拔出变化回调（供播放页待命印章与独占设置页刷新状态）。 */
+    @Volatile
+    var onDevicePresenceChanged: ((Boolean) -> Unit)? = null
+
+    /** 判断当前是否已连接 USB 音频设备（包括用户态 UAC DAC 或系统识别的 USB 耳机/声卡）。 */
+    fun isUsbDeviceConnected(context: Context): Boolean {
+        val app = context.applicationContext
+        if (UsbDacController.isAttached || UsbDacController.findUacDevice(app) != null) return true
+        val am = app.getSystemService(AudioManager::class.java) ?: return false
+        return usbOutput(am) != null
+    }
+
+    /** 主动开始监听 USB 设备插拔（即使用户当前未开启独占，也能在播放页及时呈现待命印章与自动授权）。 */
+    fun ensureDeviceWatch(context: Context) = synchronized(lock) {
+        watchDevicesLocked(context.applicationContext)
+    }
+
+    /** 当前最近一次协商到的音轨参数（供诊断报告展示）。 */
+    fun currentTrackSpec(): Triple<Int, Int, Int> =
+        Triple(lastTrackSampleRate, lastTrackEncoding, lastTrackChannels)
+
+    /** 刷新运行时偏好（音量模式 / 安全上限 / 保活等）。 */
+    fun refreshRuntimePrefs(context: Context) {
+        UsbDacController.refreshRuntimePrefs(context.applicationContext)
+    }
+
+    /** 重新协商当前输出格式（如刚切完位深/采样率/驱动模式）。 */
+    fun renegotiate(context: Context, onComplete: (enabled: Boolean, message: String) -> Unit) {
+        val app = context.applicationContext
+        if (!Prefs(app).usbExclusiveEnabled) {
+            onComplete(false, "USB 独占尚未开启")
+            return
+        }
+        val uac = UsbDacController.isAttached
+        if (uac) {
+            val desiredBits = when (lastTrackEncoding) {
+                androidx.media3.common.C.ENCODING_PCM_24BIT -> 24
+                androidx.media3.common.C.ENCODING_PCM_32BIT,
+                androidx.media3.common.C.ENCODING_PCM_FLOAT -> 32
+                else -> 16
+            }
+            val followSource = Prefs(app).usbExclusiveRatePolicy == "source"
+            val rate = UsbDacController.configureAndStart(
+                desiredSampleRate = lastTrackSampleRate.coerceAtLeast(44_100),
+                desiredChannels = lastTrackChannels.coerceIn(1, 2),
+                desiredBitDepth = desiredBits,
+                followSource = followSource
+            )
+            if (rate > 0) {
+                outputFormatLabel = UsbDacController.activeFormatLabel
+                onFormatChanged?.invoke(outputFormatLabel)
+                notifyRuntimeChanged(active = true, device = null, forceRebuildTrack = true)
+                onComplete(true, "已重新协商 · ${outputFormatLabel ?: "${rate}Hz"}")
+            } else {
+                onComplete(true, "重新协商未更改格式，将在下一曲播放时生效")
+            }
+            return
+        }
+        val am = app.getSystemService(AudioManager::class.java)
+        val dev = am?.let { usbOutput(it) }
+        if (am != null && dev != null) {
+            val err = synchronized(lock) { applyLocked(app, am, dev) }
+            if (err == null) {
+                notifyRuntimeChanged(active = true, device = dev, forceRebuildTrack = true)
+                onComplete(true, "已重新协商 · ${outputFormatLabel ?: activeMode.name}")
+            } else {
+                onComplete(false, err)
+            }
+        } else {
+            onComplete(false, "未检测到已连接的 USB 音频设备")
+        }
+    }
+
+    /** 释放当前 USB 会话并重新发起授权与连接（用于解决部分小尾巴枚举异常）。 */
+    fun resetSession(context: Context, onComplete: (enabled: Boolean, message: String) -> Unit) {
+        val app = context.applicationContext
+        UsbDacController.detach(app)
+        synchronized(lock) {
+            clearLocked(app)
+        }
+        toggleWithUacDirect(app, true, onComplete)
+    }
+
+    /** 生成可一键复制的 USB 描述符与运行诊断文本。 */
+    fun buildDiagnosticReport(context: Context): String {
+        val app = context.applicationContext
+        val prefs = Prefs(app)
+        val diag = UsbDacController.snapshotDiagnostic()
+        return buildString {
+            appendLine("=== 山水有清音 · USB 独占诊断报告 ===")
+            appendLine("Android API: ${Build.VERSION.SDK_INT} (${Build.MANUFACTURER} ${Build.MODEL})")
+            appendLine("开关状态: ${prefs.usbExclusiveEnabled} · 当前模式: $activeMode")
+            appendLine("驱动偏好: ${prefs.usbExclusiveDriverMode} · 采样率策略: ${prefs.usbExclusiveRatePolicy} · 位深策略: ${prefs.usbExclusiveBitDepthPolicy}")
+            appendLine("音量模式: ${prefs.usbExclusiveVolumeMode} · 安全上限: ${prefs.usbExclusiveSafeVolumePct}%")
+            appendLine("缓冲档位: ${prefs.usbExclusiveBufferProfile} · 切率静音保护: ${prefs.usbExclusiveRateSwitchMuteMs}ms · 保活: ${prefs.usbExclusiveKeepAlive}")
+            appendLine("当前输出标签: ${outputFormatLabel ?: "无"}")
+            appendLine("最近音轨: ${lastTrackSampleRate}Hz / enc=$lastTrackEncoding / ${lastTrackChannels}ch")
+            if (diag != null) {
+                appendLine("--- UAC 硬件描述符 ---")
+                appendLine("设备: ${diag.productName ?: "Unknown"} (VID 0x${diag.vendorId.toString(16).uppercase()} / PID 0x${diag.productId.toString(16).uppercase()})")
+                appendLine("协议: ${if (diag.isUac2) "UAC 2.0" else "UAC 1.0"} (AC IF #${diag.acInterfaceNumber})")
+                appendLine("Clock ID: 0x${diag.clockSourceId.toString(16).uppercase()} · Feature Unit: 0x${diag.featureUnitId.toString(16).uppercase()}")
+                val syncStr = when (diag.syncType) {
+                    1 -> "Asynchronous"
+                    2 -> "Adaptive"
+                    3 -> "Synchronous"
+                    else -> "Unknown(${diag.syncType})"
+                }
+                appendLine("同步模式: $syncStr · EP OUT 0x${diag.epOutAddress.toString(16).uppercase()} · FB 0x${diag.epFeedbackAddress.toString(16).uppercase()}")
+                appendLine("当前 Alt: IF #${diag.activeInterfaceNum} Alt #${diag.activeAltSetting} (${diag.activeChannels}ch / ${diag.activeSlotBytes}B / ${diag.activeBitResolution}bit)")
+                appendLine("硬件音量: ${if (diag.hwVolSupported) "支持 (${diag.hwVolMinDb}dB ~ ${diag.hwVolMaxDb}dB)" else "不支持/已回落软件"} · 实际模式: ${diag.activeVolumeMode}")
+                appendLine("支持采样率: ${diag.supportedSampleRates.joinToString { "${it}Hz" }}")
+                appendLine("传输状态: running=${diag.running} · lost=${diag.deviceLost} · buffered=${diag.bufferedFrames} · played=${diag.framesPlayed}")
+            } else {
+                appendLine("UAC 硬件直驱: 未挂载 (connected=${isUsbDeviceConnected(app)})")
+            }
+        }
+    }
+
     /**
      * 通知 PlaybackService 同步真全局独占运行态：
      * - active: 是否处于 USB 独占生效状态；
@@ -145,7 +264,9 @@ object UsbExclusive {
             return
         }
 
-        val uacDevice = UsbDacController.findUacDevice(app)
+        val driverMode = Prefs(app).usbExclusiveDriverMode
+        val tryUacDirect = driverMode != "system_only"
+        val uacDevice = if (tryUacDirect) UsbDacController.findUacDevice(app) else null
         if (uacDevice != null) {
             UsbDacController.onFormatChanged = { label ->
                 mainHandler.post {
@@ -163,6 +284,7 @@ object UsbExclusive {
                             Prefs(app).usbExclusiveEnabled = false
                             outputFormatLabel = null
                             notifyStateChanged(false)
+                            onDevicePresenceChanged?.invoke(false)
                             onFormatChanged?.invoke(null)
                             onUnexpectedUnplug?.invoke()
                             notifyRuntimeChanged(active = false, device = null, forceRebuildTrack = true)
@@ -180,10 +302,15 @@ object UsbExclusive {
                             val devName = UsbDacController.deviceProductName ?: "USB DAC"
                             outputFormatLabel = UsbDacController.activeFormatLabel ?: "UAC 硬件独占 ($devName)"
                             onFormatChanged?.invoke(outputFormatLabel)
+                            onDevicePresenceChanged?.invoke(true)
                             notifyStateChanged(true)
                             notifyRuntimeChanged(active = true, device = null, forceRebuildTrack = true)
                             onComplete(true, "USB 硬件独占已开启 · UAC 直驱 ($devName)")
                         }
+                    } else if (driverMode == "uac_only") {
+                        Prefs(app).usbExclusiveEnabled = false
+                        notifyStateChanged(false)
+                        onComplete(false, "UAC 直驱授权未通过或设备不兼容（当前锁定「仅 UAC 直驱」）")
                     } else {
                         // 用户拒绝 USB 授权或该设备不兼容 UAC，平滑回落到系统三阶独占
                         val err = setEnabled(app, true)
@@ -201,6 +328,11 @@ object UsbExclusive {
                     }
                 }
             }
+            return
+        }
+
+        if (driverMode == "uac_only") {
+            onComplete(false, "未检测到兼容 UAC 直驱的 USB DAC（可切换为「自动阶梯」）")
             return
         }
 
@@ -591,11 +723,18 @@ object UsbExclusive {
                 synchronized(lock) {
                     pendingUnplugCheck?.let { mainHandler.removeCallbacks(it) }
                     pendingUnplugCheck = null
+                    onDevicePresenceChanged?.invoke(true)
                     if (Prefs(app).usbExclusiveEnabled) {
                         val dev = usbOutput(am)
                         if (dev != null && applyLocked(app, am, dev) == null) {
                             notifyRuntimeChanged(active = true, device = dev, forceRebuildTrack = true)
                         }
+                    } else if (Prefs(app).usbExclusiveAutoAttach) {
+                        mainHandler.postDelayed({
+                            if (!Prefs(app).usbExclusiveEnabled && isUsbDeviceConnected(app)) {
+                                toggleWithUacDirect(app, true) { _, _ -> }
+                            }
+                        }, 300L)
                     }
                 }
             }
@@ -620,6 +759,8 @@ object UsbExclusive {
                     val check = Runnable {
                         synchronized(lock) {
                             pendingUnplugCheck = null
+                            val stillConnected = usbOutput(am) != null || UsbDacController.findUacDevice(app) != null
+                            onDevicePresenceChanged?.invoke(stillConnected)
                             if (!Prefs(app).usbExclusiveEnabled) return@synchronized
                             val dev = usbOutput(am)
                             if (dev != null) {

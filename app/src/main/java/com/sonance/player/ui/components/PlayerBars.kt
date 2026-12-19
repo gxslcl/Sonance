@@ -490,21 +490,25 @@ fun MiniPlayer(
     LaunchedEffect(miniWaveNonce) {
         if (miniWaveNonce <= 0) return@LaunchedEffect
         val dur = miniWaveDurNanos.longValue.coerceAtLeast(100_000_000L)
-        while (true) {
-            var done = false
-            withFrameNanos { nanos ->
-                val start = miniWaveStartNanos.longValue
-                if (start == 0L) {
-                    miniWaveStartNanos.longValue = nanos
-                } else if (nanos - start >= dur) {
-                    miniWaveStartNanos.longValue = 0L
-                    done = true
+        try {
+            while (true) {
+                var done = false
+                withFrameNanos { nanos ->
+                    val start = miniWaveStartNanos.longValue
+                    if (start == 0L) {
+                        miniWaveStartNanos.longValue = nanos
+                    } else if (nanos - start >= dur) {
+                        miniWaveStartNanos.longValue = 0L
+                        done = true
+                    }
+                    miniWaveClockNanos.longValue = nanos
                 }
-                miniWaveClockNanos.longValue = nanos
+                if (done) break
             }
-            if (done) break
+        } finally {
+            miniWaveStartNanos.longValue = 0L
+            miniWaveClockNanos.longValue = miniWaveClockNanos.longValue + 1L
         }
-        miniWaveClockNanos.longValue = miniWaveClockNanos.longValue + 1L
     }
 
     // 内容要放在 Row 里（中间那列文字要吃掉剩余宽度），所以带上 RowScope
@@ -874,12 +878,8 @@ fun MiniPlayer(
                             } else {
                                 1f - (ratio * 0.72f).coerceIn(0f, 0.72f)
                             }
-                            // 滑动产生半透明离屏层时必须按圆角裁剪，避免滑出直角矩形残影
-                            if (kotlin.math.abs(curDragX) > 0.5f) {
-                                this.shape = shape
-                                this.clip = true
-                            }
                             // 悬浮卡片琉璃液镜波（v9 方案 B）：仅在切歌活跃帧施加 AGSL 像素级单脊折射，静止时为 null 零开销
+                            var activeEffect: androidx.compose.ui.graphics.RenderEffect? = null
                             val startN = miniWaveStartNanos.longValue
                             val nowN = miniWaveClockNanos.longValue
                             if (
@@ -898,8 +898,8 @@ fun MiniPlayer(
                                     val cx = (12f + 21f * coverScale) * density
                                     val cy = size.height * 0.5f
                                     val (r, a) = evalCrystalWaveRadiusAlpha(cx, cy, size.width, size.height, density, p)
-                                    renderEffect = if (a > 0.002f) {
-                                        runCatching {
+                                    if (a > 0.002f) {
+                                        activeEffect = runCatching {
                                             miniCrystalShader.setFloatUniform("size", size.width, size.height)
                                             miniCrystalShader.setFloatUniform("density", density)
                                             miniCrystalShader.setFloatUniform("strength", (switchConfig.refractPct / 100f).coerceIn(0.4f, 1.7f))
@@ -907,12 +907,17 @@ fun MiniPlayer(
                                             miniCrystalShader.setFloatUniform("wave0", cx, cy, r, a)
                                             RenderEffect.createRuntimeShaderEffect(miniCrystalShader, "content").asComposeRenderEffect()
                                         }.getOrNull()
-                                    } else null
-                                } else {
-                                    renderEffect = null
+                                    }
                                 }
+                            }
+                            renderEffect = activeEffect
+                            // 滑动产生半透明离屏层或激活 RenderEffect 折射时，必须强制按圆角裁剪，防止任何像素溢出到列表或侧栏
+                            val shouldClip = kotlin.math.abs(curDragX) > 0.5f || activeEffect != null || useLiveGlass
+                            if (shouldClip) {
+                                this.shape = shape
+                                this.clip = true
                             } else {
-                                renderEffect = null
+                                this.clip = false
                             }
                         }
                         // 实时液态玻璃模式下不叠灰圈暗底投影，避免破坏玻璃通透感；非实时玻璃保持原有外扩柔和投影

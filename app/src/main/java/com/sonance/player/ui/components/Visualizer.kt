@@ -163,7 +163,9 @@ fun VisualizerOverlay(
     onHideStatusBarChange: (Boolean) -> Unit = {},
     positionMsProvider: (() -> Long)? = null,
     sharedBackdrop: Boolean = false,
-    layerOffsetProvider: () -> Float = { 0f }
+    layerOffsetProvider: () -> Float = { 0f },
+    /** 由设置页「实时精调」触发时自动展开律动柱设置弹层的递增序号 */
+    externalSettingsOpenSeq: Long = 0L
 ) {
     val skin = LocalSkin.current
 
@@ -182,6 +184,9 @@ fun VisualizerOverlay(
     var sensitivity by remember { mutableStateOf(prefs.vizSensitivity) }
     var mirror by remember { mutableStateOf(prefs.vizMirror) }
     var settingsOpen by remember { mutableStateOf(false) }
+    LaunchedEffect(externalSettingsOpenSeq) {
+        if (externalSettingsOpenSeq > 0L) settingsOpen = true
+    }
     var showFps by remember { mutableStateOf(prefs.vizShowFps) }
     var showLyrics by remember { mutableStateOf(prefs.vizShowLyrics) }
     var colorIndex by remember { mutableStateOf(prefs.vizColorIndex) }

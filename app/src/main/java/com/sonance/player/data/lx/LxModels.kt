@@ -452,16 +452,17 @@ fun normalizeKuwoCoverUrl(raw: String?): String? {
     if (resolved != null) {
         return resolved
             .replace("http://", "https://", ignoreCase = true)
+            .replace(".kwcdn.kuwo.cn/", ".kuwo.cn/", ignoreCase = true)
             .replace("/star/albumcover/120/", "/star/albumcover/500/")
             .replace("/star/albumcover/240/", "/star/albumcover/500/")
     }
     val clean = t.trimStart('/')
     val lower = clean.lowercase(Locale.ROOT)
     if (lower.startsWith("star/")) {
-        return "https://img1.kwcdn.kuwo.cn/$clean"
+        return "https://img1.kuwo.cn/$clean"
     }
     if (lower.startsWith("userpl")) {
-        return "https://img1.kwcdn.kuwo.cn/star/$clean"
+        return "https://img1.kuwo.cn/star/$clean"
     }
     if (lower.startsWith("albumcover/")) {
         return "https://img4.kuwo.cn/star/$clean"

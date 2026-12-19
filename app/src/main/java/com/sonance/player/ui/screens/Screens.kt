@@ -221,8 +221,8 @@ fun SongList(
         )
     } else basePadding
     // 把 item 里真正要用的原始值提到 lambda 外：否则每一项都闭包住整个 playerState，
-    // 播放进度每次跳动都会让可见的每一行跟着重组
-    val currentId = playerState.mediaId
+    // 播放进度每次跳动都会让可见的每一行跟着重组；点击瞬间优先使用乐观选中 ID，消除背景切换「慢半拍」。
+    val currentId = if (vm.optimisticCurrentSongId != -1L) vm.optimisticCurrentSongId else playerState.mediaId
     val isPlaying = playerState.isPlaying
     val favorites = vm.favorites
     val onlineFavorites = vm.onlineFavorites

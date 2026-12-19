@@ -171,6 +171,8 @@ fun LyricsOverlay(
     sharedBackdrop: Boolean = false,
     /** 横向切页偏移读取器：驱动歌词页顶栏 / 歌词主体 / 底控逐层错峰甩入甩出 */
     layerOffsetProvider: () -> Float = { 0f },
+    /** 由设置页「实时精调」触发时自动展开歌词设置弹层的递增序号 */
+    externalSettingsOpenSeq: Long = 0L,
     modifier: Modifier = Modifier
 ) {
     val skin = LocalSkin.current
@@ -920,6 +922,9 @@ fun LyricsOverlay(
         }
 
         BackHandler(enabled = showAppearance) { showAppearance = false }
+        LaunchedEffect(externalSettingsOpenSeq) {
+            if (externalSettingsOpenSeq > 0L) showAppearance = true
+        }
 
         if (showAppearance) {
             UnifiedPlayerBottomSheet(
@@ -1343,56 +1348,80 @@ internal fun UnifiedPlayerBottomSheet(
 ) {
     val skin = LocalSkin.current
     val sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val peekState = rememberSheetPeekState()
+    val contentAlpha = rememberPeekAlpha(
+        targetAlpha = when {
+            peekState.holdPeeking -> 0f
+            peekState.isSliderPeeking -> 0.24f
+            else -> 1f
+        },
+        peeking = peekState.isPeeking
+    )
     androidx.compose.material3.ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         modifier = Modifier.statusBarsPadding(),
-        containerColor = skin.surface.solidSurface(),
-        dragHandle = {
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 10.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Box(
-                    Modifier
-                        .width(38.dp)
-                        .height(4.dp)
-                        .clip(RoundedCornerShape(2.dp))
-                        .background(skin.textMuted.copy(alpha = 0.45f))
-                )
-            }
-        }
+        scrimColor = Color.Transparent,
+        containerColor = Color.Transparent,
+        dragHandle = null
     ) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .navigationBarsPadding()
-                .padding(horizontal = horizontalPadding)
-                .padding(bottom = 24.dp)
+        androidx.compose.runtime.CompositionLocalProvider(
+            LocalSheetPeekState provides peekState
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(
-                        start = if (horizontalPadding == 0.dp) 20.dp else 0.dp,
-                        end = if (horizontalPadding == 0.dp) 20.dp else 0.dp,
-                        bottom = 12.dp
-                    ),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = skin.text
+            Box(modifier = Modifier.fillMaxWidth()) {
+                PeekSheetBackground(
+                    peekState = peekState,
+                    color = skin.surface.solidSurface(),
+                    sliderPeekAlpha = 0.12f,
+                    modifier = Modifier.matchParentSize()
                 )
-                headerAction?.invoke()
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .navigationBarsPadding()
+                        .padding(horizontal = horizontalPadding)
+                        .padding(bottom = 24.dp)
+                ) {
+                    PeekSheetDragHandle(peekState = peekState)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(
+                                start = if (horizontalPadding == 0.dp) 20.dp else 0.dp,
+                                end = if (horizontalPadding == 0.dp) 20.dp else 0.dp,
+                                bottom = 12.dp
+                            ),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = skin.text,
+                            modifier = Modifier.peekChromeAlpha(peekState, sliderPeekAlpha = 0.20f)
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            headerAction?.let { action ->
+                                Box(Modifier.peekChromeAlpha(peekState, sliderPeekAlpha = 0.20f)) {
+                                    action()
+                                }
+                            }
+                            PeekEyeButton(peekState = peekState)
+                        }
+                    }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .graphicsLayer { alpha = contentAlpha },
+                        content = content
+                    )
+                }
             }
-            content()
         }
     }
 }
@@ -2423,7 +2452,22 @@ fun InlineLyrics(
     val lyricsRev by LyricsRepository.revision.collectAsState()
 
     LaunchedEffect(song.id, song.uri, onlineEnabled, apiBase, convertT2S, neteaseFill, lyricsRev) {
+        val peeked = LyricsRepository.peek(
+            songId = song.id,
+            title = song.title,
+            artist = song.artist,
+            apiBase = apiBase,
+            convertToSimplified = convertT2S,
+            remoteSource = song.source
+        )
+        if (peeked != null) {
+            result = peeked
+            loading = false
+            return@LaunchedEffect
+        }
         loading = true
+        // 快速上下甩切歌曲时延后发起本地 MMR / 在线歌词请求，滑过即取消
+        kotlinx.coroutines.delay(280L)
         val loaded = LyricsRepository.load(
             context = context,
             songId = song.id,
@@ -3109,7 +3153,28 @@ fun PanelLyrics(
     val lyricsRev by LyricsRepository.revision.collectAsState()
 
     LaunchedEffect(song.id, song.uri, onlineEnabled, apiBase, convertT2S, neteaseFill, lyricsRev) {
+        val peeked = LyricsRepository.peek(
+            songId = song.id,
+            title = song.title,
+            artist = song.artist,
+            apiBase = apiBase,
+            convertToSimplified = convertT2S,
+            remoteSource = song.source
+        )
+        if (peeked != null) {
+            result = peeked
+            loading = false
+            com.sonance.player.playback.PlaybackService.syncLiveLyrics(
+                songId = song.id,
+                title = song.title,
+                artist = song.artist,
+                lines = (peeked.lyrics as? Lyrics.Synced)?.lines.orEmpty()
+            )
+            return@LaunchedEffect
+        }
         loading = true
+        // 快速上下甩切歌曲时延后发起本地 MMR / 在线歌词请求，滑过即取消
+        kotlinx.coroutines.delay(280L)
         val loaded = LyricsRepository.load(
             context = context,
             songId = song.id,
@@ -4010,7 +4075,28 @@ fun LyricStrip(
     val lyricsRev by LyricsRepository.revision.collectAsState()
 
     LaunchedEffect(song.id, song.uri, onlineEnabled, apiBase, convertT2S, neteaseFill, lyricsRev) {
+        val peeked = LyricsRepository.peek(
+            songId = song.id,
+            title = song.title,
+            artist = song.artist,
+            apiBase = apiBase,
+            convertToSimplified = convertT2S,
+            remoteSource = song.source
+        )
+        if (peeked != null) {
+            val synced = (peeked.lyrics as? Lyrics.Synced)?.lines
+            lines = synced
+            com.sonance.player.playback.PlaybackService.syncLiveLyrics(
+                songId = song.id,
+                title = song.title,
+                artist = song.artist,
+                lines = synced.orEmpty()
+            )
+            return@LaunchedEffect
+        }
         lines = null
+        // 快速上下甩切歌曲时延后发起本地 MMR / 在线歌词请求，滑过即取消，避免 GC 与 UI 线程抖动
+        kotlinx.coroutines.delay(280L)
         val loaded = LyricsRepository.load(
             context = context,
             songId = song.id,
@@ -4122,6 +4208,21 @@ fun CoverInlineLyrics(
 
     LaunchedEffect(song.id, song.uri, prefs.onlineLyricsEnabled, prefs.lyricsApiBase,
         prefs.lyricsConvertToSimplified, prefs.neteaseFillEnabled, lyricsRev) {
+        val peeked = LyricsRepository.peek(
+            songId = song.id,
+            title = song.title,
+            artist = song.artist,
+            apiBase = prefs.lyricsApiBase,
+            convertToSimplified = prefs.lyricsConvertToSimplified,
+            remoteSource = song.source
+        )
+        if (peeked != null) {
+            result = peeked
+            loaded = true
+            return@LaunchedEffect
+        }
+        // 快速上下甩切歌曲时延后发起本地 MMR / 在线歌词请求，滑过即取消，避免 GC 与 UI 线程抖动
+        kotlinx.coroutines.delay(280L)
         val loadedResult = LyricsRepository.load(
             context = context,
             songId = song.id,

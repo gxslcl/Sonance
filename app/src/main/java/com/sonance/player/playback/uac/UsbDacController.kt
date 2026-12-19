@@ -17,8 +17,42 @@ import android.os.PerformanceHintManager
 import android.os.PowerManager
 import android.util.Log
 import androidx.media3.common.C
+import com.sonance.player.data.Prefs
 import java.nio.ByteBuffer
 import kotlin.math.pow
+
+/**
+ * USB DAC 实时硬件描述符与传输遥测快照（供「USB 独占输出」设置页与诊断抽屉展示）。
+ */
+data class UsbDiagnosticSnapshot(
+    val attached: Boolean,
+    val running: Boolean,
+    val deviceLost: Boolean,
+    val productName: String?,
+    val vendorId: Int,
+    val productId: Int,
+    val isUac2: Boolean,
+    val acInterfaceNumber: Int,
+    val clockSourceId: Int,
+    val featureUnitId: Int,
+    val hwVolSupported: Boolean,
+    val hwVolMinDb: Float,
+    val hwVolMaxDb: Float,
+    val activeInterfaceNum: Int,
+    val activeAltSetting: Int,
+    val activeChannels: Int,
+    val activeSlotBytes: Int,
+    val activeBitResolution: Int,
+    val syncType: Int,
+    val epOutAddress: Int,
+    val epFeedbackAddress: Int,
+    val activeSampleRate: Int,
+    val supportedSampleRates: List<Int>,
+    val bufferedFrames: Int,
+    val framesPlayed: Long,
+    val activeVolumeMode: String,
+    val formatLabel: String?
+)
 
 /**
  * 用户态 UAC 1.0 / 2.0 硬件独占 USB DAC 控制器（海贝 / UAPP 同款机制）。
@@ -265,15 +299,28 @@ object UsbDacController {
         if (handle == 0L || !isAttached) return@synchronized 0
 
         val targetCh = desiredChannels.coerceIn(1, 2)
-        // 选择最优 AltSetting：优先声道匹配、最高位深 >= 源位深（或最高可用位深）
-        val alt = desc.altSettings
-            .sortedWith(
+        // 2. 选择最优 AltSetting：按位深策略（跟随源 / 24-bit 兼容 / 32-bit 原生）与声道匹配
+        val bitPolicy = appContext?.let { Prefs(it).usbExclusiveBitDepthPolicy } ?: "source"
+        val effectiveDesiredBits = when (bitPolicy) {
+            "24" -> desiredBitDepth.coerceAtMost(24)
+            "32" -> 32
+            else -> desiredBitDepth
+        }
+        val alt = when (bitPolicy) {
+            "24" -> desc.altSettings.sortedWith(
                 compareByDescending<UacAltSetting> { it.channels == targetCh }
-                    .thenByDescending { it.bitResolution >= desiredBitDepth }
+                    .thenByDescending { it.bitResolution == 24 }
+                    .thenByDescending { it.bitResolution in 16..24 }
                     .thenByDescending { it.bitResolution }
                     .thenByDescending { it.slotBytes }
             )
-            .firstOrNull() ?: return@synchronized 0
+            else -> desc.altSettings.sortedWith(
+                compareByDescending<UacAltSetting> { it.channels == targetCh }
+                    .thenByDescending { it.bitResolution >= effectiveDesiredBits }
+                    .thenByDescending { it.bitResolution }
+                    .thenByDescending { it.slotBytes }
+            )
+        }.firstOrNull() ?: return@synchronized 0
 
         // 选择目标采样率
         val availRates = if (!desc.isUac2 && alt.discreteRates.isNotEmpty()) alt.discreteRates else supportedRates
@@ -293,7 +340,12 @@ object UsbDacController {
             return@synchronized chosenRate
         }
 
+        val switchingFromActive = activeSampleRate > 0 && (activeSampleRate != chosenRate || activeAlt != alt)
         UacNative.nativeStop(handle)
+        val muteMs = appContext?.let { Prefs(it).usbExclusiveRateSwitchMuteMs } ?: 0
+        if (switchingFromActive && muteMs > 0) {
+            runCatching { Thread.sleep(muteMs.toLong().coerceIn(0L, 300L)) }
+        }
 
         // 1. 先切回 alt 0 复位流接口（通过 USBDEVFS_SETINTERFACE 真正通知内核更新端点表）
         setInterfaceAlt(conn, alt.interfaceNumber, 0)
@@ -351,13 +403,72 @@ object UsbDacController {
         activeSampleRate = chosenRate
         activeChannels = alt.channels
         lastFollowSource = followSource
-        lastDesiredBitDepth = desiredBitDepth
+        lastDesiredBitDepth = effectiveDesiredBits
         appContext?.let {
-            updateWakeLockLocked(it, acquire = true)
-            updatePerfHintLocked(it, active = true)
+            val keepAlive = Prefs(it).usbExclusiveKeepAlive
+            updateWakeLockLocked(it, acquire = keepAlive)
+            updatePerfHintLocked(it, active = keepAlive)
         }
         updateLabelLocked()
         return@synchronized chosenRate
+    }
+
+    /** 刷新音量模式、安全上限与保活开关等运行时偏好，无需重启整个 USB 会话。 */
+    fun refreshRuntimePrefs(context: Context) = synchronized(lock) {
+        appContext = context.applicationContext
+        if (!isAttached) return@synchronized
+        lastAppliedHwVolQ8 = null
+        applyVolumeLocked(currentVolume)
+        val keepAlive = Prefs(context.applicationContext).usbExclusiveKeepAlive
+        val running = nativeHandle != 0L && UacNative.nativeIsRunning(nativeHandle)
+        updateWakeLockLocked(context.applicationContext, acquire = keepAlive && running)
+        updatePerfHintLocked(context.applicationContext, active = keepAlive && running)
+        updateLabelLocked()
+    }
+
+    /** 返回当前已连接 USB DAC 的实时描述符与传输遥测快照。 */
+    fun snapshotDiagnostic(): UsbDiagnosticSnapshot? = synchronized(lock) {
+        val dev = claimedDevice
+        val desc = descriptor
+        if (!isAttached || dev == null || desc == null) return@synchronized null
+        val alt = activeAlt ?: desc.altSettings.firstOrNull()
+        val handle = nativeHandle
+        val volMode = appContext?.let { Prefs(it).usbExclusiveVolumeMode } ?: "auto"
+        val effectiveVolMode = when {
+            volMode == "fixed" -> "fixed"
+            volMode == "software" -> "software"
+            hwVolSupported -> "hardware"
+            else -> "software"
+        }
+        UsbDiagnosticSnapshot(
+            attached = isAttached,
+            running = handle != 0L && UacNative.nativeIsRunning(handle),
+            deviceLost = handle != 0L && UacNative.nativeIsDeviceLost(handle),
+            productName = deviceProductName,
+            vendorId = dev.vendorId,
+            productId = dev.productId,
+            isUac2 = desc.isUac2,
+            acInterfaceNumber = desc.acInterfaceNumber,
+            clockSourceId = desc.clockSourceId,
+            featureUnitId = desc.featureUnitId,
+            hwVolSupported = hwVolSupported,
+            hwVolMinDb = hwVolMin / 256f,
+            hwVolMaxDb = hwVolMax / 256f,
+            activeInterfaceNum = alt?.interfaceNumber ?: -1,
+            activeAltSetting = alt?.alternateSetting ?: -1,
+            activeChannels = activeChannels.takeIf { it > 0 } ?: (alt?.channels ?: 0),
+            activeSlotBytes = alt?.slotBytes ?: 0,
+            activeBitResolution = alt?.bitResolution ?: 0,
+            syncType = alt?.syncType ?: 0,
+            epOutAddress = alt?.epOutAddress ?: 0,
+            epFeedbackAddress = alt?.epFeedbackAddress ?: 0,
+            activeSampleRate = activeSampleRate,
+            supportedSampleRates = supportedRates.toList(),
+            bufferedFrames = if (handle != 0L) UacNative.nativeGetBufferedFrames(handle) else 0,
+            framesPlayed = if (handle != 0L) UacNative.nativeGetFramesPlayed(handle) else 0L,
+            activeVolumeMode = effectiveVolMode,
+            formatLabel = activeFormatLabel
+        )
     }
 
     fun write(directBuf: ByteBuffer, offset: Int, length: Int, media3Encoding: Int): Int {
@@ -786,11 +897,31 @@ object UsbDacController {
         val conn = connection
         val desc = descriptor
         val handle = nativeHandle
-        val clampedVol = vol.coerceIn(0f, 1f)
+        val volMode = appContext?.let { Prefs(it).usbExclusiveVolumeMode } ?: "auto"
+        val safeCap = ((appContext?.let { Prefs(it).usbExclusiveSafeVolumePct } ?: 100) / 100f).coerceIn(0.2f, 1f)
+
+        // 固定 0 dB 模式（Line Out 接外置耳放）：强制硬件满电平且软件增益 1.0，保持 Bit-Exact
+        if (volMode == "fixed") {
+            if (hwVolSupported && conn != null && desc != null && desc.featureUnitId > 0) {
+                val wIndex = (desc.featureUnitId shl 8) or desc.acInterfaceNumber
+                if (lastAppliedHwVolQ8 != hwVolMax) {
+                    val buf = byteArrayOf((hwVolMax and 0xFF).toByte(), ((hwVolMax ushr 8) and 0xFF).toByte())
+                    for (ch in 0..2) {
+                        conn.controlTransfer(0x21, 0x01, (0x02 shl 8) or ch, wIndex, buf, 2, 150)
+                    }
+                    lastAppliedHwVolQ8 = hwVolMax
+                }
+            }
+            if (handle != 0L) UacNative.nativeSetSoftwareGain(handle, 1.0f)
+            return
+        }
+
+        val clampedVol = vol.coerceIn(0f, safeCap)
         // 采用感知均匀的 dB 步进曲线（满格 0 dB 保持 Bit-exact，每格音量键约 3.6 dB）
         val db = if (clampedVol >= 0.999f) 0.0 else (-54.0 * (1.0 - clampedVol.toDouble())).coerceIn(-60.0, 0.0)
 
-        if (hwVolSupported && conn != null && desc != null && desc.featureUnitId > 0) {
+        val tryHardware = volMode != "software"
+        if (tryHardware && hwVolSupported && conn != null && desc != null && desc.featureUnitId > 0) {
             val wIndex = (desc.featureUnitId shl 8) or desc.acInterfaceNumber
             val targetQ8 = when {
                 clampedVol <= 0.001f -> hwVolMin

@@ -4,6 +4,8 @@ import com.sonance.player.data.MotionFeel
 import com.sonance.player.data.PageTransitionStyle
 import com.sonance.player.data.PlayerSheetStyle
 import com.sonance.player.data.SettingsBaseline
+import com.sonance.player.ui.components.CRYSTAL_REFRACT_AGSL
+import com.sonance.player.ui.components.evalCrystalWaveRadiusAlpha
 import com.sonance.player.ui.theme.resolveSheetTargetOpen
 import com.sonance.player.ui.theme.scaleMotionDuration
 import org.junit.Assert.assertEquals
@@ -63,5 +65,23 @@ class FluidMotionConfigTest {
         assertEquals(SettingsBaseline.Type.BOOLEAN, keys["touch_spring_feedback"])
         assertEquals(SettingsBaseline.Type.INT, keys["player_cover_corner_dp"])
         assertEquals(SettingsBaseline.Type.BOOLEAN, keys["mini_swipe_up_to_open"])
+    }
+
+    @Test
+    fun crystalRefractShaderAvoidsPowNanAndTransparentGapAlphaFill() {
+        assertFalse("Shader must avoid pow(0, y) undefined GPU NaN", CRYSTAL_REFRACT_AGSL.contains("pow("))
+        assertFalse("Shader must not write grey alpha into transparent gaps", CRYSTAL_REFRACT_AGSL.contains("wetGap"))
+        assertTrue(CRYSTAL_REFRACT_AGSL.contains("if (sG.a <= 0.001)"))
+    }
+
+    @Test
+    fun crystalWaveRadiusExpandsAndFadesOutCleanly() {
+        val (rStart, aStart) = evalCrystalWaveRadiusAlpha(100f, 300f, 1080f, 2000f, 3f, 0f)
+        val (rMid, aMid) = evalCrystalWaveRadiusAlpha(100f, 300f, 1080f, 2000f, 3f, 0.4f)
+        val (rEnd, aEnd) = evalCrystalWaveRadiusAlpha(100f, 300f, 1080f, 2000f, 3f, 1f)
+        assertTrue(rMid > rStart && rEnd > rMid)
+        assertEquals(0f, aStart, 1e-5f)
+        assertTrue(aMid > 0.2f)
+        assertEquals(0f, aEnd, 1e-4f)
     }
 }

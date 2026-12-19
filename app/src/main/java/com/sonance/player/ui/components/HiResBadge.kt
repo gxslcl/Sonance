@@ -362,6 +362,8 @@ fun rememberHiResBadgeVisible(song: Song, streamQuality: String?): Boolean {
 @Immutable
 data class UsbExclusiveBadgeState(
     val active: Boolean = false,
+    /** 已检测到 USB DAC 接入但尚未开启独占时为 true，以暗银待命态展示以便一键进入独占设置页。 */
+    val standby: Boolean = false,
     val onClick: () -> Unit = {}
 )
 
@@ -375,6 +377,7 @@ val LocalUsbExclusiveBadge = compositionLocalOf { UsbExclusiveBadgeState() }
 @Composable
 fun UsbExclusiveDacBadge(
     badgeSize: HiResBadgeSize = HiResBadgeSize.MEDIUM,
+    standby: Boolean = LocalUsbExclusiveBadge.current.standby,
     onClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
@@ -383,6 +386,18 @@ fun UsbExclusiveDacBadge(
     val outerShape = RoundedCornerShape((4.5f * scale).dp)
     val innerShape = RoundedCornerShape((3f * scale).dp)
     val clickMod = if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier
+    val borderColors = if (standby) {
+        listOf(Color(0xFFC4CCD1), Color(0xFF7D8890), Color(0xFF4F575D))
+    } else {
+        listOf(Color(0xFFFFF1B0), Color(0xFFF0B828), Color(0xFF9C6D14))
+    }
+    val iconColors = if (standby) {
+        listOf(Color(0xFFE0E5E8), Color(0xFF9EA8AE), Color(0xFF6B747B))
+    } else {
+        listOf(Color(0xFFFFF5BC), Color(0xFFF6C030), Color(0xFFD29312))
+    }
+    val titleColor = if (standby) Color(0xFFD8DEE2) else Color(0xFFFFEC9E)
+    val subColor = if (standby) Color(0xFF96A0A8) else Color(0xFFDDA72E)
 
     Box(
         modifier = modifier
@@ -408,22 +423,18 @@ fun UsbExclusiveDacBadge(
                 )
                 .border(
                     width = (0.8f * scale).dp,
-                    brush = Brush.linearGradient(
-                        colors = listOf(Color(0xFFFFF1B0), Color(0xFFF0B828), Color(0xFF9C6D14))
-                    ),
+                    brush = Brush.linearGradient(colors = borderColors),
                     shape = innerShape
                 )
                 .padding(horizontal = (4.8f * scale).dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy((3.5f * scale).dp)
         ) {
-            // 精致香槟金 USB-IF 三叉戟徽记（底部圆点 + 锐角箭头 + 左圆节点 + 右方节点）
+            // 精致香槟金 / 暗银 USB-IF 三叉戟徽记（底部圆点 + 锐角箭头 + 左圆节点 + 右方节点）
             Canvas(modifier = Modifier.size((11.5f * scale).dp)) {
                 val w = size.width
                 val h = size.height
-                val goldBrush = Brush.verticalGradient(
-                    colors = listOf(Color(0xFFFFF5BC), Color(0xFFF6C030), Color(0xFFD29312))
-                )
+                val goldBrush = Brush.verticalGradient(colors = iconColors)
                 val sw = (1.1f * scale).dp.toPx()
 
                 // 主轴
@@ -492,7 +503,7 @@ fun UsbExclusiveDacBadge(
             ) {
                 Text(
                     text = "USB",
-                    color = Color(0xFFFFEC9E),
+                    color = titleColor,
                     fontSize = (6.4f * scale / fontScale).sp,
                     lineHeight = (6.8f * scale / fontScale).sp,
                     fontWeight = FontWeight.ExtraBold,
@@ -503,7 +514,7 @@ fun UsbExclusiveDacBadge(
                 )
                 Text(
                     text = "DAC",
-                    color = Color(0xFFDDA72E),
+                    color = subColor,
                     fontSize = (4.5f * scale / fontScale).sp,
                     lineHeight = (5.0f * scale / fontScale).sp,
                     fontWeight = FontWeight.Bold,

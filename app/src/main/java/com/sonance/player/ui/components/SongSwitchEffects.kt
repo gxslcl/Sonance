@@ -25,6 +25,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -128,7 +129,7 @@ uniform float isLight;
 uniform float4 wave0;
 
 half4 main(float2 fragCoord) {
-    if (wave0.w <= 0.001) {
+    if (wave0.w <= 0.001 || fragCoord.x < 0.0 || fragCoord.y < 0.0 || fragCoord.x >= size.x || fragCoord.y >= size.y) {
         return content.eval(fragCoord);
     }
     float2 d = fragCoord - wave0.xy;
@@ -158,21 +159,23 @@ half4 main(float2 fragCoord) {
     float2 uvB = clamp(fragCoord + offset - disp, float2(0.0), maxCoord);
 
     half4 sG = content.eval(uvG);
+    // 严格遵守 Skia 预乘 Alpha 约束：透明空白区不向 FBO 凭空写入灰白 alpha（防局部图块错裁与脏矩形伪影）
+    if (sG.a <= 0.001) {
+        return half4(0.0);
+    }
     half r = content.eval(uvR).r;
     half b = content.eval(uvB).b;
     half3 col = half3(r, sG.g, b);
 
     float2 lightDir = normalize(float2(-0.48, -0.88));
     float ndl = dot(totalGrad, lightDir);
-    float spec = pow(clamp(ndl * 1.35, 0.0, 1.0), 2.1) * 0.17 * strength;
+    // 纯乘法高光曲线近似，避免指数幂函数在部分移动 GPU 驱动中产生 NaN 溢出灰块
+    float specRaw = clamp(ndl * 1.35, 0.0, 1.0);
+    float spec = specRaw * specRaw * (0.85 + 0.15 * specRaw) * 0.17 * strength;
     float shadow = clamp(-ndl, 0.0, 1.0) * (isLight > 0.5 ? 0.055 : 0.075) * strength;
 
-    // 严格遵守 Skia 预乘 Alpha 约束：既让文字/封面真实折射带光泽，又让透明背景区呈现清透湿润反光无伪影
     half3 uiRgb = clamp(col * half(1.0 - shadow) + half3(spec) * sG.a, half3(0.0), half3(sG.a));
-    half wetGap = (half(1.0) - sG.a) * half(clamp(spec * 0.52, 0.0, 0.20));
-    half3 outRgb = clamp(uiRgb + half3(wetGap), half3(0.0), half3(1.0));
-    half outA = clamp(sG.a + wetGap, half(0.0), half(1.0));
-    return half4(outRgb, outA);
+    return half4(uiRgb, sG.a);
 }
 """
 
@@ -192,13 +195,12 @@ internal class SwitchRippleWave(
 private const val SOFT_CANCEL_NANOS = 140_000_000L
 
 @Stable
-private class SongSwitchRippleController {
+internal class SongSwitchRippleController {
     var activeWave: SwitchRippleWave? = null
     var pendingJob: Job? = null
     var activeSeq by mutableIntStateOf(0)
     var loopRunning: Boolean = false
-    var hostOriginX: Float = 0f
-    var hostOriginY: Float = 0f
+    val frameClock = mutableLongStateOf(0L)
 
     fun isBusy(): Boolean = activeWave != null || pendingJob?.isActive == true
 
@@ -399,25 +401,22 @@ internal fun evalCrystalWaveRadiusAlpha(
     return radius to (fadeIn * fadeOut)
 }
 
+internal val LocalSongSwitchRippleController = staticCompositionLocalOf<SongSwitchRippleController?> { null }
+
 /**
- * 列表切歌动效宿主（120fps 零重组）：
- * - [ListSwitchRippleStyle.GLASS_TIDE] / [ListSwitchRippleStyle.VELVET_MIST]：
- *   光潮严格绘制在 **歌单文字与封面背后**（背景层之上、`content()` 之下），歌名与封面始终保持 100% 锐利不发灰；
- * - [ListSwitchRippleStyle.CRYSTAL_REFRACT]：
- *   API 33+ 直接对列表内容层施加实时 AGSL 像素级单脊液镜折射 + 微色散（静止时 `renderEffect = null`，0% GPU 开销）；
- *   API < 33 自动优雅降级为轻柔丝绒雾晕。
+ * 列表切歌动效状态宿主：
+ * 仅提供配置与全局触发器（不直接套全屏 `RenderEffect`，避免把顶栏与悬浮卡液态玻璃嵌套进外层离屏渲染管线）。
+ * 真正绘制光潮与列表 AGSL 液镜折射的职责由列表视口处的 [SongSwitchRippleSurface] 承担。
  */
 @Composable
 fun SongSwitchRippleHost(
     config: SongSwitchEffectConfig,
-    modifier: Modifier = Modifier,
     content: @Composable () -> Unit
 ) {
-    val skin = LocalSkin.current
     val hostScope = rememberCoroutineScope()
     val controller = remember { SongSwitchRippleController() }
     val latestConfig = rememberUpdatedState(config)
-    val frameClock = remember { mutableLongStateOf(0L) }
+    val frameClock = controller.frameClock
     val triggerRipple = remember(controller, hostScope) {
         { centerInRoot: Offset ->
             controller.trigger(centerInRoot, 0L, latestConfig.value, hostScope, ignoreBusy = true)
@@ -432,11 +431,6 @@ fun SongSwitchRippleHost(
         { controller.dismissSoftly(frameClock.longValue) }
     }
     val seq = controller.activeSeq
-
-    val canAgsl = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && supportsHardwareRenderBlur()
-    val crystalShader = remember(canAgsl) {
-        if (canAgsl) runCatching { RuntimeShader(CRYSTAL_REFRACT_AGSL) }.getOrNull() else null
-    }
 
     LaunchedEffect(seq) {
         if (seq <= 0 || controller.activeWave == null) {
@@ -461,25 +455,65 @@ fun SongSwitchRippleHost(
                     frameClock.longValue = nanos
                 }
             }
-            frameClock.longValue = frameClock.longValue + 1L
         } finally {
+            controller.activeWave = null
             controller.loopRunning = false
+            frameClock.longValue = frameClock.longValue + 1L
         }
+    }
+
+    CompositionLocalProvider(
+        LocalSongSwitchEffectConfig provides config,
+        LocalSongSwitchRipple provides triggerRipple,
+        LocalSongSwitchRippleDelayed provides triggerRippleDelayed,
+        LocalSongSwitchRippleCancel provides cancelRipple,
+        LocalSongSwitchRippleController provides controller
+    ) {
+        content()
+    }
+}
+
+/**
+ * 列表切歌动效绘制表面（仅包裹歌曲列表/主内容视口，严格隔离顶栏与底部悬浮卡）：
+ * - [ListSwitchRippleStyle.GLASS_TIDE] / [ListSwitchRippleStyle.VELVET_MIST]：
+ *   光潮严格绘制在歌单文字与封面背后（`content()` 之下），歌名与封面始终保持 100% 锐利不发灰；
+ * - [ListSwitchRippleStyle.CRYSTAL_REFRACT]：
+ *   API 33+ 对内容层施加局部隔离的 AGSL 单脊液镜折射 + 微色散（静止时 `renderEffect = null`，0% GPU 开销）；
+ *   API < 33 自动优雅降级为轻柔丝绒雾晕。
+ */
+@Composable
+fun SongSwitchRippleSurface(
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit
+) {
+    val controller = LocalSongSwitchRippleController.current
+    if (controller == null) {
+        Box(modifier = modifier) { content() }
+        return
+    }
+    val skin = LocalSkin.current
+    val config = LocalSongSwitchEffectConfig.current
+    val frameClock = controller.frameClock
+    val originRef = remember { FloatArray(2) }
+    val canAgsl = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && supportsHardwareRenderBlur()
+    val wantCrystal = config.enabled && config.rippleStyle == ListSwitchRippleStyle.CRYSTAL_REFRACT
+    val crystalShader = remember(canAgsl, wantCrystal) {
+        if (canAgsl && wantCrystal) runCatching { RuntimeShader(CRYSTAL_REFRACT_AGSL) }.getOrNull() else null
     }
 
     Box(
         modifier = modifier
-            .fillMaxSize()
+            .clipToBounds()
             .onGloballyPositioned { coords ->
                 val pos = coords.positionInRoot()
-                controller.hostOriginX = pos.x
-                controller.hostOriginY = pos.y
+                originRef[0] = pos.x
+                originRef[1] = pos.y
             }
     ) {
         // 1) 背景光潮层：绘制在歌单文字与封面正后方（绝不糊字）
         SwitchRippleUnderlay(
             controller = controller,
-            frameClock = frameClock,
+            originRef = originRef,
             isLight = skin.isLight,
             canAgsl = canAgsl && crystalShader != null
         )
@@ -513,8 +547,8 @@ fun SongSwitchRippleHost(
                     val cancelFade = if (wv.softCancelNanos > 0L) {
                         (1f - ((now - wv.softCancelNanos).toFloat() / SOFT_CANCEL_NANOS.toFloat())).coerceIn(0f, 1f)
                     } else 1f
-                    val cx = wv.centerInRoot.x - controller.hostOriginX
-                    val cy = wv.centerInRoot.y - controller.hostOriginY
+                    val cx = wv.centerInRoot.x - originRef[0]
+                    val cy = wv.centerInRoot.y - originRef[1]
                     val (r, baseA) = evalCrystalWaveRadiusAlpha(cx, cy, size.width, size.height, density, p)
                     val a = baseA * cancelFade
                     if (a <= 0.002f) {
@@ -531,14 +565,7 @@ fun SongSwitchRippleHost(
                     }
                 }
         ) {
-            CompositionLocalProvider(
-                LocalSongSwitchEffectConfig provides config,
-                LocalSongSwitchRipple provides triggerRipple,
-                LocalSongSwitchRippleDelayed provides triggerRippleDelayed,
-                LocalSongSwitchRippleCancel provides cancelRipple
-            ) {
-                content()
-            }
+            content()
         }
     }
 }
@@ -546,10 +573,11 @@ fun SongSwitchRippleHost(
 @Composable
 private fun SwitchRippleUnderlay(
     controller: SongSwitchRippleController,
-    frameClock: androidx.compose.runtime.MutableLongState,
+    originRef: FloatArray,
     isLight: Boolean,
     canAgsl: Boolean
 ) {
+    val frameClock = controller.frameClock
     Canvas(
         modifier = Modifier
             .fillMaxSize()
@@ -568,8 +596,8 @@ private fun SwitchRippleUnderlay(
         } else 1f
         if (cancelFade <= 0.005f) return@Canvas
 
-        val cx = wave.centerInRoot.x - controller.hostOriginX
-        val cy = wave.centerInRoot.y - controller.hostOriginY
+        val cx = wave.centerInRoot.x - originRef[0]
+        val cy = wave.centerInRoot.y - originRef[1]
         val effectiveStyle = if (wave.style == ListSwitchRippleStyle.CRYSTAL_REFRACT) {
             ListSwitchRippleStyle.VELVET_MIST
         } else {

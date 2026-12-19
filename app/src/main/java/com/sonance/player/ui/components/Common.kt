@@ -1438,6 +1438,15 @@ fun SonanceSlider(
     // pointerInput(enabled) 的 key 不含回调，持续读取最新 lambda。
     val latestValueChange by rememberUpdatedState(onValueChange)
     val latestFinished by rememberUpdatedState(onValueChangeFinished)
+    val peekState = LocalSheetPeekState.current
+    val peekSliderId = remember { "sonance_slider_${java.util.UUID.randomUUID()}" }
+    LaunchedEffect(pressed, peekState, peekSliderId) {
+        if (peekState == null) return@LaunchedEffect
+        if (pressed) peekState.beginDrag(peekSliderId) else peekState.endDrag(peekSliderId)
+    }
+    DisposableEffect(peekState, peekSliderId) {
+        onDispose { peekState?.endDrag(peekSliderId) }
+    }
     val isLightSkin = LocalSkin.current.isLight
     val skinAccentHint = LocalSkin.current.accent
     val glowStyle = LocalProgressGlowStyle.current

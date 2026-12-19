@@ -80,12 +80,16 @@ class OnlineStreamRecoveryTest {
             com.sonance.player.data.lx.normalizeKuwoCoverUrl("//img1.kuwo.cn/star/userpl2015/10/13/cover.jpg")
         )
         assertEquals(
-            "https://img1.kwcdn.kuwo.cn/star/userpl2015/10/13/cover.jpg",
+            "https://img1.kuwo.cn/star/userpl2015/10/13/cover.jpg",
             com.sonance.player.data.lx.normalizeKuwoCoverUrl("userpl2015/10/13/cover.jpg")
         )
         assertEquals(
-            "https://img1.kwcdn.kuwo.cn/star/userpl2015/10/13/cover.jpg",
+            "https://img1.kuwo.cn/star/userpl2015/10/13/cover.jpg",
             com.sonance.player.data.lx.normalizeKuwoCoverUrl("/star/userpl2015/10/13/cover.jpg")
+        )
+        assertEquals(
+            "https://img1.kuwo.cn/star/albumcover/500/s4s3/28/2866314083.jpg",
+            com.sonance.player.data.lx.normalizeKuwoCoverUrl("http://img1.kwcdn.kuwo.cn/star/albumcover/500/s4s3/28/2866314083.jpg")
         )
         assertNull(com.sonance.player.data.lx.normalizeKuwoCoverUrl("undefined"))
 

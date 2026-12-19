@@ -22,6 +22,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.GraphicsLayer
@@ -279,6 +280,7 @@ fun MiniLiveGlassBackdrop(
                     .fillMaxSize()
                     .graphicsLayer {
                         renderEffect = composeRenderEffect
+                        clip = true
                     }
                     .then(
                         LiveGlassBackdropElement(
@@ -480,22 +482,25 @@ private class LiveGlassBackdropNode(
     override fun ContentDrawScope.draw() {
         val cap = capture
         if (cap == null || !cap.recorded) return
-        // 1) 垫实底色；2) 叠入根部沉浸大背景；3) 叠入透明列表前景 —— 三层统一走硬件 Blur + AGSL 折射
-        drawRect(bgColor)
-        val dragX = dragXProvider()
-        val bg = shellBg
-        if (bg != null && bg.recorded) {
-            translate(
-                left = bg.originX - outerOriginRef[0] - dragX,
-                top = bg.originY - outerOriginRef[1]
-            ) {
-                drawLayer(bg.layer)
+        // 1) 严格裁剪到胶囊自身尺寸，绝不让全屏 bg.layer / cap.layer 溢出触发外层 RenderEffect 边界采样伪影；
+        // 2) 垫实底色；3) 叠入根部沉浸大背景；4) 叠入透明列表前景 —— 三层统一走硬件 Blur + AGSL 折射
+        clipRect(0f, 0f, size.width, size.height) {
+            drawRect(bgColor)
+            val dragX = dragXProvider()
+            val bg = shellBg
+            if (bg != null && bg.recorded) {
+                translate(
+                    left = bg.originX - outerOriginRef[0] - dragX,
+                    top = bg.originY - outerOriginRef[1]
+                ) {
+                    drawLayer(bg.layer)
+                }
             }
-        }
-        val left = cap.originX - outerOriginRef[0] - dragX
-        val top = cap.originY - outerOriginRef[1]
-        translate(left = left, top = top) {
-            drawLayer(cap.layer)
+            val left = cap.originX - outerOriginRef[0] - dragX
+            val top = cap.originY - outerOriginRef[1]
+            translate(left = left, top = top) {
+                drawLayer(cap.layer)
+            }
         }
     }
 }

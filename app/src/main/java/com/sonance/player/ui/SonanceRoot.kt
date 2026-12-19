@@ -698,6 +698,13 @@ private fun Shell(vm: SonanceViewModel, playerState: PlayerUiState) {
     // 关闭时第一帧就是列表。用 remember 而非 rememberSaveable：每次进程启动都重新读开关，
     // 保证「进入应用」永远落在开关指定的页面，而不是上次的残留状态。
     var fullPlayerOpen by remember { mutableStateOf(vm.openPlayerOnLaunch) }
+    var playerPreviewTarget by remember { mutableStateOf(com.sonance.player.ui.components.SettingsPreviewTarget.NONE) }
+    var playerPreviewTargetSeq by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(vm.tab) {
+        if (vm.tab != LibraryTab.SETTINGS && vm.settingsListPreviewActive) {
+            vm.settingsListPreviewActive = false
+        }
+    }
 
     // 状态栏只由**当前播放层**决定：歌词页 / 律动柱页各自的外观开关，
     // 封面主界面两个开关都不认（只保留手机横屏那条自动沉浸，在 FullPlayer 里算）。
@@ -772,6 +779,7 @@ private fun Shell(vm: SonanceViewModel, playerState: PlayerUiState) {
     // 均衡器 / 睡眠定时器面板。不用 rememberSaveable：这两个是"当场调完就走"的
     // 临时面板，旋转屏幕后自动收起比留着一个半开的 sheet 更自然。
     var eqOpen by remember { mutableStateOf(false) }
+    var usbExclusiveOpen by remember { mutableStateOf(false) }
     var sleepOpen by remember { mutableStateOf(false) }
     var dlnaCastSheetOpen by remember { mutableStateOf(false) }
     var detail by remember { mutableStateOf<Detail?>(null) }
@@ -1236,6 +1244,10 @@ private fun Shell(vm: SonanceViewModel, playerState: PlayerUiState) {
         vm.openEqualizer()
         eqOpen = true
     }
+    val openUsbExclusive: () -> Unit = {
+        vm.refreshUsbStatus()
+        usbExclusiveOpen = true
+    }
 
     // 封面墙入口（顶栏图标 / 视图弹层共用）：先收输入法，避免光标手柄飘在墙上
     val openCoverWall: () -> Unit = {
@@ -1315,7 +1327,18 @@ private fun Shell(vm: SonanceViewModel, playerState: PlayerUiState) {
         LocalSearchFocusTracker provides searchFocusTracker,
         com.sonance.player.ui.components.LocalProgressBarGlowEnabled provides vm.progressBarGlowEnabled,
         com.sonance.player.ui.components.LocalProgressGlowStyle provides vm.progressGlowStyle,
-        com.sonance.player.ui.components.LocalProgressGlowPlaying provides structuralPlayerState.isPlaying
+        com.sonance.player.ui.components.LocalProgressGlowPlaying provides structuralPlayerState.isPlaying,
+        com.sonance.player.ui.components.LocalSettingsLivePreview provides remember(vm) {
+            { target ->
+                if (target == com.sonance.player.ui.components.SettingsPreviewTarget.LIST) {
+                    vm.settingsListPreviewActive = true
+                } else if (target != com.sonance.player.ui.components.SettingsPreviewTarget.NONE) {
+                    playerPreviewTarget = target
+                    playerPreviewTargetSeq++
+                    fullPlayerOpen = true
+                }
+            }
+        }
     ) {
         Box(
             Modifier
@@ -1521,6 +1544,7 @@ private fun Shell(vm: SonanceViewModel, playerState: PlayerUiState) {
                 onExpandDragEnd = onSheetDragEnd,
                 onOpenQueue = { queueOpen = true },
                 onOpenEqualizer = openEqualizer,
+                onOpenUsbExclusive = openUsbExclusive,
                 onOpenCoverWall = openCoverWall
             )
 
@@ -1538,6 +1562,7 @@ private fun Shell(vm: SonanceViewModel, playerState: PlayerUiState) {
                 onExpandDragEnd = onSheetDragEnd,
                 onOpenQueue = { queueOpen = true },
                 onOpenEqualizer = openEqualizer,
+                onOpenUsbExclusive = openUsbExclusive,
                 onOpenCoverWall = openCoverWall
             )
 
@@ -1555,6 +1580,7 @@ private fun Shell(vm: SonanceViewModel, playerState: PlayerUiState) {
                 onExpandDragEnd = onSheetDragEnd,
                 onOpenQueue = { queueOpen = true },
                 onOpenEqualizer = openEqualizer,
+                onOpenUsbExclusive = openUsbExclusive,
                 onOpenCoverWall = openCoverWall
             )
         }
@@ -1697,6 +1723,8 @@ private fun Shell(vm: SonanceViewModel, playerState: PlayerUiState) {
                         adaptedSkin = adaptedSkin
                     )
                 } else null,
+                previewTarget = playerPreviewTarget,
+                previewTargetSeq = playerPreviewTargetSeq,
                 onSheetDragStart = onSheetDragStart,
                 onSheetDragDelta = onSheetDragDelta,
                 onSheetDragEnd = onSheetDragEnd,
@@ -1713,16 +1741,10 @@ private fun Shell(vm: SonanceViewModel, playerState: PlayerUiState) {
                 hiResBadgeEnabled = vm.hiResBadgeEnabled,
                 hiResBadgeSize = vm.hiResBadgeSize,
                 usbExclusiveActive = vm.usbExclusiveEnabled,
+                usbDeviceConnected = vm.usbDeviceConnected,
                 usbOutputLabel = vm.usbOutputLabel,
                 onToggleUsbExclusive = remember(vm) { { on -> vm.changeUsbExclusive(on) } },
-                onClickUsbExclusive = remember(vm) {
-                    {
-                        val fmt = vm.usbOutputLabel
-                        vm.showToast(
-                            if (!fmt.isNullOrBlank()) "USB 独占直通中 · $fmt" else "USB 独占直通中"
-                        )
-                    }
-                },
+                onClickUsbExclusive = openUsbExclusive,
                 customPlayerBgEnabled = vm.customPlayerBgEnabled,
                 customPlayerBgRev = vm.customPlayerBgRev,
                 customPlayerBgBlurDp = vm.customPlayerBgBlurDp,
@@ -1801,6 +1823,21 @@ private fun Shell(vm: SonanceViewModel, playerState: PlayerUiState) {
                 .zIndex(26f)
         ) {
             EqualizerStudioScreen(vm = vm, onDismiss = { eqOpen = false })
+        }
+
+        // ===== 全屏 USB 独占独立设置页（支持播放页一键直达 & 设置页进入） =====
+        AnimatedVisibility(
+            visible = usbExclusiveOpen,
+            enter = slideInVertically(tween(260)) { it / 6 } + fadeIn(tween(220)),
+            exit = slideOutVertically(tween(210)) { it / 8 } + fadeOut(tween(180)),
+            modifier = Modifier
+                .fillMaxSize()
+                .zIndex(27f)
+        ) {
+            com.sonance.player.ui.screens.UsbExclusiveSettingsScreen(
+                vm = vm,
+                onDismiss = { usbExclusiveOpen = false }
+            )
         }
 
         // ===== 轻提示 =====
@@ -1977,6 +2014,7 @@ private fun CompactLayout(
     onExpandDragEnd: (Float) -> Unit,
     onOpenQueue: () -> Unit,
     onOpenEqualizer: () -> Unit,
+    onOpenUsbExclusive: () -> Unit = {},
     onOpenCoverWall: () -> Unit
 ) {
     val skin = LocalSkin.current
@@ -2027,7 +2065,7 @@ private fun CompactLayout(
             val topHeaderDimOn = detail == null &&
                 !skin.inkTheme &&
                 vm.listHeaderDimPct > 0 &&
-                vm.tab != LibraryTab.SETTINGS &&
+                (vm.tab != LibraryTab.SETTINGS || vm.settingsListPreviewActive) &&
                 vm.tab != LibraryTab.STATS &&
                 vm.tab != LibraryTab.ONLINE
             val topHeaderContinues = topHeaderDimOn && (
@@ -2295,6 +2333,9 @@ private fun CompactLayout(
                             fallbackBg = skin.bg
                         )
                 ) {
+                    com.sonance.player.ui.components.SongSwitchRippleSurface(
+                        modifier = Modifier.fillMaxSize()
+                    ) {
                     val routeKey = ContentStageKey(
                         detail = detail,
                         nonPagerTab = if (detail == null && vm.tab in vm.pagerTabs) null else vm.tab
@@ -2326,10 +2367,12 @@ private fun CompactLayout(
                                 detail = key.detail,
                                 onOpenDetail = onOpenDetail,
                                 onOpenEqualizer = onOpenEqualizer,
+                                onOpenUsbExclusive = onOpenUsbExclusive,
                                 reportCurrentVisibility = key.detail == null,
                                 tabOverride = key.nonPagerTab ?: vm.tab
                             )
                         }
+                    }
                     }
 
                     // 右下角悬浮按钮组：放大镜（聚焦搜索框 + 弹键盘）在上，
@@ -3591,6 +3634,7 @@ private fun MediumLayout(
     onExpandDragEnd: (Float) -> Unit,
     onOpenQueue: () -> Unit,
     onOpenEqualizer: () -> Unit,
+    onOpenUsbExclusive: () -> Unit = {},
     onOpenCoverWall: () -> Unit
 ) {
     val skin = LocalSkin.current
@@ -3689,6 +3733,9 @@ private fun MediumLayout(
                                     fallbackBg = skin.bg
                                 )
                         ) {
+                            com.sonance.player.ui.components.SongSwitchRippleSurface(
+                                modifier = Modifier.fillMaxSize()
+                            ) {
                             val mediumRouteKey = ContentStageKey(detail = detail, nonPagerTab = vm.tab)
                             AnimatedContent(
                                 targetState = mediumRouteKey,
@@ -3708,6 +3755,7 @@ private fun MediumLayout(
                                     reportCurrentVisibility = key.detail == null,
                                     tabOverride = key.nonPagerTab ?: vm.tab
                                 )
+                            }
                             }
                         }
                     }
@@ -3814,6 +3862,7 @@ private fun ExpandedLayout(
     onExpandDragEnd: (Float) -> Unit,
     onOpenQueue: () -> Unit,
     onOpenEqualizer: () -> Unit,
+    onOpenUsbExclusive: () -> Unit = {},
     onOpenCoverWall: () -> Unit
 ) {
     val skin = LocalSkin.current
@@ -3908,7 +3957,7 @@ private fun ExpandedLayout(
                     val expandedLiveGlass = floating && playerState.hasItem && vm.miniBackdropMaterial.isLiveBackdrop && !skin.inkTheme
                     val expandedBackdropCapture = com.sonance.player.ui.components.rememberBackdropCaptureState()
                     val expandedShellBg = com.sonance.player.ui.components.LocalShellBgCapture.current
-                    Box(Modifier.weight(1f).fillMaxWidth()) {
+                    Box(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
                         CompositionLocalProvider(
                             com.sonance.player.ui.components.LocalBottomOverlayReserve provides
                                 if (floating && playerState.hasItem) miniReserve else 0.dp
@@ -3923,6 +3972,9 @@ private fun ExpandedLayout(
                                     fallbackBg = skin.bg
                                 )
                         ) {
+                            com.sonance.player.ui.components.SongSwitchRippleSurface(
+                                modifier = Modifier.fillMaxSize()
+                            ) {
                             val expandedRouteKey = ContentStageKey(detail = detail, nonPagerTab = vm.tab)
                             AnimatedContent(
                                 targetState = expandedRouteKey,
@@ -3942,6 +3994,7 @@ private fun ExpandedLayout(
                                     reportCurrentVisibility = key.detail == null,
                                     tabOverride = key.nonPagerTab ?: vm.tab
                                 )
+                            }
                             }
                         }
                         }
@@ -4083,6 +4136,7 @@ private fun ScreenBody(
     onOpenDetail: (Detail) -> Unit,
     /** 设置页里的"调节均衡器"要打开的是 Shell 层的面板，所以把回调透传下去 */
     onOpenEqualizer: () -> Unit,
+    onOpenUsbExclusive: () -> Unit = {},
     /**
      * 是否上报「当前播放歌曲是否在列表可见区内」。只有宽屏（无 Pager）
      * 的歌曲/最近/收藏列表传 true；手机 Pager 由 LibraryPagerScreen 自己处理。
@@ -4256,11 +4310,30 @@ private fun ScreenBody(
 
         LibraryTab.STATS -> ListenStatsScreen(vm = vm)
 
-        LibraryTab.SETTINGS -> SettingsScreen(
-            vm = vm,
-            onOpenEqualizer = onOpenEqualizer,
-            onOpenDlna = { onOpenDetail(Detail.Dlna) }
-        )
+        LibraryTab.SETTINGS -> if (vm.settingsListPreviewActive) {
+            Box(Modifier.fillMaxSize()) {
+                SongsScreen(
+                    vm = vm,
+                    playerState = playerState,
+                    onOpenFolder = {},
+                    onOpenAlbum = {},
+                    reportCurrentVisibility = false
+                )
+                SettingsScreen(
+                    vm = vm,
+                    onOpenEqualizer = onOpenEqualizer,
+                    onOpenUsbExclusive = onOpenUsbExclusive,
+                    onOpenDlna = { onOpenDetail(Detail.Dlna) }
+                )
+            }
+        } else {
+            SettingsScreen(
+                vm = vm,
+                onOpenEqualizer = onOpenEqualizer,
+                onOpenUsbExclusive = onOpenUsbExclusive,
+                onOpenDlna = { onOpenDetail(Detail.Dlna) }
+            )
+        }
     }
 }
 

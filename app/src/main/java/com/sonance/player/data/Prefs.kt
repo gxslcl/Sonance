@@ -95,6 +95,51 @@ class Prefs(context: Context) {
         get() = sp.getString(KEY_USB_RATE_POLICY, "auto") ?: "auto"
         set(v) = sp.edit().putString(KEY_USB_RATE_POLICY, v).apply()
 
+    /** USB 独占驱动模式："auto" | "uac_only" | "system_only" */
+    var usbExclusiveDriverMode: String
+        get() = sp.getString(KEY_USB_DRIVER_MODE, "auto") ?: "auto"
+        set(v) = sp.edit().putString(KEY_USB_DRIVER_MODE, v).apply()
+
+    /** USB 独占位深策略："source" | "24" | "32" */
+    var usbExclusiveBitDepthPolicy: String
+        get() = sp.getString(KEY_USB_BIT_DEPTH_POLICY, "source") ?: "source"
+        set(v) = sp.edit().putString(KEY_USB_BIT_DEPTH_POLICY, v).apply()
+
+    /** USB 独占音量控制方式："auto" | "hardware" | "software" | "fixed" */
+    var usbExclusiveVolumeMode: String
+        get() = sp.getString(KEY_USB_VOLUME_MODE, "auto") ?: "auto"
+        set(v) = sp.edit().putString(KEY_USB_VOLUME_MODE, v).apply()
+
+    /** USB 独占接入安全音量上限（20..100%，100 表示不限制） */
+    var usbExclusiveSafeVolumePct: Int
+        get() = sp.getInt(KEY_USB_SAFE_VOLUME_PCT, 100).coerceIn(20, 100)
+        set(v) = sp.edit().putInt(KEY_USB_SAFE_VOLUME_PCT, v.coerceIn(20, 100)).apply()
+
+    /** 检测到 USB DAC 接入时自动请求授权并开启独占 */
+    var usbExclusiveAutoAttach: Boolean
+        get() = sp.getBoolean(KEY_USB_AUTO_ATTACH, false)
+        set(v) = sp.edit().putBoolean(KEY_USB_AUTO_ATTACH, v).apply()
+
+    /** 开启 USB 独占期间临时旁路 EQ/音效以追求严格位完美，退出后自动恢复 */
+    var usbExclusiveAutoBypassEq: Boolean
+        get() = sp.getBoolean(KEY_USB_AUTO_BYPASS_EQ, false)
+        set(v) = sp.edit().putBoolean(KEY_USB_AUTO_BYPASS_EQ, v).apply()
+
+    /** USB 同步缓冲档位偏好："low" | "balanced" | "stable" */
+    var usbExclusiveBufferProfile: String
+        get() = sp.getString(KEY_USB_BUFFER_PROFILE, "balanced") ?: "balanced"
+        set(v) = sp.edit().putString(KEY_USB_BUFFER_PROFILE, v).apply()
+
+    /** 切换采样率时的静音保护延迟（0..300 ms，抑制部分继电器 DAC 咔哒声） */
+    var usbExclusiveRateSwitchMuteMs: Int
+        get() = sp.getInt(KEY_USB_RATE_SWITCH_MUTE_MS, 0).coerceIn(0, 300)
+        set(v) = sp.edit().putInt(KEY_USB_RATE_SWITCH_MUTE_MS, v.coerceIn(0, 300)).apply()
+
+    /** USB 直驱后台 WakeLock 与 ADPF 性能提示保活（默认开启） */
+    var usbExclusiveKeepAlive: Boolean
+        get() = sp.getBoolean(KEY_USB_KEEP_ALIVE, true)
+        set(v) = sp.edit().putBoolean(KEY_USB_KEEP_ALIVE, v).apply()
+
     /**
      * 蓝牙车载歌词：连着蓝牙 A2DP（车机/音箱）播放时，把媒体会话标题逐行改写成当前歌词，
      * 车机按 AVRCP 歌名显示歌词。代价是车机（及手机通知/锁屏）标题变为歌词行。默认关闭。
@@ -2247,7 +2292,7 @@ class Prefs(context: Context) {
     companion object {
         /** 晕染浓度的可调范围（界面上的滑块直接用这两个值） */
         const val MIN_GLOW_STRENGTH = 0.02f
-        const val MAX_GLOW_STRENGTH = 0.95f
+        const val MAX_GLOW_STRENGTH = 1.20f
         const val DEFAULT_GLOW_STRENGTH = 0.60f
 
         /** 「渐变」模式的补间时长范围（毫秒） */
@@ -2281,6 +2326,15 @@ class Prefs(context: Context) {
         private const val KEY_PLAY_BTN_GLOW = "play_btn_glow"
         private const val KEY_USB_EXCLUSIVE = "usb_exclusive_enabled"
         private const val KEY_USB_RATE_POLICY = "usb_exclusive_rate_policy"
+        private const val KEY_USB_DRIVER_MODE = "usb_exclusive_driver_mode"
+        private const val KEY_USB_BIT_DEPTH_POLICY = "usb_exclusive_bit_depth_policy"
+        private const val KEY_USB_VOLUME_MODE = "usb_exclusive_volume_mode"
+        private const val KEY_USB_SAFE_VOLUME_PCT = "usb_exclusive_safe_volume_pct"
+        private const val KEY_USB_AUTO_ATTACH = "usb_exclusive_auto_attach"
+        private const val KEY_USB_AUTO_BYPASS_EQ = "usb_exclusive_auto_bypass_eq"
+        private const val KEY_USB_BUFFER_PROFILE = "usb_exclusive_buffer_profile"
+        private const val KEY_USB_RATE_SWITCH_MUTE_MS = "usb_exclusive_rate_switch_mute_ms"
+        private const val KEY_USB_KEEP_ALIVE = "usb_exclusive_keep_alive"
         private const val KEY_CAR_BT_LYRICS = "car_bluetooth_lyrics"
         private const val KEY_CAR_BT_AUTO_LYRICS = "car_bluetooth_auto_lyrics"
         private const val KEY_GAPLESS = "gapless_enabled"

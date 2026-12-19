@@ -93,6 +93,16 @@ class LxCatalogParserTest {
         assertEquals("1001", boardTracks[0].remoteId)
         assertEquals(223_000L, boardTracks[0].durationMs)
 
+        val realBoardTracksJson = """
+            {
+              "musiclist": [
+                {"id": "677018671", "name": "人生棋子", "artist": "乔嘉", "album": "人生棋子", "duration": "2", "song_duration": "222"}
+              ]
+            }
+        """.trimIndent()
+        val realBoardTracks = LxCatalogProvider.parseKuwoBoardTracks(realBoardTracksJson)!!
+        assertEquals(222_000L, realBoardTracks[0].durationMs)
+
         val tagsJson = """
             {
               "data": [

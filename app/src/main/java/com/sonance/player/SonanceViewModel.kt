@@ -3046,25 +3046,92 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
     var usbRatePolicy by mutableStateOf(prefs.usbExclusiveRatePolicy)
         private set
 
+    var usbDriverMode by mutableStateOf(prefs.usbExclusiveDriverMode)
+        private set
+
+    var usbBitDepthPolicy by mutableStateOf(prefs.usbExclusiveBitDepthPolicy)
+        private set
+
+    var usbVolumeMode by mutableStateOf(prefs.usbExclusiveVolumeMode)
+        private set
+
+    var usbSafeVolumePct by mutableIntStateOf(prefs.usbExclusiveSafeVolumePct)
+        private set
+
+    var usbAutoAttach by mutableStateOf(prefs.usbExclusiveAutoAttach)
+        private set
+
+    var usbAutoBypassEq by mutableStateOf(prefs.usbExclusiveAutoBypassEq)
+        private set
+
+    var usbBufferProfile by mutableStateOf(prefs.usbExclusiveBufferProfile)
+        private set
+
+    var usbRateSwitchMuteMs by mutableIntStateOf(prefs.usbExclusiveRateSwitchMuteMs)
+        private set
+
+    var usbKeepAlive by mutableStateOf(prefs.usbExclusiveKeepAlive)
+        private set
+
+    var usbDeviceConnected by mutableStateOf(
+        com.sonance.player.playback.UsbExclusive.isUsbDeviceConnected(getApplication())
+    )
+        private set
+
+    var usbActiveMode by mutableStateOf(com.sonance.player.playback.UsbExclusive.activeMode)
+        private set
+
     var usbOutputLabel by mutableStateOf(com.sonance.player.playback.UsbExclusive.outputFormatLabel)
         private set
 
+    private var eqBypassedByUsb = false
+
     init {
+        com.sonance.player.playback.UsbExclusive.ensureDeviceWatch(getApplication())
         com.sonance.player.playback.UsbExclusive.onStateChanged = { enabled ->
             usbExclusiveEnabled = enabled
+            usbActiveMode = com.sonance.player.playback.UsbExclusive.activeMode
+            usbDeviceConnected = com.sonance.player.playback.UsbExclusive.isUsbDeviceConnected(getApplication())
+            syncUsbEqBypass()
         }
         com.sonance.player.playback.UsbExclusive.onFormatChanged = { label ->
             usbOutputLabel = label
+            usbActiveMode = com.sonance.player.playback.UsbExclusive.activeMode
+        }
+        com.sonance.player.playback.UsbExclusive.onDevicePresenceChanged = { connected ->
+            usbDeviceConnected = connected
+            usbActiveMode = com.sonance.player.playback.UsbExclusive.activeMode
         }
         com.sonance.player.desktoplyrics.DesktopLyricsManager.onTextColorChanged = { color ->
             desktopLyricsTextColor = color
         }
     }
 
+    private fun syncUsbEqBypass() {
+        val shouldBypass = usbExclusiveEnabled && usbAutoBypassEq
+        if (shouldBypass && !eqBypassedByUsb) {
+            eqBypassedByUsb = true
+            SoundFxBus.setBypass(true)
+        } else if (!shouldBypass && eqBypassedByUsb) {
+            eqBypassedByUsb = false
+            SoundFxBus.setBypass(soundFxBypassed)
+        }
+    }
+
+    fun refreshUsbStatus() {
+        usbDeviceConnected = com.sonance.player.playback.UsbExclusive.isUsbDeviceConnected(getApplication())
+        usbActiveMode = com.sonance.player.playback.UsbExclusive.activeMode
+        usbOutputLabel = com.sonance.player.playback.UsbExclusive.outputFormatLabel
+        syncUsbEqBypass()
+    }
+
     fun changeUsbExclusive(on: Boolean) {
         com.sonance.player.playback.UsbExclusive.toggleWithUacDirect(getApplication(), on) { enabled, message ->
             usbExclusiveEnabled = enabled
+            usbActiveMode = com.sonance.player.playback.UsbExclusive.activeMode
             usbOutputLabel = com.sonance.player.playback.UsbExclusive.outputFormatLabel
+            usbDeviceConnected = com.sonance.player.playback.UsbExclusive.isUsbDeviceConnected(getApplication())
+            syncUsbEqBypass()
             showToast(message)
         }
     }
@@ -3072,7 +3139,96 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
     fun changeUsbRatePolicy(policy: String) {
         usbRatePolicy = policy
         com.sonance.player.playback.UsbExclusive.setRatePolicy(getApplication(), policy)
+        if (usbExclusiveEnabled) {
+            com.sonance.player.playback.UsbExclusive.renegotiate(getApplication()) { _, _ ->
+                refreshUsbStatus()
+            }
+        }
     }
+
+    fun changeUsbDriverMode(mode: String) {
+        usbDriverMode = mode
+        prefs.usbExclusiveDriverMode = mode
+        if (usbExclusiveEnabled) {
+            com.sonance.player.playback.UsbExclusive.resetSession(getApplication()) { enabled, msg ->
+                usbExclusiveEnabled = enabled
+                refreshUsbStatus()
+                showToast(msg)
+            }
+        }
+    }
+
+    fun changeUsbBitDepthPolicy(policy: String) {
+        usbBitDepthPolicy = policy
+        prefs.usbExclusiveBitDepthPolicy = policy
+        if (usbExclusiveEnabled) {
+            com.sonance.player.playback.UsbExclusive.renegotiate(getApplication()) { _, msg ->
+                refreshUsbStatus()
+                showToast(msg)
+            }
+        }
+    }
+
+    fun changeUsbVolumeMode(mode: String) {
+        usbVolumeMode = mode
+        prefs.usbExclusiveVolumeMode = mode
+        com.sonance.player.playback.UsbExclusive.refreshRuntimePrefs(getApplication())
+        refreshUsbStatus()
+    }
+
+    fun changeUsbSafeVolumePct(pct: Int) {
+        val v = pct.coerceIn(20, 100)
+        usbSafeVolumePct = v
+        prefs.usbExclusiveSafeVolumePct = v
+        com.sonance.player.playback.UsbExclusive.refreshRuntimePrefs(getApplication())
+    }
+
+    fun changeUsbAutoAttach(on: Boolean) {
+        usbAutoAttach = on
+        prefs.usbExclusiveAutoAttach = on
+    }
+
+    fun changeUsbAutoBypassEq(on: Boolean) {
+        usbAutoBypassEq = on
+        prefs.usbExclusiveAutoBypassEq = on
+        syncUsbEqBypass()
+    }
+
+    fun changeUsbBufferProfile(profile: String) {
+        usbBufferProfile = profile
+        prefs.usbExclusiveBufferProfile = profile
+    }
+
+    fun changeUsbRateSwitchMuteMs(ms: Int) {
+        val v = ms.coerceIn(0, 300)
+        usbRateSwitchMuteMs = v
+        prefs.usbExclusiveRateSwitchMuteMs = v
+    }
+
+    fun changeUsbKeepAlive(on: Boolean) {
+        usbKeepAlive = on
+        prefs.usbExclusiveKeepAlive = on
+        com.sonance.player.playback.UsbExclusive.refreshRuntimePrefs(getApplication())
+    }
+
+    fun renegotiateUsbExclusive() {
+        com.sonance.player.playback.UsbExclusive.renegotiate(getApplication()) { enabled, msg ->
+            usbExclusiveEnabled = enabled
+            refreshUsbStatus()
+            showToast(msg)
+        }
+    }
+
+    fun resetUsbExclusiveSession() {
+        com.sonance.player.playback.UsbExclusive.resetSession(getApplication()) { enabled, msg ->
+            usbExclusiveEnabled = enabled
+            refreshUsbStatus()
+            showToast(msg)
+        }
+    }
+
+    fun buildUsbDiagnosticReport(): String =
+        com.sonance.player.playback.UsbExclusive.buildDiagnosticReport(getApplication())
 
     var gaplessEnabled by mutableStateOf(prefs.gaplessEnabled)
         private set
@@ -3196,7 +3352,7 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
     /** 设置页会话状态记忆：离开设置查看主界面再返回时，恢复上次所在分类、二级模块、搜索态与滚动位置。 */
     class SettingsUiSessionState {
         var categoryPage: Int = 0
-        var activeModuleId: String? = null
+        var activeModuleId by mutableStateOf<String?>(null)
         var searchOpen: Boolean = false
         var query: String = ""
         val categoryScrollOffsets: MutableMap<String, Int> = HashMap()
@@ -3204,6 +3360,9 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     val settingsUiSession = SettingsUiSessionState()
+
+    /** 设置页「列表实时透视」半屏抽屉开关（backdrop / listbar / motion 复用真实列表页垫底）。 */
+    var settingsListPreviewActive by mutableStateOf(false)
 
     var playToastEnabled by mutableStateOf(prefs.playToastEnabled)
         private set
@@ -3611,26 +3770,41 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
         if (!prefs.lockScreenLyrics) return
         val gen = ++lockLyricsGeneration
         viewModelScope.launch {
-            val result = runCatching {
-                LyricsRepository.load(
-                    context = getApplication(),
-                    songId = song.id,
-                    uri = song.uri,
-                    title = song.title,
-                    artist = song.artist,
-                    album = song.album,
-                    // 锁屏/原子随身听：只读取内嵌标签和本地缓存，不主动为后台额外联网
-                    onlineEnabled = false,
-                    apiBase = prefs.lyricsApiBase,
-                    convertToSimplified = false,
-                    durationMs = song.durationMs,
-                    neteaseEnabled = false,
-                    remoteSource = song.source,
-                    remoteId = song.remoteId
-                )
-            }.onFailure {
-                android.util.Log.w("SonanceLyrics", "读取锁屏歌词失败: ${it.message}")
-            }.getOrNull()
+            val peeked = LyricsRepository.peek(
+                songId = song.id,
+                title = song.title,
+                artist = song.artist,
+                apiBase = prefs.lyricsApiBase,
+                convertToSimplified = false,
+                remoteSource = song.source
+            )
+            val result = if (peeked != null) {
+                peeked
+            } else {
+                // 快速连续切歌时延后读取本地标签/MMR，避免后台解码风暴抢占 120Hz 滑动帧
+                kotlinx.coroutines.delay(380L)
+                if (gen != lockLyricsGeneration || player.state.value.mediaId != song.id) return@launch
+                runCatching {
+                    LyricsRepository.load(
+                        context = getApplication(),
+                        songId = song.id,
+                        uri = song.uri,
+                        title = song.title,
+                        artist = song.artist,
+                        album = song.album,
+                        // 锁屏/原子随身听：只读取内嵌标签和本地缓存，不主动为后台额外联网
+                        onlineEnabled = false,
+                        apiBase = prefs.lyricsApiBase,
+                        convertToSimplified = false,
+                        durationMs = song.durationMs,
+                        neteaseEnabled = false,
+                        remoteSource = song.source,
+                        remoteId = song.remoteId
+                    )
+                }.onFailure {
+                    android.util.Log.w("SonanceLyrics", "读取锁屏歌词失败: ${it.message}")
+                }.getOrNull()
+            }
             // 回来时可能已经换歌了：代次或当前歌对不上就丢弃
             if (gen != lockLyricsGeneration) return@launch
             if (player.state.value.mediaId != song.id) return@launch
@@ -10118,8 +10292,42 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /**
+     * 列表点击切歌的乐观选中曲目 ID（-1L 表示无待确认切换，直接使用真实播放器状态）。
+     * 点击瞬间同步更新，消除 Binder IPC / 淡出过渡带来的「选中背景慢半拍」。
+     */
+    var optimisticCurrentSongId by mutableLongStateOf(-1L)
+        private set
+
+    private var optimisticSongClearJob: kotlinx.coroutines.Job? = null
+
+    private fun markOptimisticCurrentSong(songId: Long) {
+        if (songId == -1L || songId == 0L) return
+        if (player.state.value.mediaId == songId) {
+            clearOptimisticCurrentSong()
+            return
+        }
+        optimisticCurrentSongId = songId
+        optimisticSongClearJob?.cancel()
+        optimisticSongClearJob = viewModelScope.launch {
+            kotlinx.coroutines.delay(1500L)
+            if (optimisticCurrentSongId == songId) {
+                optimisticCurrentSongId = -1L
+            }
+        }
+    }
+
+    private fun clearOptimisticCurrentSong() {
+        optimisticSongClearJob?.cancel()
+        optimisticSongClearJob = null
+        if (optimisticCurrentSongId != -1L) {
+            optimisticCurrentSongId = -1L
+        }
+    }
+
     fun playFrom(list: List<Song>, song: Song) {
         personalFmActive = false
+        markOptimisticCurrentSong(song.id)
         val idx = list.indexOfFirst { it.id == song.id }.coerceAtLeast(0)
         val curState = player.state.value
         val qIds = curState.queueIds
@@ -10160,6 +10368,7 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
     fun playOrdered(list: List<Song>, song: Song) {
         if (list.isEmpty()) return
         personalFmActive = false
+        markOptimisticCurrentSong(song.id)
         val idx = list.indexOfFirst { it.id == song.id }.coerceAtLeast(0)
         preShuffleOrder = null
         player.setRepeat(RepeatMode.OFF)
@@ -10912,6 +11121,7 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun dispatchNext(allowRandomFallback: Boolean = false) {
+        clearOptimisticCurrentSong()
         onlineAutoSkipJob?.cancel()
         onlineAutoSkipJob = null
         resolveStreamJob?.cancel()
@@ -10924,6 +11134,7 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun dispatchPrevious(allowRandomFallback: Boolean = false) {
+        clearOptimisticCurrentSong()
         onlineAutoSkipJob?.cancel()
         onlineAutoSkipJob = null
         resolveStreamJob?.cancel()
@@ -11412,6 +11623,9 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
         // 没有"滚到那一行"可言。
         viewModelScope.launch {
             player.state.collect { st ->
+                if (optimisticCurrentSongId != -1L && st.mediaId == optimisticCurrentSongId) {
+                    clearOptimisticCurrentSong()
+                }
                 if (pendingStartupScroll && st.mediaId > 0L) {
                     pendingStartupScroll = false
                     requestScrollToCurrent()

@@ -101,7 +101,7 @@ data class Skin(
 
 private fun c(hex: Long) = Color(hex)
 
-/** 31 套皮肤：17 套深色（含液态玻璃）+ 14 套浅色（含霜华玻璃与 3 套浅色沉浸） */
+/** 36 套皮肤：20 套深色（含 8 套深色封面铺底）+ 16 套浅色（含霜华玻璃与 4 套浅色宣纸封面铺底） */
 object Skins {
 
     /** 1 · 午夜琥珀 —— 原型默认 */
@@ -502,10 +502,10 @@ object Skins {
         glass = GlassStyle.LIQUID
     )
 
-    /** 23 · 沉浸 —— 主界面即封面：液态玻璃铺底，字色随封面明暗逐歌自适应 */
+    /** 23 · 松石青（原「沉浸」，保留 id="immersive" 兼容旧偏好）—— 主界面即封面：液态玻璃铺底，字色随封面明暗逐歌自适应 */
     val Immersive = Skin(
         id = "immersive",
-        name = "沉浸",
+        name = "松石青",
         tagline = "封面铺底 · 随歌换妆",
         isLight = false,
         // 底色只是遮罩基调（中性深灰，压什么封面都不偏色）；surface 全部带透明度，
@@ -520,74 +520,14 @@ object Skins {
     )
 
     /**
-     * 24-28 · 五色沉浸系列 —— 与「沉浸」同一路径的封面玻璃皮肤，但各自带主题色：
+     * 深色液态玻璃封面铺底系列（共 8 套：松石青 / 克莱因蓝 / 中国红 / 琥珀金 / 鸢尾紫 / 黑曜银 / 蔷薇粉 / 赤陶橘）
      * - 主界面铺当前播放封面的液态玻璃，scrimColor = bg（主题色深调遮罩），
-     *   整页氛围 = 封面 × 主题色调；字色/图标色为该主题的协调浅色，
-     *   ensureReadable 仅在压不住时兜底提亮
+     *   整页氛围 = 封面 × 主题色调；字色/图标色为该主题的协调浅色
      * - surface 家族全部半透明：叠在玻璃上是主题色调玻璃卡片
      * - glass = LIQUID：选中时歌词页 / 律动柱 / 迷你条三处一起切液态玻璃
      */
-    /** 24 · 提香红 —— 典雅 · 艺术（Titian Red #D34947）*/
-    val TitianRed = Skin(
-        id = "titian_red",
-        name = "提香红",
-        tagline = "封面铺底 · 绯红玻璃",
-        isLight = false,
-        bg = c(0xFF201010), surface = c(0xCC2A1A18), surface2 = c(0xCC33201D), surface3 = c(0xB33D2723),
-        border = c(0x40FFFFFF), border2 = c(0x29FFFFFF),
-        text = c(0xFFF7ECEA), textDim = c(0xFFD9C2BE), textMuted = c(0xFFA68D89),
-        accent = c(0xFFE0615E), accentDim = c(0xFFB23E3B), onAccent = c(0xFFFFF4F2),
-        accentGlow = c(0x2EE0615E), danger = c(0xFFFF7A5A),
-        gradients = listOf(
-            listOf(c(0xFF4A1C1B), c(0xFF150A0A)),
-            listOf(c(0xFF3B1514), c(0xFF110707)),
-            listOf(c(0xFF5A2322), c(0xFF180C0B)),
-        ),
-        glass = GlassStyle.LIQUID,
-        immersive = true
-    )
 
-    /** 25 · 莱姆绿 —— 生机 · 自然（Lime Green #6ECC54）*/
-    val LimeGreen = Skin(
-        id = "lime_green",
-        name = "莱姆绿",
-        tagline = "封面铺底 · 青翠玻璃",
-        isLight = false,
-        bg = c(0xFF101A0C), surface = c(0xCC1A2814), surface2 = c(0xCC22331A), surface3 = c(0xB32C4121),
-        border = c(0x40FFFFFF), border2 = c(0x29FFFFFF),
-        text = c(0xFFF1FAEA), textDim = c(0xFFCFE2C4), textMuted = c(0xFF97AC8B),
-        accent = c(0xFF7DD863), accentDim = c(0xFF4FA836), onAccent = c(0xFF08120A),
-        accentGlow = c(0x2E7DD863), danger = c(0xFFE05555),
-        gradients = listOf(
-            listOf(c(0xFF2C4A16), c(0xFF0C1405)),
-            listOf(c(0xFF223A12), c(0xFF090F04)),
-            listOf(c(0xFF3A5C1E), c(0xFF0F1A08)),
-        ),
-        glass = GlassStyle.LIQUID,
-        immersive = true
-    )
-
-    /** 26 · 马尔斯绿 —— 奢华 · 神秘（Marrs Green #018B8D）*/
-    val MarrsGreen = Skin(
-        id = "marrs_green",
-        name = "马尔斯绿",
-        tagline = "封面铺底 · 幽青玻璃",
-        isLight = false,
-        bg = c(0xFF0A1A1B), surface = c(0xCC14292B), surface2 = c(0xCC1B3436), surface3 = c(0xB3224244),
-        border = c(0x40FFFFFF), border2 = c(0x29FFFFFF),
-        text = c(0xFFE9F7F6), textDim = c(0xFFC2DEDC), textMuted = c(0xFF86A5A3),
-        accent = c(0xFF22BCB7), accentDim = c(0xFF018B8D), onAccent = c(0xFF041414),
-        accentGlow = c(0x2E22BCB7), danger = c(0xFFFF6B6B),
-        gradients = listOf(
-            listOf(c(0xFF0E3A3B), c(0xFF051313)),
-            listOf(c(0xFF0A2E2F), c(0xFF040F0F)),
-            listOf(c(0xFF124A4A), c(0xFF061818)),
-        ),
-        glass = GlassStyle.LIQUID,
-        immersive = true
-    )
-
-    /** 27 · 克莱因蓝 —— 希望 · 自由（Klein Blue #002FA7）*/
+    /** 24 · 克莱因蓝 —— 希望 · 自由（Klein Blue #002FA7）*/
     val KleinBlue = Skin(
         id = "klein_blue",
         name = "克莱因蓝",
@@ -607,7 +547,7 @@ object Skins {
         immersive = true
     )
 
-    /** 28 · 中国红 —— 热情 · 福禄（Chinese Red #C8161D）*/
+    /** 25 · 中国红 —— 热情 · 福禄（Chinese Red #C8161D）*/
     val ChineseRed = Skin(
         id = "chinese_red",
         name = "中国红",
@@ -622,6 +562,106 @@ object Skins {
             listOf(c(0xFF4A1013), c(0xFF140506)),
             listOf(c(0xFF3A0C0F), c(0xFF100405)),
             listOf(c(0xFF5C161A), c(0xFF170607)),
+        ),
+        glass = GlassStyle.LIQUID,
+        immersive = true
+    )
+
+    /** 26 · 琥珀金 —— 暖金 · 黑胶（Amber Gold #E5B45B）*/
+    val AmberGold = Skin(
+        id = "amber_gold",
+        name = "琥珀金",
+        tagline = "封面铺底 · 鎏金玻璃",
+        isLight = false,
+        bg = c(0xFF1B150B), surface = c(0xCC281F12), surface2 = c(0xCC332717), surface3 = c(0xB340311D),
+        border = c(0x40FFFFFF), border2 = c(0x29FFFFFF),
+        text = c(0xFFFBF3E4), textDim = c(0xFFE0CEAE), textMuted = c(0xFFA89678),
+        accent = c(0xFFE5B45B), accentDim = c(0xFFB8872F), onAccent = c(0xFF1A1205),
+        accentGlow = c(0x2EE5B45B), danger = c(0xFFFF6E5C),
+        gradients = listOf(
+            listOf(c(0xFF463214), c(0xFF120D06)),
+            listOf(c(0xFF382710), c(0xFF0E0A04)),
+            listOf(c(0xFF543D18), c(0xFF151007)),
+        ),
+        glass = GlassStyle.LIQUID,
+        immersive = true
+    )
+
+    /** 27 · 鸢尾紫 —— 静谧 · 星云（Iris Violet #A78BFA）*/
+    val IrisViolet = Skin(
+        id = "iris_violet",
+        name = "鸢尾紫",
+        tagline = "封面铺底 · 暮紫玻璃",
+        isLight = false,
+        bg = c(0xFF141020), surface = c(0xCC201A33), surface2 = c(0xCC292140), surface3 = c(0xB3342A50),
+        border = c(0x40FFFFFF), border2 = c(0x29FFFFFF),
+        text = c(0xFFF2EEFF), textDim = c(0xFFCEC3EE), textMuted = c(0xFF968AB8),
+        accent = c(0xFFA78BFA), accentDim = c(0xFF7B5CD6), onAccent = c(0xFF120B24),
+        accentGlow = c(0x2EA78BFA), danger = c(0xFFFF6B8B),
+        gradients = listOf(
+            listOf(c(0xFF332459), c(0xFF0D0A16)),
+            listOf(c(0xFF281C47), c(0xFF0A0812)),
+            listOf(c(0xFF402D6E), c(0xFF100C1C)),
+        ),
+        glass = GlassStyle.LIQUID,
+        immersive = true
+    )
+
+    /** 28 · 黑曜银 —— 纯粹 · 高定（Obsidian Silver #D6DCE4）*/
+    val ObsidianSilver = Skin(
+        id = "obsidian_silver",
+        name = "黑曜银",
+        tagline = "封面铺底 · 曜银玻璃",
+        isLight = false,
+        bg = c(0xFF111214), surface = c(0xCC1C1E22), surface2 = c(0xCC25282D), surface3 = c(0xB32E3238),
+        border = c(0x40FFFFFF), border2 = c(0x29FFFFFF),
+        text = c(0xFFF4F6F9), textDim = c(0xFFC5CBD4), textMuted = c(0xFF8C949F),
+        accent = c(0xFFD6DCE4), accentDim = c(0xFF9BA4B2), onAccent = c(0xFF0F1115),
+        accentGlow = c(0x2ED6DCE4), danger = c(0xFFFF6B6B),
+        gradients = listOf(
+            listOf(c(0xFF2C3038), c(0xFF0C0D10)),
+            listOf(c(0xFF22252C), c(0xFF090A0C)),
+            listOf(c(0xFF353A44), c(0xFF0E1013)),
+        ),
+        glass = GlassStyle.LIQUID,
+        immersive = true
+    )
+
+    /** 29 · 蔷薇粉 —— 柔雾 · 绯樱（Rose Pink #E887A9）*/
+    val RosePink = Skin(
+        id = "rose_pink",
+        name = "蔷薇粉",
+        tagline = "封面铺底 · 蔷薇玻璃",
+        isLight = false,
+        bg = c(0xFF1C1119), surface = c(0xCC2B1B26), surface2 = c(0xCC352230), surface3 = c(0xB3422A3B),
+        border = c(0x40FFFFFF), border2 = c(0x29FFFFFF),
+        text = c(0xFFFCEFF5), textDim = c(0xFFE0C2D0), textMuted = c(0xFFA98798),
+        accent = c(0xFFE887A9), accentDim = c(0xFFC25C81), onAccent = c(0xFF210B14),
+        accentGlow = c(0x2EE887A9), danger = c(0xFFFF6A6A),
+        gradients = listOf(
+            listOf(c(0xFF4A2136), c(0xFF130910)),
+            listOf(c(0xFF3B1A2B), c(0xFF0F070C)),
+            listOf(c(0xFF5A2942), c(0xFF170B13)),
+        ),
+        glass = GlassStyle.LIQUID,
+        immersive = true
+    )
+
+    /** 30 · 赤陶橘 —— 胶片 · 暖霞（Terracotta Orange #E88C52）*/
+    val TerracottaOrange = Skin(
+        id = "terracotta_orange",
+        name = "赤陶橘",
+        tagline = "封面铺底 · 赤陶玻璃",
+        isLight = false,
+        bg = c(0xFF1D120C), surface = c(0xCC2B1C14), surface2 = c(0xCC362319), surface3 = c(0xB3432B1F),
+        border = c(0x40FFFFFF), border2 = c(0x29FFFFFF),
+        text = c(0xFFFCF1E8), textDim = c(0xFFE0C5B2), textMuted = c(0xFFAA8C78),
+        accent = c(0xFFE88C52), accentDim = c(0xFFC2642C), onAccent = c(0xFF210E04),
+        accentGlow = c(0x2EE88C52), danger = c(0xFFFF5E5E),
+        gradients = listOf(
+            listOf(c(0xFF4C2512), c(0xFF140A05)),
+            listOf(c(0xFF3D1D0E), c(0xFF100804)),
+            listOf(c(0xFF5E2F18), c(0xFF170C06)),
         ),
         glass = GlassStyle.LIQUID,
         immersive = true
@@ -693,6 +733,26 @@ object Skins {
         immersive = true
     )
 
+    /** 32 · 秘色瓷 —— 温润 · 青瓷（松石青的亮色对位，补齐浅色东方四瓷家族）*/
+    val CeladonJade = Skin(
+        id = "celadon_jade",
+        name = "秘色瓷",
+        tagline = "封面铺底 · 青瓷白玻璃",
+        isLight = true,
+        bg = c(0xFFEEF4F1), surface = c(0xCCFFFFFF), surface2 = c(0xCCF1F6F3), surface3 = c(0xB3E2ECE7),
+        border = c(0x26000000), border2 = c(0x17000000),
+        text = c(0xFF16221E), textDim = c(0xFF4F665E), textMuted = c(0xFF748A82),
+        accent = c(0xFF287D6A), accentDim = c(0xFF1C6152), onAccent = c(0xFFFFFFFF),
+        accentGlow = c(0x33287D6A), danger = c(0xFFC9403A),
+        gradients = listOf(
+            listOf(c(0xFFD5E9E2), c(0xFFB4D3C8)),
+            listOf(c(0xFFCCE3DB), c(0xFFA9CBBE)),
+            listOf(c(0xFFDFEFE9), c(0xFFBEDBD0)),
+        ),
+        glass = GlassStyle.LIQUID,
+        immersive = true
+    )
+
     /** 32 · 生宣素笺 —— 全套宣纸国风（日间）*/
     val InkXuan = Skin(
         id = "ink_xuan",
@@ -734,16 +794,23 @@ object Skins {
     val all: List<Skin> = listOf(
         // ---- 深色 ----
         MidnightAmber, InkIndigo, Graphite, Ocean, NeonViolet, Forest, Crimson,
-        NeonLime, CyberMagenta, ElectricCyan, SunsetBlaze, LiquidGlass, Immersive,
-        TitianRed, LimeGreen, MarrsGreen, KleinBlue, ChineseRed,
+        NeonLime, CyberMagenta, ElectricCyan, SunsetBlaze, LiquidGlass,
+        // ---- 深色沉浸（封面铺底 · 8 套）----
+        Immersive, KleinBlue, ChineseRed, AmberGold, IrisViolet, ObsidianSilver, RosePink, TerracottaOrange,
         // ---- 浅色 ----
         Ivory, InkXuan, Sakura, Mint, Mist, Cloud, Lavender, Coral, Clay,
         Tropical, SkyLemon, FrostedGlass,
-        // ---- 浅色沉浸（封面铺底）----
-        XuanPaper, PorcelainBlue, GlazeRed
+        // ---- 浅色沉浸（封面铺底 · 4 套）----
+        XuanPaper, PorcelainBlue, GlazeRed, CeladonJade
     )
 
-    fun byId(id: String?): Skin = all.firstOrNull { it.id == id } ?: MidnightAmber
+    fun byId(id: String?): Skin = when (id) {
+        // 旧版已合并/替换的深色封面铺底皮肤平滑映射，防止老用户升级丢失偏好
+        "titian_red" -> ChineseRed
+        "marrs_green" -> Immersive
+        "lime_green" -> ObsidianSilver
+        else -> all.firstOrNull { it.id == id } ?: MidnightAmber
+    }
 }
 
 val LocalSkin = staticCompositionLocalOf { Skins.MidnightAmber }
